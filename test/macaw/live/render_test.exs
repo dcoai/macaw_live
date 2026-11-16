@@ -1,0 +1,314 @@
+defmodule Macaw.Live.RenderTest do
+  use ExUnit.Case, async: true
+
+  import Phoenix.LiveViewTest
+  import Macaw.Live.Test.Host
+  import ExUnit.CaptureLog
+
+  alias Macaw.Live.Test.{Diffs, Fixtures, Pages}
+  alias Macaw.Live.{CellComponent, Page, Proof}
+  alias Macaw.Surface
+
+  setup :start_live
+
+  @pure [:status, :keyed, :wide]
+
+  defp validated(fixture) do
+    {:ok, validated} =
+      Surface.validate(Fixtures.surface(fixture), Fixtures.registry(), Fixtures.sources())
+
+    validated
+  end
+
+  defp env, do: [sources: Fixtures.sources(), now: Fixtures.now(), ceiling: 1_000]
+
+  # render/3 of a fixture, its markup as a string.
+  defp rendered(fixture),
+    do: fixture |> validated() |> Surface.render(env()) |> Phoenix.HTML.safe_to_string()
+
+  # render/3's markup built from chrome/2 and cells/3 as render/3 builds it, each cell
+  # rendered in a process of its own, and a cell whose render raises drawn as its crashed
+  # notice, as the runtime draws it.
+  defp rendered_crashing(fixture) do
+    validated = validated(fixture)
+    fetched = Surface.fetch(validated, env())
+    {:ok, chrome} = Surface.chrome(validated, env())
+    {:ok, cells} = Surface.cells(validated, fetched, env())
+
+    inner =
+      for cell <- cells do
+        render = fn ->
+          Phoenix.HTML.Safe.to_iodata(cell.module.render(cell.kind, cell.assigns))
+        end
+
+        # Bounded as the crash fixture's own env bounds a proof, so a loop ends.
+        html =
+          case Macaw.Data.Bounded.run(render,
+                 timeout: 1_000,
+                 reductions: 2_000_000,
+                 spawn: [max_heap_size: %{size: 2_000_000, kill: true, error_logger: false}]
+               ) do
+            {:ok, html, _spent} ->
+              html
+
+            _crashed ->
+              Phoenix.HTML.Safe.to_iodata(
+                Macaw.Component.Drawn.render(:crashed, cell.assigns.context)
+              )
+          end
+
+        [~s(<div class="#{cell.classes}" id="#{cell.instance}">), html, "</div>"]
+      end
+
+    IO.iodata_to_binary([elem(chrome.open, 1), inner, elem(chrome.close, 1)])
+  end
+
+  # A crash fixture with a short render timeout and a small heap, so its loop and its
+  # growth end quickly; every outcome is the proof's, never a wall-clock race in the test.
+  defp crash_overrides,
+    do: [render_timeout: 1_000, render_reductions: 2_000_000, max_heap: 2_000_000]
+
+  # live-proc-first-render
+  @tag verifies: ["spec/01-processes.md#live-proc-first-render"]
+  test "the first render, its wrapper and LiveView's data-phx attributes removed, equals Macaw.Surface.render/3 in socketless byte for byte for every fixture surface; connected, the mode is live; the wrapper carries the MacawSurface hook and its id",
+       context do
+    hint_ffe5f22c(context)
+  end
+
+  defp hint_ffe5f22c(context) do
+    for fixture <- @pure do
+      html = static(context, [{fixture, []}])
+      name = Atom.to_string(fixture)
+      assert Pages.wrapped?(html, name)
+      assert Pages.surface(html, name) == rendered(fixture)
+    end
+
+    {:ok, view, html} = visit(context, [{:status, []}])
+    assert html =~ ~s(id="mw-live-status" phx-hook="MacawSurface")
+    page = page(view)
+    assert page.surfaces["status"].env[:mode] == :live
+
+    assert Enum.all?(page.surfaces["status"].cells, fn {_name, cell} ->
+             cell.assigns.context.mode == :live
+           end)
+  end
+
+  # live-overview-same-html
+  @tag verifies: ["spec/00-overview.md#live-overview-same-html"]
+  test "for every fixture surface, the first render of Macaw.Live.mount/3 with the listed additions removed equals Macaw.Surface.render/3 in :socketless at the same now, state and sources, byte for byte; a component that raises draws its crashed notice in both",
+       context do
+    hint_323fe45f(context)
+  end
+
+  defp hint_323fe45f(context) do
+    for fixture <- @pure do
+      assert Pages.surface(static(context, [{fixture, []}]), Atom.to_string(fixture)) ==
+               rendered(fixture)
+    end
+
+    capture_log(fn ->
+      html = static(context, [{:crash, crash_overrides()}])
+      assert Pages.surface(html, "crash") == rendered_crashing(:crash)
+    end)
+  end
+
+  # live-proc-cell-component
+  @tag verifies: ["spec/01-processes.md#live-proc-cell-component"]
+  test "an update to one cell's component sends only that component in the diff; an update carrying an older sequence is ignored, and a parent re-render keeps every cell's assigns; a keyed comprehension in a component's render sends only changed entries; a cell that can't be proved renders its crashed notice",
+       context do
+    hint_e733479a(context)
+  end
+
+  defp hint_e733479a(context) do
+    {:ok, view, _html} = visit(context, [{:status, []}, {:keyed, []}])
+    cids = cids(view)
+
+    update = fn instance, change ->
+      ask(view, fn socket ->
+        {surface, cell} = Page.get(socket).instances[instance]
+        held = Page.get(socket).surfaces[surface].cells[cell]
+        Phoenix.LiveView.send_update(CellComponent, id: instance, update: change.(held))
+      end)
+
+      # The update is in the view's mailbox ahead of this round trip.
+      ask(view, fn _socket -> :ok end)
+      render(view)
+    end
+
+    relabel = fn label, seq ->
+      fn held -> %{put_in(held.assigns.settings["label"], label) | seq: seq} end
+    end
+
+    {diffs, html} = Diffs.during(view, fn -> update.("status-label", relabel.("World", 1)) end)
+    assert html =~ "<p>World</p>"
+    assert Diffs.components(diffs) == [cids["status-label"]]
+    refute Diffs.parent?(diffs)
+
+    # An older sequence is ignored.
+    {diffs, html} = Diffs.during(view, fn -> update.("status-label", relabel.("Stale", 1)) end)
+    assert html =~ "<p>World</p>" and not (html =~ "Stale")
+    assert Diffs.components(diffs) == []
+
+    # A parent re-render passes init again, and every cell keeps what it took.
+    {_diffs, html} = Diffs.during(view, fn -> render_hook(view, "host-ping", %{}) end)
+    assert html =~ "<p>World</p>"
+
+    # A keyed comprehension: one row changed of three, one entry sent.
+    rows = [
+      %{"t" => Fixtures.now(), "v" => 1.0, "host" => "b"},
+      %{"t" => Fixtures.now(), "v" => 9.0, "host" => "c"},
+      %{"t" => Fixtures.now(), "v" => 2.0, "host" => "a"}
+    ]
+
+    {:ok, delivery} =
+      Macaw.Data.Delivery.new(rows, types: %{"t" => :time, "v" => :number, "host" => :category})
+
+    {diffs, html} =
+      Diffs.during(view, fn ->
+        update.("keyed-keyed_services", fn held ->
+          %{put_in(held.assigns.deliveries["rows"], delivery) | seq: 1}
+        end)
+      end)
+
+    assert html =~ "c=9.0"
+    [diff] = diffs
+    assert Map.keys(diff.c) == [cids["keyed-keyed_services"]]
+    assert changed_entries(diff) == 1
+
+    # A cell that can't be proved renders its crashed notice.
+    capture_log(fn ->
+      {:ok, _view, html} = visit(context, [{:crash, crash_overrides()}])
+      notice = Macaw.Component.Drawn.render(:crashed, nil) |> Phoenix.HTML.safe_to_string()
+      assert html =~ ~s(id="crash-raises">#{notice}</div>)
+    end)
+  end
+
+  # The entries a keyed comprehension's diff carries, wherever it is nested.
+  defp changed_entries(%{k: keyed}) when is_map(keyed), do: map_size(Map.delete(keyed, :kc))
+
+  defp changed_entries(%{} = diff),
+    do: diff |> Map.values() |> Enum.map(&changed_entries/1) |> Enum.sum()
+
+  defp changed_entries(_leaf), do: 0
+
+  # live-proc-crash-scope
+  @tag verifies: ["spec/01-processes.md#live-proc-crash-scope"]
+  test "a contained cell, a turn and a proof each crashing leave the page and every other cell running, the crashed cell drawn crashed; the page ending stops its cells and turn within one message each; the page traps no exits and no runtime process is linked to it",
+       context do
+    hint_4cf26505(context)
+  end
+
+  defp hint_4cf26505(context) do
+    # The proof's part (spec/01 §3.3); the contained cell's and the turn's land with them
+    # (dco-tek/macaw/macaw_live#2, #3).
+    capture_log(fn ->
+      {:ok, view, html} = visit(context, [{:crash, crash_overrides()}])
+      assert Process.alive?(view.pid)
+      assert html =~ "<p>Still here</p>"
+      assert html =~ "<table"
+
+      page = page(view)
+      cells = page.surfaces["crash"].cells
+      assert cells["raises"].drawn == {:crashed, {:raised, ArgumentError}}
+      assert cells["throws"].drawn == {:crashed, {:raised, :throw}}
+
+      assert match?({:crashed, :hung}, cells["loops"].drawn) or
+               match?({:crashed, {:reductions, _}}, cells["loops"].drawn)
+
+      assert cells["grows"].drawn == {:crashed, :killed}
+      assert cells["draws"].drawn == :ok
+
+      # No reason carries the exception's message.
+      refute inspect(page, limit: :infinity) =~ "secret"
+
+      assert Process.info(view.pid, :trap_exit) == {:trap_exit, false}
+      {:links, links} = Process.info(view.pid, :links)
+      tasks = Process.whereis(Macaw.Live.Supervisor.child(context.live, :tasks))
+      refute tasks in links
+      assert Task.Supervisor.children(tasks) == []
+    end)
+  end
+
+  # live-overview-amendments
+  @tag verifies: ["spec/00-overview.md#live-overview-amendments"]
+  test "each amended function is called through its public name, and the runtime's answers agree with the core's: readers/2 with fetch/2's requests, drawn/2 with fetch/2's states, cells/3 and chrome/2 with render/3's markup",
+       context do
+    hint_447d5288(context)
+  end
+
+  defp hint_447d5288(context) do
+    {:ok, view, _html} = visit(context, [{:status, []}])
+    page = page(view)
+    held = page.surfaces["status"]
+    validated = validated(:status)
+    env = Keyword.put(env(), :state, held.state)
+    {:ok, readers} = Surface.readers(validated, env)
+    assert held.readers == readers
+
+    fetched = Surface.fetch(validated, env)
+
+    for {name, cell} <- held.cells do
+      assert cell.assigns.drawn == fetched[name].drawn
+      assert Map.keys(cell.assigns.deliveries) == Map.keys(fetched[name].deliveries)
+    end
+
+    for %{reader: {:source, _name, _request}, cell: cell, slot: slot} <- readers do
+      {:ok, drawn} = Surface.drawn(:live, fetched[cell].deliveries[slot])
+      assert drawn == held.cells[cell].assigns.drawn
+    end
+
+    assert Pages.surface(static(context, [{:status, []}]), "status") == rendered(:status)
+  end
+
+  # live-proc-mount
+  @tag verifies: ["spec/01-processes.md#live-proc-mount"]
+  test "a surface mounts with one call and renders with its function component; the host's own handle_event, handle_info and handle_params clauses still run for events and messages that aren't the runtime's; two surfaces mount in one LiveView and a third under a mounted name is {:mounted, name}",
+       context do
+    hint_db38a33d(context)
+  end
+
+  defp hint_db38a33d(context) do
+    {:ok, view, html} = visit(context, [{:status, []}, {:wide, []}])
+    assert Pages.wrapped?(html, "status") and Pages.wrapped?(html, "wide")
+
+    html = render_hook(view, "host-ping", %{})
+    assert html =~ ~s(<ul id="host-events"><li>host-ping</li></ul>)
+    send(view.pid, {:host, :hello})
+    assert render(view) =~ "{:host, :hello}"
+    assert ask(view, & &1.assigns.host_params) == [%{}]
+
+    # mw-event is the runtime's: the host's handle_event never sees it.
+    render_click(element(view, "#status-table_services button[value=host]"))
+    refute render(view) =~ "<li>mw-event</li>"
+
+    {:ok, _view, html} = visit(context, [{:status, []}, {{:status, "status"}, []}])
+    assert html =~ "{[:surface], {:mounted, &quot;status&quot;}}"
+  end
+
+  test "a proof answers what rendered, or the crash's reason with no message" do
+    assigns = fn mode ->
+      %{settings: %{"mode" => mode, "label" => "x"}, context: %{instance: "p"}}
+    end
+
+    assert {:ok, iodata} = Proof.pure(Macaw.Live.Test.Label, :content, assigns.("ok"))
+    assert IO.iodata_to_binary(iodata) == "<p>x</p>"
+
+    assert Proof.pure(Macaw.Live.Test.Label, :content, assigns.("raise")) ==
+             {:crashed, {:raised, ArgumentError}}
+
+    assert Proof.pure(Macaw.Live.Test.Label, :content, assigns.("throw")) ==
+             {:crashed, {:raised, :throw}}
+
+    assert {:crashed, {:reductions, _spent}} =
+             Proof.pure(Macaw.Live.Test.Label, :content, assigns.("loop"), reductions: 100_000)
+
+    capture_log(fn ->
+      assert Proof.pure(Macaw.Live.Test.Label, :content, assigns.("grow"), heap: 100_000) ==
+               {:crashed, :killed}
+    end)
+
+    assert Proof.limit([nil, 10], 100, 25_000_000) == 1_000_000 + 4_096 * 110
+    assert Proof.limit([100_000], 5_000, 25_000_000) == 1_000_000 + 4_096 * 5_000
+    assert Proof.limit([5_000, 5_000], 5_000, 25_000_000) == 25_000_000
+  end
+end

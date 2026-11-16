@@ -17,7 +17,8 @@ defmodule Macaw.Live.Test.Endpoint do
     [
       secret_key_base: String.duplicate("macaw-live-test-endpoint-", 4),
       live_view: [signing_salt: "macaw-live-lv"],
-      server: false
+      server: false,
+      render_errors: [formats: [html: Macaw.Live.Test.ErrorHTML], layout: false]
     ]
   end
 end

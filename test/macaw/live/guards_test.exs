@@ -44,9 +44,11 @@ defmodule Macaw.Live.GuardsTest do
   # Every package the build reaches, its own and through its dependencies.
   defp reached do
     lock = File.read!("mix.lock")
-    {:ok, quoted} = Code.string_to_quoted(lock, warn_on_unnecessary_quotes: false)
-    {locked, _binding} = Code.eval_quoted(quoted)
-    Map.keys(locked) ++ Enum.map(Mix.Project.config()[:deps], &elem(&1, 0))
+
+    locked =
+      for [_line, name] <- Regex.scan(~r/^  "([a-z0-9_]+)":/m, lock), do: String.to_atom(name)
+
+    locked ++ Enum.map(Mix.Project.config()[:deps], &elem(&1, 0))
   end
 
   defp script(name) do

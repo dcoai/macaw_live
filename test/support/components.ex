@@ -70,8 +70,9 @@ defmodule Macaw.Live.Test.Keyed do
 
   @impl true
   def render(:content, %{drawn: :live} = assigns) do
+    # Rendered with change tracking under a socket, and without (render/3) as a plain map.
     assigns =
-      Phoenix.Component.assign(assigns,
+      Phoenix.Component.assign(Map.put_new(assigns, :__changed__, nil),
         items: assigns.deliveries |> Map.fetch!("rows") |> Macaw.Data.Delivery.rows!()
       )
 

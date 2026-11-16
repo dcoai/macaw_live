@@ -105,6 +105,170 @@ defmodule Macaw.Live.Page do
   end
 
   @doc false
+  # A surface fetched once with `Macaw.Surface.fetch/2` at `now`, its readers and chrome,
+  # and every cell built and proved (spec/01 §2 step 4, §3.3): `{:ok, surface, chrome}`.
+  @spec build(Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
+          {:ok, map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def build(validated, state, env, now) do
+    fetch_env = fetch_env(env, state, now)
+
+    with {:ok, readers} <- Macaw.Surface.readers(validated, fetch_env),
+         {:ok, chrome} <- Macaw.Surface.chrome(validated, render_env(env, state, now)) do
+      fetched = Macaw.Surface.fetch(validated, fetch_env)
+
+      held = %{
+        validated: validated,
+        state: state,
+        env: env,
+        readers: readers,
+        order: validated.order,
+        cells: %{},
+        now: now
+      }
+
+      with {:ok, cells} <- proved(held, fetched, validated.order, now) do
+        {:ok, %{held | cells: Map.new(cells, &{&1.name, &1})}, chrome}
+      end
+    end
+  end
+
+  @doc false
+  # What fetch/2 and readers/2 read of a mounted surface's env.
+  @spec fetch_env(keyword(), Macaw.State.t(), DateTime.t()) :: keyword()
+  def fetch_env(env, state, now) do
+    env
+    |> Keyword.take([:sources, :ceiling, :viewer, :width, :row_height, :timeout])
+    |> Keyword.merge(now: now, state: state)
+  end
+
+  @doc false
+  # What cells/3 and chrome/2 read: the mode the socket gave, and links only without one.
+  @spec render_env(keyword(), Macaw.State.t(), DateTime.t()) :: keyword()
+  def render_env(env, state, now) do
+    rendered =
+      env
+      |> Keyword.take([:theme, :heading_level, :width, :row_height, :mode])
+      |> Keyword.merge(now: now, state: state)
+
+    if env[:mode] == :socketless and env[:links],
+      do: Keyword.put(rendered, :links, env[:links]),
+      else: rendered
+  end
+
+  @doc false
+  # The named cells of a held surface built from `fetched` at `now` and proved, each in a
+  # process of its own and several at once (spec/01 §3.3): `{:ok, [cell]}` in the order
+  # named, each with its proved assigns or its crash. The page's process builds only what
+  # runs no component code: a contained cell's value is built in its proof, as render/3
+  # builds it, by its transitions over `fetched` (spec/02 builds it in the cell's process).
+  # A cell whose assigns equal the ones it last tried keeps its outcome and is not proved
+  # again (spec/01 §3.3: the same assigns would fail the same way).
+  @spec proved(map(), map(), [String.t()], DateTime.t()) ::
+          {:ok, [cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def proved(held, fetched, names, now) do
+    renv = render_env(held.env, held.state, now)
+    validated = held.validated
+    contained = for name <- names, contained?(validated, name), into: %{}, do: {name, nil}
+
+    with {:ok, specs} <-
+           Macaw.Surface.cells(validated, fetched, Keyword.put(renv, :values, contained)) do
+      wanted = MapSet.new(names)
+      specs = Enum.filter(specs, &MapSet.member?(wanted, &1.name))
+
+      {tried, untried} =
+        Enum.split_with(specs, fn spec ->
+          case Map.fetch(held.cells, spec.name) do
+            {:ok, cell} -> cell.assigns == spec.assigns and not Map.has_key?(contained, spec.name)
+            :error -> false
+          end
+        end)
+
+      outcomes =
+        untried
+        |> Enum.map(fn spec ->
+          {spec.name, thunk(spec, Map.has_key?(contained, spec.name), validated, fetched, renv),
+           proof_opts(held, spec.name)}
+        end)
+        |> Macaw.Live.Proof.many(tasks(held.env))
+        |> Map.new()
+
+      cells =
+        Enum.map(specs, fn spec ->
+          if spec in tried,
+            do: Map.fetch!(held.cells, spec.name),
+            else: outcome(held, spec, Map.fetch!(outcomes, spec.name))
+        end)
+
+      {:ok, cells}
+    end
+  end
+
+  defp contained?(validated, name),
+    do: Map.fetch!(validated.cells, name).declarations.isolation == :contained
+
+  # A pure cell's proof renders its assigns; a contained cell's builds its value by
+  # render/3's path and renders it, answering the assigns it rendered.
+  defp thunk(spec, false, _validated, _fetched, _renv) do
+    fn ->
+      spec.module.render(spec.kind, spec.assigns) |> Phoenix.HTML.Safe.to_iodata()
+      spec.assigns
+    end
+  end
+
+  defp thunk(spec, true, validated, fetched, renv) do
+    fn ->
+      {:ok, specs} = Macaw.Surface.cells(validated, fetched, renv)
+      built = Enum.find(specs, &(&1.name == spec.name))
+      built.module.render(built.kind, built.assigns) |> Phoenix.HTML.Safe.to_iodata()
+      built.assigns
+    end
+  end
+
+  defp outcome(held, spec, outcome) do
+    {assigns, drawn} =
+      case outcome do
+        {:ok, assigns} -> {assigns, :ok}
+        {:crashed, reason} -> {spec.assigns, {:crashed, reason}}
+      end
+
+    previous = Map.get(held.cells, spec.name)
+
+    %{
+      name: spec.name,
+      instance: spec.instance,
+      module: spec.module,
+      kind: spec.kind,
+      classes: spec.classes,
+      assigns: assigns,
+      drawn: drawn,
+      seq: if(previous, do: previous.seq, else: 0),
+      pending: nil,
+      pid: nil,
+      restarts: 0
+    }
+  end
+
+  defp tasks(env), do: Macaw.Live.Supervisor.child(Keyword.fetch!(env, :live), :tasks)
+
+  # A cell's proof bounds: the env's, its heap the derivation over its slots' budgets
+  # (spec/02 §6).
+  defp proof_opts(held, name) do
+    env = held.env
+    budgets = for %{cell: ^name} = reader <- held.readers, do: budget(reader)
+
+    [
+      timeout: env[:render_timeout],
+      reductions: env[:render_reductions],
+      heap: Macaw.Live.Proof.limit(budgets, env[:ceiling], env[:max_heap])
+    ]
+  end
+
+  defp budget(%{reader: {kind, _name, request}}) when kind in [:source, :derived],
+    do: request.budget
+
+  defp budget(_reader), do: 0
+
+  @doc false
   # The runtime's `:handle_event` hook (spec/01 §5): `"mw-event"` is the runtime's and
   # halts; every other event continues to the host's own clauses.
   @spec handle_event(String.t(), term(), Phoenix.LiveView.Socket.t()) ::

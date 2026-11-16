@@ -104,6 +104,16 @@ defmodule Macaw.Live do
     end
   end
 
+  @doc """
+  The function component a template renders a mounted surface with (spec/01 §3.1),
+  `Macaw.Live.Surface.render/1`: attributes `macaw` (the `%Macaw.Live.Mounted{}`) and
+  `name` (a mounted surface's name), both required.
+
+      <Macaw.Live.surface macaw={@macaw} name="status" />
+  """
+  @spec surface(map()) :: Phoenix.LiveView.Rendered.t()
+  defdelegate surface(assigns), to: Macaw.Live.Surface, as: :render
+
   # The first argument and the env, every fault of both at once: the surface's own (as
   # show/2 answers them for attrs or a pipe), then the env's.
   defp read(socket, surface, env) do
@@ -156,68 +166,11 @@ defmodule Macaw.Live do
   end
 
   # The surface fetched once at the clock's now, its readers and chrome, and each cell
-  # built in reading order.
+  # built and proved in reading order (spec/01 §2 step 4, §3.3).
   defp build(validated, state, env, connected?) do
     now = Clock.now(env[:clock])
-    mode = if connected?, do: :live, else: :socketless
-    fetch_env = fetch_env(env, state, now)
-
-    with {:ok, readers} <- Surface.readers(validated, fetch_env),
-         {:ok, chrome} <- Surface.chrome(validated, render_env(env, state, now, mode)),
-         fetched = Surface.fetch(validated, fetch_env),
-         {:ok, specs} <- Surface.cells(validated, fetched, render_env(env, state, now, mode)) do
-      cells = Map.new(specs, &{&1.name, cell(&1)})
-
-      {:ok,
-       %{
-         validated: validated,
-         state: state,
-         env: Keyword.put(env, :mode, mode),
-         readers: readers,
-         order: validated.order,
-         cells: cells,
-         now: now
-       }, chrome}
-    end
-  end
-
-  @doc false
-  # What fetch/2 and readers/2 read of a mounted surface's env.
-  @spec fetch_env(keyword(), Macaw.State.t(), DateTime.t()) :: keyword()
-  def fetch_env(env, state, now) do
-    env
-    |> Keyword.take([:sources, :ceiling, :viewer, :width, :row_height, :timeout])
-    |> Keyword.merge(now: now, state: state)
-  end
-
-  @doc false
-  # What cells/3 and chrome/2 read: the mode the socket gives, and links only without one.
-  @spec render_env(keyword(), Macaw.State.t(), DateTime.t(), :live | :socketless) :: keyword()
-  def render_env(env, state, now, mode) do
-    env
-    |> Keyword.take([:theme, :heading_level, :width, :row_height])
-    |> Keyword.merge(now: now, state: state, mode: mode)
-    |> then(fn rendered ->
-      if mode == :socketless and env[:links],
-        do: Keyword.put(rendered, :links, env[:links]),
-        else: rendered
-    end)
-  end
-
-  defp cell(spec) do
-    %{
-      name: spec.name,
-      instance: spec.instance,
-      module: spec.module,
-      kind: spec.kind,
-      classes: spec.classes,
-      assigns: spec.assigns,
-      drawn: :ok,
-      seq: 0,
-      pending: nil,
-      pid: nil,
-      restarts: 0
-    }
+    env = Keyword.put(env, :mode, if(connected?, do: :live, else: :socketless))
+    Page.build(validated, state, env, now)
   end
 
   defp mounted_cell(cell) do

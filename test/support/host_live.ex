@@ -51,7 +51,7 @@ defmodule Macaw.Live.Test.HostLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <main :for={name <- @names}>{name}</main>
+    <main><Macaw.Live.surface :for={name <- @names} macaw={@macaw} name={name} /></main>
     <ul id="host-events"><li :for={{event, _params} <- @host_events}>{event}</li></ul>
     <ul id="host-infos"><li :for={message <- @host_infos}>{inspect(message)}</li></ul>
     <ul id="faults"><li :for={fault <- @faults}>{inspect(fault)}</li></ul>

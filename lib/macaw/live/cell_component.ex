@@ -1,0 +1,85 @@
+defmodule Macaw.Live.CellComponent do
+  @moduledoc """
+  One `Phoenix.LiveComponent` per cell, so the diff a change costs is that cell's alone
+  (spec/01 §3.2, visualize spec/15 §9.1). Its id is the cell's instance id
+  (`"<surface>-<cell>"`).
+
+  - **Its root** is the cell's `div` with the layout's classes and the instance's id, as
+    `Macaw.Surface.render/3` writes it; LiveView adds its `data-phx-component` there.
+  - **Its assigns** are the component's six (`context`, `settings`, `declarations`,
+    `drawn`, `deliveries`, `value`), with the module, kind and the sequence number of the
+    last update it took.
+  - **It renders the component as a function component is called:** `module.render(kind,
+    assigns)` with the six assigns and LiveView's change tracking passed through, so an
+    expression reading only unchanged assigns is neither evaluated nor sent, and a keyed
+    comprehension sends only the entries that changed.
+  - **It takes its first assigns from `init`** and later ones only by `send_update/3` from
+    the page carrying a sequence number greater than the one it holds. A re-render of the
+    parent passes `init` again, and the component ignores it.
+  - **A cell whose markup couldn't be proved** renders
+    `Macaw.Component.Drawn.render(:crashed, context)` in its root in place of the
+    component's render.
+  """
+
+  use Phoenix.LiveComponent
+
+  @six [:context, :settings, :declarations, :drawn, :deliveries, :value]
+
+  @impl true
+  def mount(socket), do: {:ok, assign(socket, seq: nil)}
+
+  @impl true
+  def update(%{update: update}, socket) do
+    if newer?(update.seq, socket.assigns.seq),
+      do: {:ok, take(socket, update)},
+      else: {:ok, socket}
+  end
+
+  def update(%{init: init, id: id, classes: classes}, socket) do
+    case socket.assigns.seq do
+      nil -> {:ok, socket |> assign(id: id, classes: classes) |> take(init)}
+      _held -> {:ok, socket}
+    end
+  end
+
+  defp newer?(_seq, nil), do: true
+  defp newer?(seq, held), do: seq > held
+
+  # The cell's render: its module, kind and sequence, whether it was proved, and the six.
+  defp take(socket, cell) do
+    socket
+    |> assign(
+      module: cell.module,
+      kind: cell.kind,
+      seq: cell.seq,
+      crashed: cell.drawn != :ok
+    )
+    |> assign(Map.take(cell.assigns, @six))
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} crashed={@crashed} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /></div>
+    """
+  end
+
+  # The component's render called as a function component: the six assigns and LiveView's
+  # change tracking (`__changed__`) passed through; the crashed notice for an unproved cell.
+  # A HEEx render is returned as it is, its own diff tracked; a safe value is placed whole.
+  defp cell(%{crashed: true} = assigns),
+    do: safe(Macaw.Component.Drawn.render(:crashed, assigns.context))
+
+  defp cell(%{module: module, kind: kind} = assigns) do
+    case module.render(kind, Map.drop(assigns, [:module, :kind, :crashed])) do
+      %Phoenix.LiveView.Rendered{} = rendered -> rendered
+      html -> safe(html)
+    end
+  end
+
+  defp safe(html) do
+    assigns = %{html: html}
+
+    ~H"{@html}"
+  end
+end
