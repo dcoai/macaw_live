@@ -112,7 +112,7 @@ What stays open there: **observation's transport** (the `observes` events a hook
 | macaw_component 01 §1.8 | **`Proxy.path/3` writes the route's digest**: `/macaw/proxy/<component>/<route>/<digest>?<values>` | two placements of one component declaring one route name with different templates never collide ([06 §1.2](06-assets.md#live-assets-proxy-routes)) |
 | macaw spec/00, /03, /10, /14; macaw_component 02 §7 | each place that says "`macaw_live`'s" links the section here that specifies it; spec/14's deferred row is removed | the deferrals point at the specification |
 
-```test:live-overview-amendments
+```test:live-overview-amendments-rule
 each amended function is called through its public name, and the runtime's answers agree with the core's: readers/2 with fetch/2's requests, drawn/2 with fetch/2's states, cells/3 and chrome/2 with render/3's markup
 ```
 

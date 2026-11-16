@@ -7,8 +7,8 @@ defmodule Macaw.Live.SupervisorTest do
 
   defp unique, do: :"Elixir.Macaw.Live.SupervisorTest.L#{System.unique_integer([:positive])}"
 
-  # live-proc-supervisor
-  @tag verifies: ["spec/01-processes.md#live-proc-supervisor"]
+  # live-proc-supervisor-rule
+  @tag verifies: ["spec/01-processes.md#live-proc-supervisor-rule"]
   test "the supervisor starts its six children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
     a = unique()
     b = unique()

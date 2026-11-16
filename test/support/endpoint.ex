@@ -9,6 +9,7 @@ defmodule Macaw.Live.Test.Endpoint do
 
   socket("/live", Phoenix.LiveView.Socket)
 
+  plug(Plug.Parsers, parsers: [:urlencoded], pass: ["*/*"])
   plug(Plug.Session, store: :cookie, key: "_macaw_live", signing_salt: "macaw-live-session")
   plug(Macaw.Live.Test.Router)
 

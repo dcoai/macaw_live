@@ -23,7 +23,8 @@ defmodule Macaw.Live.Test.Rows do
 
   @impl true
   def fetch(%__MODULE__{} = source, request) do
-    if source.notify, do: send(source.notify, {:fetched, source.name, request.params, self()})
+    if source.notify,
+      do: send(source.notify, {:fetched, source.name, request.params, request.now})
 
     if source.gate do
       send(source.gate, {:fetching, source.name, self()})

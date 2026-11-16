@@ -45,6 +45,13 @@ defmodule Macaw.Live.Test.HostLive do
     {:noreply, socket}
   end
 
+  # A host's call run in the LiveView, its answer sent back and its socket kept.
+  def handle_info({:run, to, fun}, socket) when is_function(fun, 1) do
+    {answer, socket} = fun.(socket)
+    send(to, {:ran, answer})
+    {:noreply, socket}
+  end
+
   def handle_info(message, socket),
     do: {:noreply, assign(socket, host_infos: socket.assigns.host_infos ++ [message])}
 
@@ -54,6 +61,7 @@ defmodule Macaw.Live.Test.HostLive do
     <main><Macaw.Live.surface :for={name <- @names} macaw={@macaw} name={name} /></main>
     <ul id="host-events"><li :for={{event, _params} <- @host_events}>{event}</li></ul>
     <ul id="host-infos"><li :for={message <- @host_infos}>{inspect(message)}</li></ul>
+    <p id="host-params">{inspect(@host_params)}</p>
     <ul id="faults"><li :for={fault <- @faults}>{inspect(fault)}</li></ul>
     """
   end

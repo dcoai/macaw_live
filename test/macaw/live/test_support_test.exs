@@ -13,7 +13,11 @@ defmodule Macaw.Live.TestSupportTest do
 
   test "totality is observed without a try: a value, or the raise it ended with" do
     assert Total.answer(&Kernel.+/2, [1, 2]) == {:value, 3}
-    assert {:raised, %ArithmeticError{}} = Total.answer(&Kernel.+/2, [1, :a])
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:raised, %ArithmeticError{}} = Total.answer(&Kernel.+/2, [1, :a])
+    end)
+
     assert Total.assert_error({:error, [:fault]}) == {:error, [:fault]}
   end
 

@@ -55,6 +55,37 @@ defmodule Macaw.Live.Test.Host do
   end
 
   @doc false
+  # A host's call run in the view's process: `fun` answers `{answer, socket}`, the socket is
+  # kept, and the answer returned.
+  def run(view, fun) do
+    send(view.pid, {:run, self(), fun})
+
+    receive do
+      {:ran, answer} -> answer
+    end
+  end
+
+  @doc false
+  # The view settled: every turn it runs answered and every update it sent its components
+  # applied and pushed, so the next render(view) shows them. Each step is a round trip to
+  # the view's process, never a sleep: a running turn is asked again until it has answered.
+  def settle(view), do: settle(view, 10_000)
+
+  defp settle(view, 0), do: raise("#{inspect(view.pid)} never settled")
+
+  defp settle(view, n) do
+    case ask(view, &Macaw.Live.Page.get(&1).turn) do
+      nil ->
+        # Its updates to components are in its mailbox ahead of this round trip.
+        _ = :sys.get_state(view.pid)
+        :ok
+
+      _turn ->
+        settle(view, n - 1)
+    end
+  end
+
+  @doc false
   # The page the view holds.
   def page(view), do: ask(view, &Macaw.Live.Page.get/1)
 

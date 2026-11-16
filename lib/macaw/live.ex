@@ -22,6 +22,8 @@ defmodule Macaw.Live do
   a socket the runtime mounted; one it didn't is a wrong call.
   """
 
+  import Kernel, except: [apply: 3]
+
   alias Macaw.Live.{Clock, Env, Mounted, Page}
   alias Macaw.Surface
 
@@ -63,7 +65,7 @@ defmodule Macaw.Live do
 
     with {:ok, surface, env} <- read(socket, surface, env),
          {:ok, validated} <- validate(surface, env),
-         {:ok, state} <- state(validated, env),
+         {:ok, state} <- initial_state(validated, env),
          :ok <- unmounted(page, surface.name),
          {:ok, held, chrome} <- build(validated, state, env, Phoenix.LiveView.connected?(socket)) do
       name = surface.name
@@ -114,6 +116,123 @@ defmodule Macaw.Live do
   @spec surface(map()) :: Phoenix.LiveView.Rendered.t()
   defdelegate surface(assigns), to: Macaw.Live.Surface, as: :render
 
+  @doc """
+  The mounted surface's state (spec/01 §6): `{:ok, %Macaw.State{}}`, or `:error` for a name
+  not mounted.
+  """
+  @spec state(Phoenix.LiveView.Socket.t(), String.t()) :: {:ok, Macaw.State.t()} | :error
+  def state(%Phoenix.LiveView.Socket{} = socket, surface) do
+    case Map.fetch((Page.get(socket) || %Page{}).surfaces, surface) do
+      {:ok, held} -> {:ok, held.state}
+      :error -> :error
+    end
+  end
+
+  @doc """
+  A host's or the system's `%Macaw.Data.Event{}` (initiator `:system`) applied to a mounted
+  surface by the event path from its step 3 (spec/01 §5, §6): applied, persisted, and only
+  what it affects rendered. `{:ok, socket}`, or `{:error, faults}` with nothing changed:
+  `{[:surface], {:not_mounted, name}}` for a name not mounted, `{[:event], {:type, :event}}`
+  for what isn't an event, and the state's faults.
+  """
+  @spec apply(Phoenix.LiveView.Socket.t(), String.t(), term()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def apply(%Phoenix.LiveView.Socket{} = socket, surface, event) do
+    with {:ok, held} <- mounted(socket, surface),
+         {:ok, event} <- event(event) do
+      Page.apply_event(socket, surface, event, Clock.now(held.env[:clock]))
+    end
+  end
+
+  defp event(%Macaw.Data.Event{} = event), do: {:ok, event}
+  defp event(_other), do: {:error, [{[:event], {:type, :event}}]}
+
+  @doc """
+  The mounted surface's sources replaced (spec/01 §6): its readers rebuilt, and only the
+  cells reading a source whose entry changed fetched again, a slot whose source is gone or
+  malformed drawn `invalid` as `Macaw.Surface.fetch/2` draws it. `{:ok, socket}`, or
+  `{:error, faults}`: `{[:surface], {:not_mounted, name}}`, `{[:sources], {:type, :map}}`.
+  """
+  @spec put_sources(Phoenix.LiveView.Socket.t(), String.t(), term()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def put_sources(%Phoenix.LiveView.Socket{} = socket, surface, sources) do
+    with {:ok, held} <- mounted(socket, surface),
+         :ok <- sources(sources) do
+      old = held.env[:sources]
+
+      moved =
+        for name <- Enum.uniq(Map.keys(old) ++ Map.keys(sources)),
+            old[name] != sources[name],
+            do: name
+
+      env = Keyword.put(held.env, :sources, sources)
+      page = Page.get(socket)
+      now = page.now || held.now
+
+      readers =
+        case Surface.readers(held.validated, Page.fetch_env(env, held.state, now)) do
+          {:ok, readers} -> readers
+          {:error, _faults} -> held.readers
+        end
+
+      cells =
+        for %{cell: cell} = reader <- held.readers ++ readers,
+            reads?(reader, moved),
+            uniq: true,
+            do: cell
+
+      held = %{held | env: env, readers: readers}
+      socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+      {:ok, Page.ask(socket, surface, cells)}
+    end
+  end
+
+  defp sources(%{} = sources) when not is_struct(sources), do: :ok
+  defp sources(_other), do: {:error, [{[:sources], {:type, :map}}]}
+
+  defp reads?(%{reader: {kind, name, _request}}, moved) when kind in [:source, :derived],
+    do: name in moved
+
+  defp reads?(%{reader: {:invalid, _faults}}, _moved), do: true
+  defp reads?(_reader, _moved), do: false
+
+  @doc """
+  A mounted surface unmounted (spec/01 §6): its cells stopped, its readers removed, its
+  edges left and its entry removed from `%Macaw.Live.Mounted{}`. `{:ok, socket}`, or
+  `{:error, [{[:surface], {:not_mounted, name}}]}`; every other surface runs on.
+  """
+  @spec unmount(Phoenix.LiveView.Socket.t(), String.t()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def unmount(%Phoenix.LiveView.Socket{} = socket, surface) do
+    with {:ok, _held} <- mounted(socket, surface) do
+      page = Page.drop_surface(Page.get(socket), surface)
+      mounted = socket.assigns.macaw
+
+      {:ok,
+       socket
+       |> Page.put(page)
+       |> Phoenix.Component.assign(:macaw, %{
+         mounted
+         | surfaces: Map.delete(mounted.surfaces, surface)
+       })}
+    end
+  end
+
+  @doc """
+  The runtime's present state (spec/01 §6): per surface its state values, and per cell its
+  drawn state, crash reason, process, restarts and last sequence; the monitors' statuses by
+  reader; the turn's state; the edges' sequences.
+  """
+  @spec info(Phoenix.LiveView.Socket.t()) :: map()
+  def info(%Phoenix.LiveView.Socket{} = socket), do: Page.info(Page.get(socket) || %Page{})
+
+  defp mounted(socket, surface) do
+    case Map.fetch((Page.get(socket) || %Page{}).surfaces, surface) do
+      {:ok, held} -> {:ok, held}
+      :error -> {:error, [{[:surface], {:not_mounted, surface}}]}
+    end
+  end
+
   # The first argument and the env, every fault of both at once: the surface's own (as
   # show/2 answers them for attrs or a pipe), then the env's.
   defp read(socket, surface, env) do
@@ -152,7 +271,7 @@ defmodule Macaw.Live do
 
   # `state:` when given, of this surface; else every source at its initial value with the
   # host's values.
-  defp state(validated, env) do
+  defp initial_state(validated, env) do
     case env[:state] do
       nil -> Macaw.State.new(validated, host: env[:host])
       state -> Macaw.State.resolve(validated, state)

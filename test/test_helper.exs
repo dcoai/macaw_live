@@ -1,5 +1,8 @@
 ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter])
 
+# The routed test LiveView logs each request at debug; the suite reads its own output.
+Logger.configure(level: :info)
+
 # The test endpoint, started once, its settings given here and none in the application
 # environment (Macaw.Live.Test.Endpoint). Phoenix logs that it found no configuration for it
 # there, which is the point: that one expected line is captured, not printed.

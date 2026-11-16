@@ -79,7 +79,10 @@ defmodule Macaw.Live.Test.Fixtures do
         {"test.label", name: "throws", settings: %{"mode" => "throw"}},
         {"test.label", name: "loops", settings: %{"mode" => "loop"}},
         {"test.label", name: "grows", settings: %{"mode" => "grow"}},
-        {"test.label", name: "draws", settings: %{"label" => "Still here"}},
+        {"test.label",
+         name: "draws",
+         settings: %{"label" => "Still here"},
+         actions: [%{on: "pick", set: "mode", value: {:event, [:value, "mode"]}}]},
         {"macaw.table", source: "services"}
       ]
     )
@@ -115,7 +118,19 @@ defmodule Macaw.Live.Test.Fixtures do
         ceiling: 1_000
       ]
       |> Keyword.merge(Keyword.drop(overrides, [:notify, :gate]))
+      |> persistence()
 
     {surface(fixture), env}
   end
+
+  # A persistence named by an atom, as a session carries it: the URL to /host, or the session.
+  defp persistence(env) do
+    case env[:persistence] do
+      :url -> Keyword.put(env, :persistence, module: Macaw.State.Persistence.Url, to: &href/1)
+      :session -> Keyword.put(env, :persistence, module: Macaw.State.Persistence.Session)
+      _other -> env
+    end
+  end
+
+  def href(params), do: "/host?" <> Plug.Conn.Query.encode(params)
 end

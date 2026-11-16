@@ -6,6 +6,7 @@ defmodule Macaw.Live.ClockTest do
 
   @at ~U[2026-11-16 12:00:00Z]
 
+  @tag verifies: ["spec/01-processes.md#live-proc-clock"]
   test "the manual clock fires every timer due by an advance in due order, cancels, and moves the wall time" do
     {:ok, clock} = Manual.start_link(at: @at)
     c = {Manual, clock}
@@ -39,8 +40,18 @@ defmodule Macaw.Live.ClockTest do
     assert Clock.monotonic_ms(c) == 1_100
     assert Manual.start_link([]) == {:error, [{[:at], :required}]}
     assert Manual.start_link(at: 1) == {:error, [{[:at], {:type, :time}}]}
+
+    # The system clock: the wall time in UTC, monotonic milliseconds, and a timer that a
+    # cancel stops before it fires (its far due time is never waited for).
+    system = {Clock.System, nil}
+    assert %DateTime{time_zone: "Etc/UTC"} = Clock.now(system)
+    assert is_integer(Clock.monotonic_ms(system))
+    timer = Clock.send_after(system, self(), :never, 3_600_000)
+    assert Clock.cancel(system, timer) == :ok
+    refute_received :never
   end
 
+  @tag verifies: ["spec/01-processes.md#live-proc-clock"]
   test "the manual clock's timers fire in due order whatever order they were armed in" do
     {:ok, clock} = Manual.start_link(at: @at)
 

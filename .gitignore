@@ -6,3 +6,4 @@ erl_crash.dump
 *.ez
 macaw_live-*.tar
 /tmp/
+/.surfex/cache/

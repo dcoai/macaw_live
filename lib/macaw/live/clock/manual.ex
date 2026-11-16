@@ -44,6 +44,10 @@ defmodule Macaw.Live.Clock.Manual do
   @spec pending(pid()) :: [{integer(), pid(), term()}]
   def pending(clock), do: GenServer.call(clock, :pending)
 
+  @doc "How many times the wall time has been read, so a test shows a pulse reads it once."
+  @spec reads(pid()) :: non_neg_integer()
+  def reads(clock), do: GenServer.call(clock, :reads)
+
   @impl Macaw.Live.Clock
   def now(clock), do: GenServer.call(clock, :now)
 
@@ -58,10 +62,11 @@ defmodule Macaw.Live.Clock.Manual do
   def cancel(clock, ref), do: GenServer.call(clock, {:cancel, ref})
 
   @impl GenServer
-  def init(at), do: {:ok, %{now: at, ms: 0, armed: 0, timers: %{}}}
+  def init(at), do: {:ok, %{now: at, ms: 0, armed: 0, timers: %{}, reads: 0}}
 
   @impl GenServer
-  def handle_call(:now, _from, state), do: {:reply, state.now, state}
+  def handle_call(:now, _from, state), do: {:reply, state.now, %{state | reads: state.reads + 1}}
+  def handle_call(:reads, _from, state), do: {:reply, state.reads, state}
   def handle_call(:monotonic_ms, _from, state), do: {:reply, state.ms, state}
 
   def handle_call({:send_after, pid, message, ms}, _from, state) do

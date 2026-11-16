@@ -48,7 +48,7 @@ Its children, `:one_for_one`:
 
 **Faults** are values, every one at once: a missing `name:` is `{[:name], :required}`, a name that isn't an atom `{[:name], {:type, :atom}}`, an unknown option `{[key], :unknown_key}`, and a `notify:`, `owners:`, `assets:` or `proxy_cache:` that isn't `{module, arg}` of a loaded module implementing its behavior `{[key], {:type, behavior}}`. `start_link!/1` raises them for a host at boot.
 
-```test:live-proc-supervisor
+```test:live-proc-supervisor-rule
 the supervisor starts its six children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
 ```
 
@@ -110,7 +110,7 @@ end
 
 **Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
 
-```test:live-proc-mount
+```test:live-proc-mount-rule
 a surface mounts with one call and renders with its function component; the host's own handle_event, handle_info and handle_params clauses still run for events and messages that aren't the runtime's; two surfaces mount in one LiveView and a third under a mounted name is {:mounted, name}
 ```
 
@@ -146,7 +146,7 @@ after a mount, a hundred events and data pulses leave socket.assigns.macaw ident
 - **The mode** is `:socketless` before the socket connects and `:live` after, as `Phoenix.LiveView.connected?/1` reads it, which is `show/2`'s rule. In `:socketless`, `links:` gives each cell its link builder as `render/3` does ([macaw 03 §3.3](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-persistence-links)).
 - **A name the `Mounted` doesn't hold** renders nothing and is a wrong call: a template naming a surface it never mounted is the host's bug.
 
-```test:live-proc-first-render
+```test:live-proc-first-render-rule
 the first render, its wrapper and LiveView's data-phx attributes removed, equals Macaw.Surface.render/3 in socketless byte for byte for every fixture surface; connected, the mode is live; the wrapper carries the MacawSurface hook and its id
 ```
 
@@ -178,7 +178,7 @@ an update to one cell's component sends only that component in the diff; an upda
         {:ok, value :: term(), iodata()} | {:crashed, reason}
 ```
 
-```test:live-proc-proof
+```test:live-proc-proof-rule
 a pure component raising in render, looping and growing its heap is drawn crashed with its reason, the page process alive and every other cell drawn; the reason names the exception's module and no message; the same assigns are not tried again, and the next change of the cell's inputs is; a component that renders is drawn from exactly the proved assigns
 ```
 
@@ -237,7 +237,7 @@ a contained cell, a turn and a proof each crashing leave the page and every othe
 
 **It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a delivery is its monitor pool's or its derived value's, a contained value is its cell's and, once proved, its component's assigns.
 
-```test:live-proc-page-value
+```test:live-proc-page-value-rule
 the page's value holds each state only in its Macaw.State, each delivery only in its monitor or its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value
 ```
 
@@ -282,7 +282,7 @@ two events arriving while a turn runs apply in arrival order, each its own chang
 
 Each takes a socket the runtime mounted; one it didn't is a wrong call.
 
-```test:live-proc-api
+```test:live-proc-api-rule
 apply/3 changes the state as a click would and renders only what it affects; put_sources/3 refetches only pools whose source changed; unmount/2 stops the surface's cells and readers and leaves the other surface running; info/1 reports every field; every function answers faults by path for a name not mounted
 ```
 

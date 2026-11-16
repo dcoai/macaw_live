@@ -68,8 +68,8 @@ defmodule Macaw.Live.RenderTest do
   defp crash_overrides,
     do: [render_timeout: 1_000, render_reductions: 2_000_000, max_heap: 2_000_000]
 
-  # live-proc-first-render
-  @tag verifies: ["spec/01-processes.md#live-proc-first-render"]
+  # live-proc-first-render-rule
+  @tag verifies: ["spec/01-processes.md#live-proc-first-render-rule"]
   test "the first render, its wrapper and LiveView's data-phx attributes removed, equals Macaw.Surface.render/3 in socketless byte for byte for every fixture surface; connected, the mode is live; the wrapper carries the MacawSurface hook and its id",
        context do
     hint_ffe5f22c(context)
@@ -229,8 +229,8 @@ defmodule Macaw.Live.RenderTest do
     end)
   end
 
-  # live-overview-amendments
-  @tag verifies: ["spec/00-overview.md#live-overview-amendments"]
+  # live-overview-amendments-rule
+  @tag verifies: ["spec/00-overview.md#live-overview-amendments-rule"]
   test "each amended function is called through its public name, and the runtime's answers agree with the core's: readers/2 with fetch/2's requests, drawn/2 with fetch/2's states, cells/3 and chrome/2 with render/3's markup",
        context do
     hint_447d5288(context)
@@ -260,8 +260,8 @@ defmodule Macaw.Live.RenderTest do
     assert Pages.surface(static(context, [{:status, []}]), "status") == rendered(:status)
   end
 
-  # live-proc-mount
-  @tag verifies: ["spec/01-processes.md#live-proc-mount"]
+  # live-proc-mount-rule
+  @tag verifies: ["spec/01-processes.md#live-proc-mount-rule"]
   test "a surface mounts with one call and renders with its function component; the host's own handle_event, handle_info and handle_params clauses still run for events and messages that aren't the runtime's; two surfaces mount in one LiveView and a third under a mounted name is {:mounted, name}",
        context do
     hint_db38a33d(context)
@@ -285,6 +285,7 @@ defmodule Macaw.Live.RenderTest do
     assert html =~ "{[:surface], {:mounted, &quot;status&quot;}}"
   end
 
+  @tag verifies: ["spec/01-processes.md#live-proc-proof-rule"]
   test "a proof answers what rendered, or the crash's reason with no message" do
     assigns = fn mode ->
       %{settings: %{"mode" => mode, "label" => "x"}, context: %{instance: "p"}}
