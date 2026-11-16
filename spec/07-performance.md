@@ -1,0 +1,107 @@
+# 07 — Performance {#live-performance}
+
+**Each requirement is a pinned acceptance bound in reductions, with milliseconds beside it** (macaw#335, carried from visualize spec/12 §6 and D-202). A test asserts the reductions and the bytes; milliseconds are reported by the benchmark harness (§8) and never asserted ([macaw 00 §4.4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#core-tests-state) rule 1).
+
+| Module | What it is | From visualize |
+|---|---|---|
+| `Macaw.Live.Bench` | the benchmark harness and `mix macaw_live.bench` (§8) | `Visualize.Benchmark` |
+| `Macaw.Live.Test.Grid` (`test/support`) | the reference contained component: 2,500 keyed items on a 50 × 50 grid, drawn as keyed segments (§1) | new (the Minesweeper board of visualize#808, D-202) |
+| `Macaw.Live.Test.Counting` (`test/support`) | a pure and a contained test component that count their renders and transitions (§2) | new |
+
+## 0. How cost is counted {#live-perf-counting}
+
+- **Server work** is the reductions every process the change touches spends on it, summed: the page, the contained cell, any proof process and any turn, each read with `Process.info(pid, :reductions)` before and after (a spawned process from its start). Reductions see neither native code nor time waiting, so a bound is a bound on work, set from measured counts with headroom and asserted as a bound, never an exact count.
+- **The milliseconds beside each bound** are what the reductions took when measured: visualize measured a 2,500-cell move at 3.6 to 4.2 M reductions for 70 to 90 ms of work (D-206), so 100 ms is taken as 5 M reductions, 25 ms as 1.25 M.
+- **Wire bytes** are the LiveView diff of the change, JSON-encoded as the socket carries it, **uncompressed**: socket compression is a host's option and counts for nothing here (D-202).
+- **Flat size** (`:erts_debug.flat_size/1`) counts the words a send copies; a binary of more than 64 bytes counts its reference, not its bytes.
+
+## 1. An interactive move {#live-perf-move}
+
+**A 2,500-item interactive component redraws one move in at most 100 ms on the server and at most 200 KB of changed dynamics on the wire** (visualize D-202). The reference is `Macaw.Live.Test.Grid`, a contained component of 2,500 keyed items over a 2,500-row source, on a surface with nine other cells, connected, its value settled. Two moves are measured:
+- **a data move:** a push increment changing 3 of the 2,500 rows, from its arrival at the page to the component's diff;
+- **an interaction move:** a visitor's `"mw-event"` writing `selection`, which the grid reads through a bound parameter and redraws 2 items, from the event's arrival to the diff.
+
+| Bound | Each move |
+|---|---|
+| server work, every process summed | **≤ 5,000,000 reductions (≈ 100 ms)** |
+| of which the runtime's own (all but the component's transitions and render) | **≤ 250,000 reductions (≈ 5 ms)** |
+| changed dynamics on the wire | **≤ 200 KB**, and **≤ 8 KB** for the reference grid's 2–3 items |
+| a 480-item grid (visualize's Expert board), server work | **≤ 1,250,000 reductions (≈ 25 ms)** |
+
+```test:live-perf-move
+on the reference grid, a data move and an interaction move each cost at most 5,000,000 reductions across the page, the cell and any proof or turn, at most 250,000 of them the runtime's own, and send at most 8 KB of diff; the 480-item grid costs at most 1,250,000; a regression that resends the drawing or walks every item fails by name
+```
+
+## 2. Only affected cells re-render {#live-perf-affected}
+
+**An event re-renders exactly the cells it affects** ([01 §5](01-processes.md#live-proc-events)). On a surface of 40 counting cells, an event changing a state bound into one cell's settings renders that cell once, proves it once, transitions no contained cell it doesn't bind, and the diff holds one component.
+
+```test:live-perf-affected
+on a 40-cell surface an event bound into one cell renders and proves it once and no other, and the diff holds one component; an event bound into a fetched slot renders that cell once, after its fetch answers
+```
+
+## 3. An unchanged component sends nothing {#live-perf-unchanged}
+
+**A pulse that leaves a cell's inputs equal sends nothing for it, and costs it nothing:** a re-delivered equal table applies no transition ([02 §2](02-contained-cells.md#live-cells-transitions)); a contained value that comes back equal crosses no value (`:unchanged`, [02 §3](02-contained-cells.md#live-cells-batches)); proved assigns equal to the component's update nothing, so its component is absent from the diff ([01 §3.2](01-processes.md#live-proc-cells)).
+
+```test:live-perf-unchanged
+a pulse re-delivering equal tables to every cell of a surface produces an empty diff, no batch to a contained cell and no proof; a contained value answering unchanged copies no value; a tick with nothing due ticks no monitor
+```
+
+## 4. Keyed segments are honored {#live-perf-keyed}
+
+**An unchanged part is neither rewritten nor resent** (visualize D-203–D-205). A component that renders its drawing as a keyed comprehension, each item under a key from what it draws, gets from the runtime: its render called with change tracking ([01 §3.2](01-processes.md#live-proc-cells)), so a part it keeps as its own key of its value is evaluated only when that part changed; and LiveView's keyed diff, so a move sends only the entries that changed.
+
+```test:live-perf-keyed
+on the reference grid a move changing 3 items sends exactly 3 comprehension entries; an item inserted before others leaves every later key unsent; a part of the value the move did not change is not evaluated in the render
+```
+
+## 5. The process boundary {#live-perf-boundary}
+
+**A delivery crosses into a cell by reference, not by its rows.** A delivery's table is packed columns, binaries shared by reference, so sending it to a cell copies its structure and its chunks' references, never its bytes:
+
+| Crossing | Bound |
+|---|---|
+| a 50,000-row, two-column table delivery, page to cell | **≤ 4,000 words** of flat size, and within 10% of a 500-row one's plus its extra chunks' references |
+| a monitor into and out of a turn | independent of the rows held; under 1 ms (D-283) |
+| the reference grid's value, cell to page, per change | **≤ 100,000 words** of flat size, independent of the bytes its segments hold |
+
+A component's value crosses once per change ([02 §4](02-contained-cells.md#live-cells-proof)); one whose crossing passes its share of §1's budget keeps its drawing as binaries, as the reference grid does. `macaw_frame`'s Frame is held to §1 through this runtime by its own gates ([macaw_frame 12](https://github.com/dcoai/macaw_frame/blob/main/spec/12-performance.md)), which is where a projection of the value for render would be proposed if the crossing broke it.
+
+```test:live-perf-boundary
+a 50,000-row delivery sent to a cell copies at most 4,000 words and within 10% of a 500-row one's plus chunk references; a turn's copies are independent of the rows; the reference grid's value crosses at most 100,000 words whatever its segments' bytes
+```
+
+## 6. Per-event work independent of the cell count {#live-perf-event-cost}
+
+**What the runtime spends on an event, beyond the affected cells' own transitions and renders, does not grow with the cells it doesn't affect.** On surfaces of 10 and of 400 cells, an event affecting one cell costs the runtime (routing, reading, applying, `affected/2`, the pulse, the proof's setup, the update) **at most 60,000 reductions (≈ 1.2 ms)**, and the 400-cell surface at most 1.1 times the 10-cell one. This holds because the template's assigns are stable ([01 §3](01-processes.md#live-proc-render)), cells are updated one by one, and `Macaw.State.affected/2` costs the readers of the changed names (an amendment, [00 §5](00-overview.md#live-overview-amendments)).
+
+```test:live-perf-event-cost
+an event affecting one cell costs the runtime at most 60,000 reductions on a 10-cell and a 400-cell surface, the larger at most 1.1 times the smaller; the template's assigns are untouched
+```
+
+## 7. The client and the idle page {#live-perf-client}
+
+- **Hover stays on the client:** a session of pointer motion over a page of components sharing a `local` key sends the server nothing ([05 §8](05-client.md#live-client-never)).
+- **An idle page costs nothing:** a mounted surface whose sources neither poll, slide nor push, and whose values declare no tick, arms no timer and spends no reductions over ten minutes of the manual clock.
+- **A page answers while its data moves:** an event on a page whose 50,000-row source is mid-turn is answered without waiting for the turn ([03 §2.1](03-live-data.md#live-data-turns)).
+
+```test:live-perf-client
+pointer motion sends nothing to the server; an idle surface arms no timer and spends no reductions over ten minutes of the manual clock; an event mid-turn is answered before the turn ends
+```
+
+## 8. The harness {#live-perf-harness}
+
+`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
+
+```test:live-perf-harness
+the bench task runs every scenario of this file and reports reductions, milliseconds, bytes and flat sizes for each; every bound of this file is asserted by a test in reductions, bytes or words and none in milliseconds
+```
+
+## Decisions made in this file {#live-perf-decisions}
+
+- **100 ms is taken as 5,000,000 reductions, 25 ms as 1,250,000,** from visualize's measurement (3.6–4.2 M reductions for 70–90 ms, D-206); the runtime's own share of a move is bounded separately at 250,000, so a regression in the runtime can't hide inside a component's budget.
+- **Server work is summed over every process a change touches,** since moving work into a cell, a proof or a turn moves its cost, never removes it.
+- **The reference grid is the runtime's own test component,** not the Frame: the runtime's requirements are proved without `macaw_frame`, which holds itself to the same budget through this runtime.
+- **Crossing costs are bounded in flat words,** a deterministic count, rather than in time.
+- **Per-event work is bounded at 60,000 reductions and a 1.1 ratio between 10 and 400 cells,** which needs the core's `affected/2` indexed by state name.

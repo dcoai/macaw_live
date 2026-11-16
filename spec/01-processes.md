@@ -1,0 +1,354 @@
+# 01 — Mounting, processes and the event path {#live-processes}
+
+How a host mounts a surface in a LiveView (§2), what it renders (§3), which processes exist and what a crash takes down (§4), how an event travels from a click to the cells it changes (§5), the host's calls on a mounted surface (§6), time (§7), pages and containers (§8) and navigation (§9).
+
+| Module | What it is | From visualize |
+|---|---|---|
+| `Macaw.Live` | `mount/3`, `mount_page/3` and the host's calls on a mounted surface (§2, §6) | `Visualize.Components.Board` (`forward/2`'s role), otherwise new |
+| `Macaw.Live.Supervisor` | the supervisor a host adds to its tree (§1) | `Visualize.Board.Supervisor` |
+| `Macaw.Live.Page` | the runtime value the page process holds, in the socket's private data (§4.1) | `Visualize.Board.Server` (its loop; its state is replaced by `Macaw.State`) |
+| `Macaw.Live.Mounted` | the render-stable part of a mounted surface, in the socket's assigns (§3) | new |
+| `Macaw.Live.Surface` | the function component a template renders a mounted surface with (§3.1) | `Visualize.Components.Board` |
+| `Macaw.Live.CellComponent` | one `Phoenix.LiveComponent` per cell, so a cell's diff is its own (§3.2) | `Visualize.Components.Board.Cell` |
+| `Macaw.Live.Proof` | a cell's render, proved in a process of its own (§3.3) | `Visualize.Components.Chart` (its drawing process, D-206, D-216) |
+| `Macaw.Live.Clock`, `.System`, `.Manual` | the runtime's clock as a behavior, the system's and a manual one for tests (§7) | new |
+| `Macaw.Live.Navigation`, `.Message` | the navigation behavior and its default (§9) | new |
+
+## 1. The supervisor {#live-proc-supervisor}
+
+**The library starts no process of its own** (visualize spec/15 §8.1, D-146). It has no application callback that starts anything; a host adds one supervisor to its tree, names it, and passes the name wherever the runtime is used:
+
+```elixir
+children = [
+  {Macaw.Live.Supervisor, name: MyApp.Macaw, notify: {Macaw.Live.Notify.PubSub, MyApp.PubSub}},
+  MyAppWeb.Endpoint
+]
+```
+
+`Macaw.Live.Supervisor.start_link(opts)` answers `{:ok, pid}` or `{:error, faults}`; `child_spec/1` places it in a tree. Its options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `name:` | required | the supervisor's registered name, an atom the host chooses; every other name below is derived from it |
+| `notify:` | `{Macaw.Live.Notify.Local, nil}` | the notification behavior and its argument ([03 §7](03-live-data.md#live-data-notify)) |
+| `owners:` | the supervisor's own `Registry` | where `:shared` owners and cross-page pools are registered: a module of the `:via` protocol (`register_name/2`, `whereis_name/1`, `unregister_name/1`, `send/2`) and its prefix, `{module, prefix}`; a host of several nodes names `:global` or its own ([04 §1](04-cross-process.md#live-edges-protocol)) |
+| `assets:` | `{Macaw.Live.Assets.Store.Memory, limit: 4_096}` | the store of generated stylesheets and proxy routes ([06 §2](06-assets.md#live-assets-stylesheets)) |
+| `proxy_cache:` | `{Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456}` | the proxy's response cache ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
+
+Its children, `:one_for_one`:
+
+| Child | What it holds |
+|---|---|
+| a `Registry` (`keys: :unique`), `<name>.Registry` | each page process by its transport, each region by its transport and name, and the default owners ([04](04-cross-process.md)) |
+| a `Registry` (`keys: :duplicate`), `<name>.Topics` | the default notification behavior's subscribers ([03 §7](03-live-data.md#live-data-notify)) |
+| a `DynamicSupervisor`, `<name>.Cells` | every contained cell, `:temporary` ([02](02-contained-cells.md)) |
+| a `DynamicSupervisor`, `<name>.Owners` | every `:shared` owner and cross-page pool, `:transient` ([04](04-cross-process.md)) |
+| a `Task.Supervisor`, `<name>.Tasks` | turns ([03 §2.1](03-live-data.md#live-data-turns)) and proofs (§3.3) |
+| `Macaw.Live.Assets.Store` | the asset store's process, when the store needs one ([06 §2](06-assets.md#live-assets-stylesheets)) |
+
+**Faults** are values, every one at once: a missing `name:` is `{[:name], :required}`, a name that isn't an atom `{[:name], {:type, :atom}}`, an unknown option `{[key], :unknown_key}`, and a `notify:`, `owners:`, `assets:` or `proxy_cache:` that isn't `{module, arg}` of a loaded module implementing its behavior `{[key], {:type, behavior}}`. `start_link!/1` raises them for a host at boot.
+
+```test:live-proc-supervisor
+the supervisor starts its six children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
+```
+
+## 2. Mounting a surface {#live-proc-mount}
+
+**One call in `mount/3` mounts a surface** ([macaw 00 goal 2](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals)). The host writes no `handle_event/3` and no `handle_info/2` for it:
+
+```elixir
+def mount(_params, _session, socket) do
+  Macaw.Live.mount(socket, surface,
+    live: MyApp.Macaw,
+    sources: %{"services" => {%MyApp.Services{}, nil}},
+    registry: MyApp.registry(),
+    ceiling: 5_000
+  )
+end
+```
+
+```heex
+<Macaw.Live.surface macaw={@macaw} name="status" />
+```
+
+```elixir
+@spec mount(Phoenix.LiveView.Socket.t(), surface, keyword()) ::
+        {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t()]}
+      when surface: Macaw.Surface.t() | {:ok, Macaw.Surface.t()} | {:error, list()} | keyword() | map()
+```
+
+- **Its first argument** is the LiveView's socket, given in `mount/3`. A call anywhere else is a wrong call: LiveView refuses `attach_hook/4` outside a mount, and that refusal is the function's contract.
+- **Its second** is what `Macaw.Surface.show/2` takes: a surface, a pipe from `new/1` or `build/2`, or attrs ([macaw 06 §3.7](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-show)).
+- **Its `env`** is `show/2`'s, with the same defaults, less `now:` and `mode:` (the runtime's clock and the socket decide them, §7, §3.1), plus the runtime's own keys:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sources:`, `registry:`, `ceiling:`, `viewer:`, `theme:`, `heading_level:`, `width:`, `row_height:`, `timeout:`, `links:`, `state:` | as `show/2` | as `show/2` ([macaw 06 §3.7](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-show)); `ceiling:` and `sources:` required; `timeout:` is the liveness bound of the first render's fetches ([03 §9](03-live-data.md#live-data-first)) |
+| `live:` | required | the `Macaw.Live.Supervisor`'s name (§1) |
+| `host:` | `%{}` | the host's values for `{:host, key}` initials, as `Macaw.State.new/2` takes them |
+| `persistence:` | `nil` | `nil` for none, or `[module: module, to: fun]`: a `Macaw.State.Persistence` module and, for `Url`, the host's function from params to a path, which the runtime `push_patch`es after a change (§5) |
+| `clock:` | `{Macaw.Live.Clock.System, nil}` | the clock (§7) |
+| `debounce:` | `250` | milliseconds a data-driven pulse waits for more marks ([03 §3](03-live-data.md#live-data-pulses)) |
+| `tick:` | `1_000` | milliseconds between two turns while a reader polls or a window slides ([03 §2](03-live-data.md#live-data-monitor)) |
+| `stale_after:` | `nil` | the monitor's `stale_after:` in milliseconds; `nil` never stale by age |
+| `first_wait:` | `1_000` | milliseconds the connected mount waits for its first data before it renders ([03 §9](03-live-data.md#live-data-first)) |
+| `max_heap:` | `25_000_000` | the most words any cell's heap limit may be ([02 §6](02-contained-cells.md#live-cells-heap)) |
+| `cell_timeout:` | `30_000` | milliseconds a contained cell may take over one batch ([02 §7](02-contained-cells.md#live-cells-liveness)) |
+| `render_timeout:`, `render_reductions:` | `1_000`, `50_000_000` | the bounds of a proof (§3.3) |
+| `navigation:` | `{Macaw.Live.Navigation.Message, nil}` | the navigation behavior (§9) |
+| `shared_key:` | `nil` | the instance of the surface's `:shared` scope beside its name ([04 §4](04-cross-process.md#live-edges-shared)) |
+
+**What it does,** in order:
+1. reads `env` and answers every fault at once (below);
+2. builds the surface and validates it, `Macaw.Surface.validate/3` against the registry and sources;
+3. builds the state: `state:` when given, else `Macaw.State.new/2` with `host:`;
+4. reads `connected?/1`. **Not connected** (the first render of the HTTP request): it fetches once with `Macaw.Surface.fetch/2`, proves every cell (§3.3), and assigns the mounted surface. It starts no process that outlives the call. **Connected:** it starts the surface's contained cells ([02](02-contained-cells.md)), builds its readers into the page's monitors ([03](03-live-data.md)), joins its edges ([04](04-cross-process.md)), runs the first turn, waits up to `first_wait:`, proves and assigns;
+5. attaches its hooks, once per socket however many surfaces it mounts: `attach_hook(socket, :macaw_live, :handle_event, …)` for the runtime's events (§5, [05 §7](05-client.md#live-client-wire)), `:handle_info` for its messages, and `:handle_params` when a mounted surface's persistence is `Url`. Each hook halts on what is the runtime's and continues on everything else, so a host's own clauses run as before;
+6. answers `{:ok, socket}` with `socket.assigns.macaw` the `%Macaw.Live.Mounted{}` (§3) and the runtime's `%Macaw.Live.Page{}` in the socket's private data (`Phoenix.LiveView.put_private/3`), never an assign, so a change to it renders nothing by itself.
+
+**Several surfaces in one LiveView** are several calls; each is held under its name. They share the page's monitors, so slots of two surfaces reading one source with one request pool ([03 §5](03-live-data.md#live-data-pool-page)).
+
+**Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
+
+```test:live-proc-mount
+a surface mounts with one call and renders with its function component; the host's own handle_event, handle_info and handle_params clauses still run for events and messages that aren't the runtime's; two surfaces mount in one LiveView and a third under a mounted name is {:mounted, name}
+```
+
+```test:live-proc-mount-faults
+over generated surfaces and envs, mount/3 answers {:ok, socket} or every fault at once in the stated order, show/2's faults as show/2 words them, and starts, attaches and assigns nothing on a fault; mount!/3 raises them; it never raises on a document, a source map or an env value
+```
+
+## 3. Rendering {#live-proc-render}
+
+**What a template reads is render-stable.** `socket.assigns.macaw` is a `%Macaw.Live.Mounted{surfaces: %{name => %{chrome, cells}}}`: each surface's chrome (`Macaw.Surface.chrome/2`, [00 §5](00-overview.md#live-overview-amendments)) and its cells in reading order, each `%{instance, classes, init}`. It changes only when a surface is mounted, remounted or unmounted. Every later change reaches a cell's component directly (§3.2), so **an event never re-renders the surface's chrome or touches a cell it doesn't affect.**
+
+```test:live-proc-stable-assigns
+after a mount, a hundred events and data pulses leave socket.assigns.macaw identical, and the LiveView's diff for each holds only the affected cells' components
+```
+
+### 3.1 The first render {#live-proc-first-render}
+
+**`Macaw.Live.surface/1`**, a function component with the attributes `macaw` (the `%Macaw.Live.Mounted{}`, required) and `name` (a mounted surface's name, required), renders:
+
+```html
+<div id="mw-live-status" phx-hook="MacawSurface" data-mw-live>
+  <div class="mw-surface" id="status">            <!-- the chrome, Macaw.Surface.chrome/2 -->
+    <h2 class="mw-surface-title">Service status</h2>
+    <div class="mw-grid">
+      <div class="mw-cell mw-col-1 mw-span-6 mw-row-1 mw-rows-2" id="status-latency">…</div>  <!-- a CellComponent -->
+    </div>
+  </div>
+</div>
+```
+
+- **The wrapper is the runtime's only addition** to the surface's markup ([00 §2](00-overview.md#live-overview-socketless)): it carries the `MacawSurface` hook ([05 §1](05-client.md#live-client-module)), which measures the cells and keeps focus. Its id is `mw-live-<surface>`.
+- **The chrome is macaw's** and each cell is `Macaw.Surface.cells/3`'s spec rendered by its component (§3.2), so the markup inside the wrapper is `Macaw.Surface.render/3`'s by construction.
+- **The mode** is `:socketless` before the socket connects and `:live` after, as `Phoenix.LiveView.connected?/1` reads it, which is `show/2`'s rule. In `:socketless`, `links:` gives each cell its link builder as `render/3` does ([macaw 03 §3.3](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-persistence-links)).
+- **A name the `Mounted` doesn't hold** renders nothing and is a wrong call: a template naming a surface it never mounted is the host's bug.
+
+```test:live-proc-first-render
+the first render, its wrapper and LiveView's data-phx attributes removed, equals Macaw.Surface.render/3 in socketless byte for byte for every fixture surface; connected, the mode is live; the wrapper carries the MacawSurface hook and its id
+```
+
+### 3.2 One component per cell {#live-proc-cells}
+
+**Each cell is a `Macaw.Live.CellComponent`**, a `Phoenix.LiveComponent` whose id is the cell's instance id (`"<surface>-<cell>"`), so **the diff a change costs is that cell's alone** (visualize spec/15 §9.1).
+- **Its root** is the cell's `div` with the layout's classes and the instance's id, as `render/3` writes it; LiveView adds its `data-phx-component` there.
+- **Its assigns** are the component's six ([macaw_component 02 §1](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-assigns)): `context`, `settings`, `declarations`, `drawn`, `deliveries` (a pure component) and `value` (a contained one), with the module, kind and the sequence number of the last update it took.
+- **It renders the component as a function component is called:** `module.render(kind, assigns)` with the six assigns and LiveView's change tracking passed through, so an expression that reads only unchanged assigns is not evaluated and not sent, a nested read (`@value.segments`) is tracked by its own value, and **a keyed comprehension sends only the entries that changed**. A component that keeps a part as its own key of its value (visualize D-205) gets that part's economy with no help from the runtime.
+- **It takes its first assigns from `init`** and later ones only by `send_update/3` from the page carrying a sequence number greater than the one it holds. A re-render of the parent passes `init` again, and the component ignores it.
+- **A cell whose markup couldn't be proved** renders `Macaw.Component.Drawn.render(:crashed, context)` in its root in place of the component's render.
+
+```test:live-proc-cell-component
+an update to one cell's component sends only that component in the diff; an update carrying an older sequence is ignored, and a parent re-render keeps every cell's assigns; a keyed comprehension in a component's render sends only changed entries; a cell that can't be proved renders its crashed notice
+```
+
+### 3.3 Proved renders {#live-proc-proof}
+
+**No component's render runs first in the page's process.** A component's raise is its host's to take ([macaw 06 §3.6](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-render)), and a raise in the page's process would take down the page that carries the visitor's state and observation ([macaw 05 §4](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-states)). So every cell's markup is **proved** in a process of its own before the page renders it, and the page then renders exactly the assigns that were proved:
+- **A render is a pure function of its assigns** ([macaw_component 02 §7](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-contained); a render reads no clock and holds no process), so assigns that rendered whole in one process render, whole or in part, in another. That is what makes the proof sound; the page never renders assigns that were not proved.
+- **A pure cell** is proved by `Macaw.Live.Proof.pure/4`: `Macaw.Data.Bounded.run/2` of the render written out to iodata (`Phoenix.HTML.Safe.to_iodata/1`), under `render_timeout:` and `render_reductions:`, the process's heap limited as a contained cell's is ([02 §6](02-contained-cells.md#live-cells-heap)). Several affected pure cells are proved concurrently.
+- **A contained cell** is proved in its own process after each batch ([02 §4](02-contained-cells.md#live-cells-proof)). Before the socket connects, where no cell process exists, `Macaw.Live.Proof.contained/4` runs the value's whole path (`init/2`, every delivery in slot order, every bound value in name order, then `size/2`, as `render/3` builds it) and the proof in one bounded process, and answers the value with the markup.
+- **What a failed proof answers:** `{:crashed, reason}`, `reason` one of `{:raised, module}` (the exception's module, never its message, which may hold data), `:killed` (its heap limit), `:hung` and `{:reductions, spent}`. The cell is drawn `crashed` (§3.2) and the reason is in `info/1` (§6).
+- **A pure cell is tried again on its next change**, never on a timer: its render is a function of its assigns, so the same assigns would fail the same way. A contained cell is restarted with its backoff ([02 §5](02-contained-cells.md#live-cells-restart)).
+
+```elixir
+@spec pure(module(), atom(), map(), keyword()) :: {:ok, iodata()} | {:crashed, reason}
+@spec contained(module(), atom(), inputs :: map(), keyword()) ::
+        {:ok, value :: term(), iodata()} | {:crashed, reason}
+```
+
+```test:live-proc-proof
+a pure component raising in render, looping and growing its heap is drawn crashed with its reason, the page process alive and every other cell drawn; the reason names the exception's module and no message; the same assigns are not tried again, and the next change of the cell's inputs is; a component that renders is drawn from exactly the proved assigns
+```
+
+```test:live-proc-proof-socketless
+before the socket connects, a contained component raising in init, a transition or render is drawn crashed and the HTTP request answers the page; the value a proof answers equals the transitions folded in render/3's order
+```
+
+## 4. Processes {#live-proc-tree}
+
+```
+host's tree
+ └ Macaw.Live.Supervisor               the host adds it (§1)
+    ├ Registry                         pages and regions by transport; default owners
+    ├ DynamicSupervisor  Cells         every contained cell, :temporary, restarted by its page
+    ├ DynamicSupervisor  Owners        :shared owners and cross-page pools, :transient
+    ├ Task.Supervisor    Tasks         turns and proofs
+    └ the asset store                  when it has a process
+
+LiveView's own tree
+ └ the page's LiveView                 the host's: holds %Macaw.Live.Page{}
+    ├ (monitors) contained cells       one per contained cell of each mounted surface
+    ├ (monitors) its turn              while a tick runs
+    └ sticky region LiveViews          one per persistent region, their own processes (04 §3)
+```
+
+| Process | Holds | Lives | A crash takes down |
+|---|---|---|---|
+| **the page** (the host's LiveView) | `%Macaw.Live.Page{}` (§4.1) | the LiveView's life | itself, its contained cells (each stops on the page's `:DOWN`) and its turn; LiveView rejoins and mounts again |
+| **a contained cell** ([02](02-contained-cells.md)) | one contained value | from the connected mount to the page's end | itself only: drawn `crashed`, restarted by the page with a backoff |
+| **a turn** ([03 §2.1](03-live-data.md#live-data-turns)) | a copy of one of the page's monitors, or of its `Macaw.Data.Derived.Engine` value | one tick or pulse | itself only: the page keeps the monitor it had, and ticks again at the next turn |
+| **a proof** (§3.3) | one cell's assigns | one render | itself only: the cell is drawn `crashed` |
+| **a region** ([04 §3](04-cross-process.md#live-edges-regions)) | a `%Macaw.Live.Page{}` of its own surfaces | across live navigation | itself and its cells; LiveView rejoins it |
+| **a `:shared` owner** ([04 §4](04-cross-process.md#live-edges-shared)) | one surface instance's shared state | while viewers are joined, then `linger:` | itself; restarted by `Owners` at its initial values, its viewers rejoining |
+| **a cross-page pool** ([03 §6](03-live-data.md#live-data-pool-pages)) | one source's holding for one request | while readers are joined, then `linger:` | itself; restarted by `Owners`, its readers rejoining and drawn `loading` until it answers |
+
+**Nothing is linked to the page, and the page traps no exits.** A LiveView's process belongs to LiveView, and trapping exits there would change how it ends with its transport. So the page **monitors** every process it starts, and each contained cell and turn **monitors the page** and stops when it goes. A crash below the page is a `:DOWN` the page reads; the page's end is a `:DOWN` each of them reads.
+
+```test:live-proc-crash-scope
+a contained cell, a turn and a proof each crashing leave the page and every other cell running, the crashed cell drawn crashed; the page ending stops its cells and turn within one message each; the page traps no exits and no runtime process is linked to it
+```
+
+### 4.1 What the page holds {#live-proc-page-value}
+
+`%Macaw.Live.Page{}` is a value, held in the socket's private data, and changed only by the runtime's hooks:
+
+| Field | Holds |
+|---|---|
+| `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns, its pending inputs, its process and restarts |
+| `monitors` | one `Macaw.Data.Monitor` per source the page reads, over every mounted surface's readers of it ([03 §2](03-live-data.md#live-data-monitor)) |
+| `derived` | the page's `Macaw.Data.Derived.Engine`, when any derived source is declared ([03 §3](03-live-data.md#live-data-pulses)) |
+| `mirrors` | the values of other processes' nodes this page reads, each with its sequence ([04 §1](04-cross-process.md#live-edges-protocol)) |
+| `turn` | the running turn, its waiting edits and askers, or `nil` ([03 §2.1](03-live-data.md#live-data-turns)) |
+| `pulse` | the marks waiting for the next pulse and its timer ([03 §3](03-live-data.md#live-data-pulses)) |
+| `instances` | each mounted cell's instance id to its surface and cell |
+| `now` | the instant of the last pulse (§7) |
+
+**It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a delivery is its monitor pool's or its derived value's, a contained value is its cell's and, once proved, its component's assigns.
+
+```test:live-proc-page-value
+the page's value holds each state only in its Macaw.State, each delivery only in its monitor or its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value
+```
+
+## 5. The event path {#live-proc-events}
+
+**One LiveView event, `"mw-event"`, carries every component's events** ([macaw 03 §1.6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-wire), [macaw_component 02 §8.3](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-client-events)), whether a rendered `Client.event/3` element sent it or a hook's `emit`. The runtime's `:handle_event` hook takes it and halts:
+
+1. **Route.** `Macaw.State.instance/1` reads the payload's instance; `instances` names its surface. An instance this page doesn't hold is dropped.
+2. **Read.** `Macaw.State.event(validated, params, now)` builds the event at the page's now (§7). Faults drop it: the payload is the viewer's, and a wrong one changes nothing.
+3. **Apply.** `Macaw.State.apply/3` with every scope this process holds ([04 §5](04-cross-process.md#live-edges-scopes)); an event that writes `:shared` state is also sent to the surface's owner, whose change returns as an edge ([04 §4](04-cross-process.md#live-edges-shared)). Faults change nothing. **`changed` empty stops here: nothing is fetched, rendered or sent.**
+4. **Persist.** With `persistence:` set, `Macaw.State.persist/3` writes the changed state: `Url` through `push_patch` to the host's `to.(params)`, `Session` handed to the host as `{:macaw_live, :session, surface, session}` (a LiveView's session is read-only, [macaw 03 §3.1](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-persistence-behavior)).
+5. **Publish.** Each changed state another process reads is published on its edge ([04 §1](04-cross-process.md#live-edges-protocol)).
+6. **Pulse.** `Macaw.State.affected(state, changed)` gives the slots to fetch and the cells to render; they are the pulse's marks, and **a visitor's event runs its pulse at once**, with no debounce ([03 §3](03-live-data.md#live-data-pulses)): cells whose bound settings changed and whose slots didn't are rendered now; slots whose requests moved are asked of the monitor, and their cells render when the answer arrives, once each.
+7. **Navigate.** Each `navigate` step the core answers (macaw#165) goes to the navigation behavior after the state's changes are rendered (§9).
+
+**Only affected cells re-render, and an unchanged one sends nothing.** A pure cell in `render` is proved and updated; a contained cell receives its changed bound values as a batch ([02 §3](02-contained-cells.md#live-cells-batches)). A cell whose proved assigns equal the ones its component holds is not updated, so its component sends no diff.
+
+```test:live-proc-event-path
+a click on a sort button reaches mw-event, is applied, and only the cells bound to the changed state re-render, in reading order; an event changing nothing renders and sends nothing; an unknown instance, a malformed payload and an undeclared name are dropped with the page alive; the host's own handle_event never sees mw-event
+```
+
+```test:live-proc-event-persist
+with Url persistence a changed sort is push_patched to the host's path and a reload restores it through the attached handle_params; with Session the host receives the session to write; with none nothing is written
+```
+
+```test:live-proc-event-order
+two events arriving while a turn runs apply in arrival order, each its own changed names, and the slots they move are asked once in the turn after; a cell affected by both renders once with both
+```
+
+## 6. The host's calls {#live-proc-api}
+
+| Function | Contract |
+|---|---|
+| `Macaw.Live.state(socket, surface)` | `{:ok, %Macaw.State{}}` the mounted surface's state, or `:error` for a name not mounted |
+| `Macaw.Live.apply(socket, surface, event)` | a host's or the system's `%Macaw.Data.Event{}` (initiator `:system`), applied by §5's path from step 3: `{:ok, socket}` or `{:error, faults}`, nothing changed on a fault; `{[:surface], {:not_mounted, name}}` for a name not mounted |
+| `Macaw.Live.put_sources(socket, surface, sources)` | the surface's sources replaced: readers rebuilt, pools whose source changed fetched again, a slot whose source is gone or malformed drawn `invalid` as `fetch/2` draws it: `{:ok, socket}` or `{:error, faults}` |
+| `Macaw.Live.unmount(socket, surface)` | the surface's cells stopped, its readers removed from the monitor, its edges left and its entry removed from `Mounted`: `{:ok, socket}`, or `{:error, [{[:surface], {:not_mounted, name}}]}` |
+| `Macaw.Live.notify(live, source)` | change notification for a source name ([03 §7](03-live-data.md#live-data-notify)): `:ok` |
+| `Macaw.Live.announce(socket, instance, attrs)` | a server announcement ([05 §4](05-client.md#live-client-announcer)) |
+| `Macaw.Live.focus(socket, id)` | focus moved to an element by id ([05 §5](05-client.md#live-client-focus)) |
+| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; the monitor's status by reader; the turn's state; the edges' sequences |
+
+Each takes a socket the runtime mounted; one it didn't is a wrong call.
+
+```test:live-proc-api
+apply/3 changes the state as a click would and renders only what it affects; put_sources/3 refetches only pools whose source changed; unmount/2 stops the surface's cells and readers and leaves the other surface running; info/1 reports every field; every function answers faults by path for a name not mounted
+```
+
+## 7. Time {#live-proc-time}
+
+**The runtime reads the clock in one place, the page, once per pulse** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). That instant is the surface's now: every request's `now` and the monitor's `at:`, every cell's context `now`, every event's `time`. No source, component, cell or turn reads a clock.
+
+`Macaw.Live.Clock` is a behavior over an argument, so a test's clock can hold state without a global:
+
+```elixir
+@callback now(arg) :: DateTime.t()                     # UTC
+@callback monotonic_ms(arg) :: integer()               # for debounces, ticks, backoffs, timeouts
+@callback send_after(arg, pid(), term(), non_neg_integer()) :: reference()
+@callback cancel(arg, reference()) :: :ok
+```
+
+- **`Macaw.Live.Clock.System`** is the system's (`DateTime.utc_now/0`, `System.monotonic_time(:millisecond)`, `Process.send_after/3`).
+- **`Macaw.Live.Clock.Manual`**, shipped in `lib/` as test code the rules allowlist names: `start_link(at: datetime)`, `advance(clock, ms)` fires every timer due by then, in due order, and `set(clock, datetime)` moves the wall time. A test drives every debounce, tick, backoff and timeout with it and never sleeps ([macaw 00 §4.4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#core-tests-state) rule 1).
+
+```test:live-proc-clock
+in a pulse every request's now, every context's now and every event's time is one instant read once; with the manual clock, advancing fires debounces, ticks, backoffs and timeouts in due order and no test sleeps
+```
+
+## 8. Pages, regions and containers {#live-proc-page}
+
+**A page mounts as its surfaces do.** Once the core's page value exists (macaw#165), `Macaw.Live.mount_page(socket, page, env)` mounts it: the template stack is the core's to resolve, and each region's surfaces are mounted by §2 in the process that holds them:
+- **a region that isn't persistent** lives in the page's process: its surfaces are mounted there and share the page's monitors and pulses;
+- **a persistent region** is a sticky LiveView of its own process, `Macaw.Live.Region` ([04 §3](04-cross-process.md#live-edges-regions)), rendered by the page's template with `live_render/3` and `sticky: true`.
+
+`mount_page/3` answers `{:ok, socket}` or every fault at once: the page's validation's (the page DAG's cycles among them, [macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)), then each surface's as §2 orders them, at `[:regions, region, i | path]`.
+
+**A container's panes compute eagerly and render lazily** ([macaw 05 §5](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-containers)):
+- a closed pane's surface is mounted: its state exists, its readers are in the monitor while some node outside the pane reads its exports, and its derived sources run;
+- its cells have no components rendered and no contained processes until it opens;
+- opening it is a view change, an event on the container's state, which renders the pane's cells and starts its contained cells; closing it stops them and keeps the pane's state.
+
+**A Scene is such a container** (macaw spec/05 §5): its panes are cells in its own coordinates, each with its own process, state and failure isolation, so the Scene is the core's or this runtime's, never `macaw_frame`'s. `macaw_frame` specifies only what a Scene draws through `Macaw.Draw`: its camera, its furniture and its panes' boxes (macaw_frame 01 §8).
+
+```test:live-proc-page-mount
+a page mounts each region's surfaces in its process, a persistent region in its own; a cycle across surfaces is refused naming its members; a closed pane's surface computes what another surface reads and starts no cell until it opens, and its state survives closing
+```
+
+## 9. Navigation {#live-proc-navigation}
+
+**The library never navigates** ([macaw 06 §5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-actions)). A `navigate` action's step goes to the host's navigation behavior ([macaw 00 goal 3](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals)):
+
+```elixir
+@callback navigate(arg, Phoenix.LiveView.Socket.t(), target :: term(), params :: map()) ::
+            {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t()]}
+```
+
+- **The default, `Macaw.Live.Navigation.Message`,** sends the page `{:macaw_live, :navigate, target, params}`, which the runtime's `:handle_info` hook passes on to the host's own `handle_info/2`, so a host follows a navigation with `push_navigate/2` and its own routes. This is visualize's drill, made an action ([macaw 06 §5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-actions)).
+- **A step runs after the event's state changes are applied and rendered,** so a pick that selects and then navigates shows the selection on the page it leaves, as its record says.
+- **A behavior's faults** leave the page where it is; they are reported in `info/1`.
+- **Focus after navigation** is the client's ([05 §5](05-client.md#live-client-focus)).
+
+```test:live-proc-navigate
+a navigate action's step reaches the host's handle_info as {:macaw_live, :navigate, target, params} after the set actions of the same event are rendered; a behavior answering faults leaves the page and reports them
+```
+
+## Decisions made in this file {#live-proc-decisions}
+
+- **Proved renders.** Every cell's markup is rendered first in a process of its own, and the page renders exactly the proved assigns. A render is pure in its assigns, so the proof is sound, and the page keeps LiveView's change tracking (and with it the wire budget) without ever running a component's code first in its own process. A pure cell costs two renders when it changes; that is the price of a page that survives any component.
+- **The runtime's state is private, the template's is stable.** `%Macaw.Live.Page{}` is in the socket's private data and `%Macaw.Live.Mounted{}` in its assigns, changing only on mount; every later change goes to a cell's component by `send_update/3`. So per-event work never grows with the cells an event doesn't touch.
+- **Monitors, never links.** The page belongs to LiveView and traps no exits; it monitors its cells and turns, and they monitor it. A cell's crash is a `:DOWN` the page draws; the page's end is a `:DOWN` the cell obeys.
+- **A visitor's event pulses at once; data pulses are debounced.** One event is one deliberate change, and the interactive-move budget (100 ms) leaves no room for the 250 ms data debounce. Pushes, ticks and notifications coalesce under `debounce:`.
+- **The connected mount waits `first_wait:` (1,000 ms) for its first data,** then renders and lets the rest arrive. The first render already showed the data the HTTP request fetched, so waiting briefly avoids drawing `loading` over it, and bounding the wait keeps a slow source from holding the join (macaw#108).
+- **The persistence carrier is written by the runtime only where it can:** a URL through `push_patch`, a session handed to the host, which alone can write it.
+- **A pure cell that failed is tried again on its next change, not on a timer.** Its failure is a function of its assigns; a contained cell, which holds state, restarts with a backoff.
