@@ -6,4 +6,10 @@
 #   %{test_code: "lib/x/conformance.ex", reason: "..."}
 #
 # More or fewer sites than `count` fail the check, so the list shrinks as uses go.
-[]
+[
+  %{
+    test_code: "lib/macaw/live/clock/manual.ex",
+    reason:
+      "the manual clock (spec/01 §7) ships in lib/ so a host's tests drive every debounce, tick, backoff and timeout without sleeping"
+  }
+]

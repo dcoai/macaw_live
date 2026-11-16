@@ -1,0 +1,189 @@
+defmodule Macaw.Live.Supervisor do
+  @moduledoc """
+  The supervisor a host adds to its tree; everything the runtime starts lives under it
+  (spec/01 §1). Copied from visualize's `Visualize.Board.Supervisor` and adapted: host-named,
+  its children fixed, and no application process.
+
+  **The library starts no process of its own** (visualize spec/15 §8.1, D-146). It has no
+  application callback that starts anything; a host adds one supervisor, names it, and
+  passes the name wherever the runtime is used:
+
+      children = [
+        {Macaw.Live.Supervisor, name: MyApp.Macaw},
+        MyAppWeb.Endpoint
+      ]
+
+  Its children, `:one_for_one`, each named from the host's name:
+
+    * `<name>.Registry`, a `Registry` of unique keys: pages and regions by transport, and
+      the default owners (spec/04);
+    * `<name>.Topics`, a `Registry` of duplicate keys: the default notification
+      behavior's subscribers (spec/03 §7);
+    * `<name>.Cells`, a `DynamicSupervisor` of every contained cell, `:temporary`
+      (spec/02);
+    * `<name>.Owners`, a `DynamicSupervisor` of every `:shared` owner and cross-page pool,
+      `:transient` (spec/04);
+    * `<name>.Tasks`, a `Task.Supervisor` of turns and proofs (spec/03 §2.1, spec/01 §3.3);
+    * the asset store's process, when the store needs one: a store module exporting
+      `child_spec/1` is started with its argument and `name: <name>.Assets` (spec/06 §2).
+  """
+
+  use Supervisor
+
+  @behaviors %{
+    notify: {Macaw.Live.Notify, [subscribe: 2, unsubscribe: 2, broadcast: 3]},
+    owners: {:via, [register_name: 2, whereis_name: 1, unregister_name: 1, send: 2]},
+    assets: {Macaw.Live.Assets.Store, []},
+    proxy_cache: {Macaw.Live.Proxy.Cache, []}
+  }
+
+  @defaults [
+    notify: {Macaw.Live.Notify.Local, nil},
+    owners: nil,
+    assets: {Macaw.Live.Assets.Store.Memory, limit: 4_096},
+    proxy_cache: {Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456}
+  ]
+
+  @doc """
+  Starts the supervisor (spec/01 §1): `{:ok, pid}`, or `{:error, faults}` with every fault
+  of its options at once, by key. `name:` is required, an atom: the supervisor's registered
+  name, every child's derived from it. `notify:`, `owners:`, `assets:` and `proxy_cache:`
+  are each `{module, arg}` of a loaded module implementing its behavior (`owners:` the
+  `:via` protocol's four functions, its default the supervisor's own `Registry`).
+
+  Faults: `{[:name], :required}`, `{[:name], {:type, :atom}}`, `{[key], :unknown_key}`, and
+  `{[key], {:type, behavior}}` for a `notify:`, `owners:`, `assets:` or `proxy_cache:` it
+  can't use. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
+  """
+  @spec start_link(term()) :: {:ok, pid()} | {:error, [Macaw.Layers.Fault.t(), ...] | term()}
+  def start_link(opts) do
+    with {:ok, opts} <- options(opts) do
+      Supervisor.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
+    end
+  end
+
+  @doc """
+  `start_link/1`, raising its faults as an `ArgumentError` for a host at boot: the pid, or
+  the raise.
+  """
+  @spec start_link!(keyword()) :: pid()
+  def start_link!(opts) do
+    case start_link(opts) do
+      {:ok, pid} -> pid
+      {:error, reason} -> raise ArgumentError, message(reason)
+    end
+  end
+
+  @doc "Its child spec, for a host's tree: a supervisor, its id the name given."
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
+  def child_spec(opts) when is_list(opts) do
+    %{
+      id: Keyword.get(opts, :name, __MODULE__),
+      start: {__MODULE__, :start_link, [opts]},
+      type: :supervisor
+    }
+  end
+
+  @doc """
+  The name of one of the supervisor's children, derived from the host's name:
+  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks` or `:assets`.
+
+      iex> Macaw.Live.Supervisor.child(MyApp.Macaw, :tasks)
+      MyApp.Macaw.Tasks
+  """
+  @spec child(atom(), :registry | :topics | :cells | :owners | :tasks | :assets) :: atom()
+  def child(name, :registry), do: Module.concat(name, Registry)
+  def child(name, :topics), do: Module.concat(name, Topics)
+  def child(name, :cells), do: Module.concat(name, Cells)
+  def child(name, :owners), do: Module.concat(name, Owners)
+  def child(name, :tasks), do: Module.concat(name, Tasks)
+  def child(name, :assets), do: Module.concat(name, Assets)
+
+  @doc """
+  Whether a supervisor of this name is running: a host passes the name as `live:`, and a
+  name not started is `{:not_running, name}` there (spec/01 §2).
+  """
+  @spec running?(term()) :: boolean()
+  def running?(name) when is_atom(name) and name != nil,
+    do: is_pid(Process.whereis(child(name, :tasks)))
+
+  def running?(_name), do: false
+
+  @impl true
+  def init(opts) do
+    name = Keyword.fetch!(opts, :name)
+
+    children =
+      [
+        {Registry, keys: :unique, name: child(name, :registry)},
+        {Registry, keys: :duplicate, name: child(name, :topics)},
+        {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
+        {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
+        {Task.Supervisor, name: child(name, :tasks)}
+      ] ++ store(name, Keyword.fetch!(opts, :assets))
+
+    Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  # The asset store's process, when its module has one to start.
+  defp store(name, {module, arg}) do
+    if Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :child_spec, 1) do
+      args = if Keyword.keyword?(arg), do: arg, else: [arg: arg]
+      [Supervisor.child_spec({module, Keyword.put(args, :name, child(name, :assets))}, [])]
+    else
+      []
+    end
+  end
+
+  # The options with their defaults, or every fault at once.
+  defp options(opts) do
+    if is_list(opts) and Keyword.keyword?(opts) do
+      unknown =
+        for {key, _value} <- opts,
+            key != :name and not Keyword.has_key?(@defaults, key),
+            do: {[key], :unknown_key}
+
+      name =
+        case Keyword.fetch(opts, :name) do
+          {:ok, name} when is_atom(name) and name not in [nil, true, false] -> []
+          {:ok, _other} -> [{[:name], {:type, :atom}}]
+          :error -> [{[:name], :required}]
+        end
+
+      behaviors =
+        for {key, value} <- opts,
+            Map.has_key?(@behaviors, key),
+            not behavior?(key, value),
+            do: {[key], {:type, elem(Map.fetch!(@behaviors, key), 0)}}
+
+      case Macaw.Layers.Fault.sort(name ++ unknown ++ behaviors) do
+        [] -> {:ok, Keyword.merge(@defaults, opts)}
+        faults -> {:error, faults}
+      end
+    else
+      {:error, [{[], {:type, :keyword}}]}
+    end
+  end
+
+  # `{module, arg}` of a loaded module exporting its behavior's callbacks; the owners'
+  # default, `nil`, is the supervisor's own registry.
+  defp behavior?(:owners, nil), do: true
+
+  defp behavior?(key, {module, _arg}) when is_atom(module) do
+    {_behavior, callbacks} = Map.fetch!(@behaviors, key)
+
+    Code.ensure_loaded?(module) and
+      Enum.all?(callbacks, fn {fun, arity} ->
+        Macaw.Layers.Callback.exported?(module, fun, arity)
+      end)
+  end
+
+  defp behavior?(_key, _value), do: false
+
+  defp message(faults) when is_list(faults) do
+    "Macaw.Live.Supervisor: " <>
+      Enum.map_join(faults, "; ", &Macaw.Layers.Fault.format(&1, root: "options"))
+  end
+
+  defp message(reason), do: "Macaw.Live.Supervisor: #{inspect(reason)}"
+end

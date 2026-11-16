@@ -1,0 +1,121 @@
+defmodule Macaw.Live.Test.Fixtures do
+  @moduledoc false
+  # The fixture surfaces the suite mounts, each with its sources and env. Every fixture is
+  # of pure cells (spec/00 §6 step 1), over the test components of test/support and
+  # macaw's built-in table.
+
+  alias Macaw.Live.Test.Rows
+  alias Macaw.Surface
+
+  @now ~U[2026-11-16 12:00:00Z]
+  @params %{"agg" => %{type: :category, values: ["max", "mean"], default: "mean"}}
+
+  def now, do: @now
+
+  def registry, do: Macaw.Registry.new!([Macaw.Builtin, Macaw.Live.Test.Package])
+
+  def rows,
+    do:
+      for(
+        {host, v} <- [{"b", 1.0}, {"c", 3.0}, {"a", 2.0}],
+        do: %{"t" => @now, "v" => v, "host" => host}
+      )
+
+  def sources(opts \\ []) do
+    %{
+      "services" => {%Rows{rows: rows(), notify: opts[:notify], name: "services"}, nil},
+      "metrics" =>
+        {%Rows{
+           rows: Rows.rows(4),
+           params: @params,
+           notify: opts[:notify],
+           gate: opts[:gate],
+           name: "metrics"
+         }, nil}
+    }
+  end
+
+  # The surface each fixture names, by its name.
+  def name({fixture, name}) when is_atom(fixture), do: name
+  def name(fixture), do: Atom.to_string(fixture)
+
+  def surface({fixture, name}), do: surface(fixture, name)
+  def surface(fixture), do: surface(fixture, Atom.to_string(fixture))
+
+  # A table sorted by a state, a label bound to another, a count whose request is bound to
+  # a third, and a count bound to nothing.
+  def surface(:status, name) do
+    Surface.build!(name,
+      title: "Service status",
+      state: %{
+        "sort" => %{type: :text, initial: "v"},
+        "label" => %{type: :text, initial: "Hello"},
+        "agg" => %{type: :category, values: ["max", "mean"], initial: "mean"}
+      },
+      cells: [
+        {"macaw.table",
+         source: "services",
+         settings: %{"sort" => {:state, "sort"}},
+         actions: [%{on: "sort", set: "sort", value: {:event, [:value, "sort"]}}]},
+        {"test.label",
+         settings: %{"label" => {:state, "label"}},
+         actions: [
+           %{on: "pick", set: "label", value: {:event, [:value, "label"]}},
+           %{on: "pick", set: "agg", value: {:event, [:value, "agg"]}}
+         ]},
+        {"test.count",
+         source: "metrics", settings: %{"label" => "Metrics"}, params: %{"agg" => {:state, "agg"}}},
+        {"test.count", source: "services", settings: %{"label" => "Services"}}
+      ]
+    )
+  end
+
+  # Components that raise, throw, loop and grow their heap in render, beside one that draws.
+  def surface(:crash, name) do
+    Surface.build!(name,
+      state: %{"mode" => %{type: :text, initial: "raise"}},
+      cells: [
+        {"test.label", name: "raises", settings: %{"mode" => {:state, "mode"}}},
+        {"test.label", name: "throws", settings: %{"mode" => "throw"}},
+        {"test.label", name: "loops", settings: %{"mode" => "loop"}},
+        {"test.label", name: "grows", settings: %{"mode" => "grow"}},
+        {"test.label", name: "draws", settings: %{"label" => "Still here"}},
+        {"macaw.table", source: "services"}
+      ]
+    )
+  end
+
+  # A keyed comprehension over the rows.
+  def surface(:keyed, name), do: Surface.build!(name, cells: [{"test.keyed", source: "services"}])
+
+  # Many cells, one bound to a state.
+  def surface(:wide, name) do
+    Surface.build!(name,
+      state: %{"label" => %{type: :text, initial: "zero"}},
+      cells:
+        [
+          {"test.label",
+           name: "bound",
+           settings: %{"label" => {:state, "label"}},
+           actions: [%{on: "pick", set: "label", value: {:event, [:value, "label"]}}]}
+        ] ++
+          for(i <- 1..9, do: {"test.label", name: "c#{i}", settings: %{"label" => "cell #{i}"}})
+    )
+  end
+
+  # `{surface, env}` for a host's mount: the fixture's surface, its sources and registry,
+  # the supervisor named, at the fixtures' instant on a manual clock when the overrides give
+  # one, and the overrides last.
+  def mount(fixture, live, _params, overrides) do
+    env =
+      [
+        live: live,
+        sources: sources(Keyword.take(overrides, [:notify, :gate])),
+        registry: registry(),
+        ceiling: 1_000
+      ]
+      |> Keyword.merge(Keyword.drop(overrides, [:notify, :gate]))
+
+    {surface(fixture), env}
+  end
+end

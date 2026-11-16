@@ -5,4 +5,15 @@
 #
 # A raise outside the list fails the check, and so does an entry that matches no raise.
 # Only the bang twins a host calls at boot raise (spec/00 §3).
-[]
+[
+  %{
+    at: {Macaw.Live, :mount!, 3},
+    class: :bang,
+    reason: "mount/3's twin: raises the faults mount/3 answers, as an ArgumentError"
+  },
+  %{
+    at: {Macaw.Live.Supervisor, :start_link!, 1},
+    class: :bang,
+    reason: "start_link/1's twin: raises the faults start_link/1 answers, as an ArgumentError"
+  }
+]

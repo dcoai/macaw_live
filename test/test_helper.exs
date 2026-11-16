@@ -1,1 +1,12 @@
 ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter])
+
+# The test endpoint, started once, its settings given here and none in the application
+# environment (Macaw.Live.Test.Endpoint). Phoenix logs that it found no configuration for it
+# there, which is the point: that one expected line is captured, not printed.
+{{:ok, _}, _log} =
+  ExUnit.CaptureLog.with_log(fn ->
+    Macaw.Live.Test.Endpoint.start_link(Macaw.Live.Test.Endpoint.settings())
+  end)
+
+# Where test components report their renders, each test under its own instance ids.
+{:ok, _} = Registry.start_link(keys: :duplicate, name: Macaw.Live.Test.Reports.registry())
