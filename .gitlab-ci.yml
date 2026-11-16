@@ -1,8 +1,7 @@
-# CI for this repository while it holds only its specification: American
-# spelling and resolving spec links, the family's copies of ci/spelling.exs and
-# ci/spec_links.exs. The library's own jobs (format, compile, test, audit,
-# rules, raises) join with its first code. Group runner tagged DCOTek, with a
-# pinned hexpm image, so a toolchain bump is a deliberate commit.
+# CI for macaw_live: the hard gate that keeps main green. Every push and merge request runs
+# the checks the work-item skills require locally, the family's ci/*.exs gates and American
+# spelling. Group runner tagged DCOTek, pinned hexpm image, so a toolchain bump is a
+# deliberate commit. Pure Elixir (spec/00 §3): there is no native job and no native switch.
 
 variables:
   ELIXIR_IMAGE: hexpm/elixir:1.20.4-erlang-29.0.5-debian-bookworm-20260824-slim
@@ -14,6 +13,36 @@ default:
 
 stages:
   - check
+  - test
+
+.elixir:
+  image: $ELIXIR_IMAGE
+  variables:
+    MIX_ENV: test
+  before_script:
+    # macaw is a git dependency until it releases readers/2 and cells/3, fetched over HTTPS
+    # with this job's token: the SSH URL in mix.exs needs a key CI lacks. macaw allowlists
+    # this project's job token.
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
+    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.conet.yarina.org/".insteadOf "git@gitlab.conet.yarina.org:"
+    - mix local.hex --force
+    - mix local.rebar --force
+    # Compiled dependencies come from the group's depdep store (scripts/depdep.exs); a
+    # store that can't be reached falls back to a bare deps.get.
+    - elixir scripts/depdep.exs --pull --mix-get --compile-deps || mix deps.get
+
+format:
+  extends: .elixir
+  stage: check
+  script:
+    - mix format --check-formatted
+
+compile:
+  extends: .elixir
+  stage: check
+  script:
+    - mix compile --force --warnings-as-errors
+    - elixir scripts/depdep.exs --push || echo "depdep bootstrap failed - nothing pushed"
 
 spelling:
   image: $ELIXIR_IMAGE
@@ -21,9 +50,84 @@ spelling:
   script:
     - elixir ci/spelling.exs
 
+# No locked package has a security advisory or is retired, outside the reasoned
+# allowlist (ci/advisories.exs, the family's copy, dco-tek/macaw/macaw#214).
+audit:
+  extends: .elixir
+  stage: check
+  script:
+    - elixir ci/advisories.exs
+
+# The family's scripts in ci/ are the copies they were vendored as (ci/vendored.exs,
+# copied from macaw_data, its manifest ci/vendored_manifest.exs).
+vendored:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/vendored.exs
+
+# The rules for tests and state (ci/rules.exs, dco-tek/macaw/macaw#280); the manual clock is
+# the test code lib/ ships.
+rules:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/rules.exs --self-test
+    - elixir ci/rules.exs
+
 spec-links:
   image: $ELIXIR_IMAGE
   stage: check
   script:
     - elixir ci/spec_links.exs --self-test
     - elixir ci/spec_links.exs
+
+# Errors are values (spec/00 §3): no raise, throw or exit in lib/ outside the bang twins of
+# ci/raises_allowlist.exs (ci/raises.exs, dco-tek/macaw/macaw#243).
+raises:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/raises.exs
+
+# No atom made from a string in lib/ (ci/atoms.exs, copied from macaw_data).
+atoms:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/atoms.exs
+
+# An optional callback is asked through macaw_layers' Callback.exported?/3, never a bare
+# function_exported?/3 (ci/callbacks.exs, copied from macaw_layers).
+callbacks:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/callbacks.exs
+
+# macaw_live calls no JSON module (spec/00 §3): ci/json_edge.exs, macaw's, with an empty
+# allowlist. The self-test first.
+json-edge:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/json_edge.exs --self-test
+    - elixir ci/json_edge.exs
+
+test:
+  extends: .elixir
+  stage: test
+  script:
+    - mix test --warnings-as-errors
+    # Spec, tests and code aligned: the status reads this job's run as evidence.
+    - mix surfex.status
+
+# A flake shows itself (ci/stress.exs, dco-tek/macaw/macaw#280): the weekly schedule whose
+# variable STRESS is true runs the suite repeatedly, each run with its own seed.
+stress:
+  extends: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $STRESS == "true"
+  script:
+    - elixir ci/stress.exs --self-test
+    - elixir ci/stress.exs

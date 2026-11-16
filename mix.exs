@@ -1,0 +1,74 @@
+defmodule Macaw.Live.MixProject do
+  use Mix.Project
+
+  @source_url "https://github.com/dcoai/macaw_live"
+  @version "0.1.0-dev"
+
+  # The extla models (spec/00 §3): the contained cell's batch protocol, the turn's replay
+  # and the edge protocol, each added by the step that builds its process (#2, #3, #6).
+  @models []
+
+  def project do
+    [
+      app: :macaw_live,
+      version: @version,
+      elixir: "~> 1.18",
+      elixirc_paths: elixirc_paths(Mix.env()),
+      start_permanent: Mix.env() == :prod,
+      deps: deps(),
+      # A Hex package is built only from the clean, pushed release tag (dco-tek/macaw/macaw#190).
+      aliases: [
+        "hex.publish": ["cmd elixir ci/release_guard.exs #{@version}", "hex.publish"],
+        "live.verify": &verify_models/1
+      ],
+      description:
+        "Macaw's LiveView runtime: mounting surfaces in a LiveView, proving each cell's render " <>
+          "in a process of its own, and carrying events to the cells they change.",
+      source_url: @source_url,
+      package: package(),
+      docs: [main: "readme", extras: ["README.md", "CHANGELOG.md"], source_ref: "v#{@version}"]
+    ]
+  end
+
+  # The library starts no process of its own (spec/01 §1): no application callback. OTP's
+  # :inets and :ssl carry the asset proxy's default fetcher (spec/06 §1).
+  def application, do: [extra_applications: [:logger, :inets, :ssl]]
+
+  # `specs/` holds the extla models, dev and test only, never shipped; `test/support` the
+  # test components and harnesses.
+  defp elixirc_paths(:test), do: ["lib", "specs", "test/support"]
+  defp elixirc_paths(:dev), do: ["lib", "specs"]
+  defp elixirc_paths(_), do: ["lib"]
+
+  defp package do
+    [
+      licenses: ["MIT"],
+      links: %{"GitHub" => @source_url},
+      files: ~w(lib spec mix.exs README.md LICENSE CHANGELOG.md .formatter.exs)
+    ]
+  end
+
+  # Pure Elixir (spec/00 §3): no native dependency, no native-build switch; macaw_data runs
+  # its Elixir path here. macaw brings macaw_component, macaw_data and macaw_layers.
+  defp deps do
+    [
+      # git until macaw releases readers/2 and cells/3; Hex `~>` then.
+      {:macaw,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
+       ref: "703ab919dc2939e65a6ca0d6a778b0d377159cbe"},
+      {:phoenix_live_view, "~> 1.2"},
+      {:plug, "~> 1.16"},
+      {:stream_data, "~> 1.1", only: :test},
+      # LiveView's test renders are read with it.
+      {:lazy_html, "~> 0.1", only: :test},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      # Spec, tests and code kept aligned (macaw spec/00 §4.1); dev/test only.
+      {:surfex, "~> 0.12.0", only: [:dev, :test], runtime: false},
+      # The models of the processes whose correctness depends on message order (spec/00 §3).
+      {:extla, "~> 0.6.0", only: [:dev, :test], runtime: false},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
+    ]
+  end
+
+  defp verify_models(_args), do: Enum.each(@models, &Mix.Task.rerun("extla.check", [&1]))
+end
