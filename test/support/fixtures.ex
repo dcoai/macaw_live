@@ -32,19 +32,29 @@ defmodule Macaw.Live.Test.Fixtures do
         do: %{"t" => @now, "v" => v, "host" => host}
       )
 
+  # The fixtures' two sources. `notify:` reports their fetches; `gate:` holds metrics'
+  # fetches; `push: false` makes both pulled; `fail:` makes metrics fail (`:error`) or
+  # raise (`:raise`); `metrics:` is how many rows metrics holds (4).
   def sources(opts \\ []) do
+    push = Keyword.get(opts, :push, true)
+
     %{
-      "services" => {%Rows{rows: rows(), notify: opts[:notify], name: "services"}, nil},
+      "services" =>
+        {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
       "metrics" =>
         {%Rows{
-           rows: Rows.rows(4),
+           rows: Rows.rows(Keyword.get(opts, :metrics, 4)),
            params: @params,
            notify: opts[:notify],
            gate: opts[:gate],
-           name: "metrics"
+           name: "metrics",
+           push: push,
+           fail: opts[:fail]
          }, nil}
     }
   end
+
+  @source_options [:notify, :gate, :push, :fail, :metrics]
 
   # The surface each fixture names, by its name.
   def name({fixture, name}) when is_atom(fixture), do: name
@@ -77,6 +87,20 @@ defmodule Macaw.Live.Test.Fixtures do
         {"test.count",
          source: "metrics", settings: %{"label" => "Metrics"}, params: %{"agg" => {:state, "agg"}}},
         {"test.count", source: "services", settings: %{"label" => "Services"}}
+      ]
+    )
+  end
+
+  # A count reading a state source, one reading a source, and a picker setting the state.
+  def surface(:stated, name) do
+    Surface.build!(name,
+      state: %{"label" => %{type: :text, initial: "Hello"}},
+      cells: [
+        {"test.count", name: "stated", source: {:state, "label"}},
+        {"test.count", name: "fetched", source: "services"},
+        {"test.label",
+         name: "picker",
+         actions: [%{on: "pick", set: "label", value: {:event, [:value, "label"]}}]}
       ]
     )
   end
@@ -233,12 +257,12 @@ defmodule Macaw.Live.Test.Fixtures do
     sources =
       case Keyword.fetch(overrides, :board) do
         {:ok, n} -> board_sources(n)
-        :error -> sources(Keyword.take(overrides, [:notify, :gate]))
+        :error -> sources(Keyword.take(overrides, @source_options))
       end
 
     env =
       [live: live, sources: sources, registry: registry(), ceiling: 1_000]
-      |> Keyword.merge(Keyword.drop(overrides, [:notify, :gate, :board]))
+      |> Keyword.merge(Keyword.drop(overrides, [:board | @source_options]))
       |> persistence()
 
     {surface(fixture), env}

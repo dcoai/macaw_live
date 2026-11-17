@@ -184,8 +184,9 @@ defmodule Macaw.Live.EventsTest do
     hook(view, mw("#{s}-label", "pick", %{"label" => "one", "agg" => "max"}))
     assert_receive {:held, "metrics"}
     assert_receive {:fetched, "metrics", %{"agg" => "max"}, _now}
-    assert %{turn: %{running: running}} = Macaw.Live.info(ask(view, & &1))
-    assert MapSet.to_list(running) == ["count_metrics"]
+    assert %{turn: %{running: running, waiting: waiting}} = Macaw.Live.info(ask(view, & &1))
+    assert Map.keys(running) == ["metrics"]
+    assert waiting == [{s, "count_metrics"}]
 
     # Two events while it runs, each applied in arrival order with its own changes.
     hook(view, mw("#{s}-label", "pick", %{"label" => "two", "agg" => "mean"}))
@@ -467,7 +468,9 @@ defmodule Macaw.Live.EventsTest do
     held = one.surfaces["status"]
     # The state is the Macaw.State's alone, and each cell's deliveries its proved assigns'.
     assert info.surfaces["status"].state == Macaw.State.values(held.state)
-    assert one.monitors == %{} and one.derived == nil and one.mirrors == %{}
+    # Each delivery is its monitor's: info/1 reports each reader's status by source.
+    assert map_size(one.monitors) == 2 and one.derived == %{} and one.mirrors == %{}
+    assert info.monitors["metrics"] == %{"status-count_metrics/rows" => :live}
 
     for {_name, cell} <- held.cells do
       assert Map.keys(cell) |> Enum.sort() == [
@@ -487,8 +490,17 @@ defmodule Macaw.Live.EventsTest do
     end
 
     # The same surfaces, events and deliveries rebuild an equal value.
+    # A monitor by what it answers: its subscriptions' references are its own.
     comparable = fn page ->
-      %{page | surfaces: Map.new(page.surfaces, fn {n, s} -> {n, Map.drop(s, [:now])} end)}
+      %{
+        page
+        | surfaces: Map.new(page.surfaces, fn {n, s} -> {n, Map.drop(s, [:now])} end),
+          monitors:
+            Map.new(page.monitors, fn {key, monitor} ->
+              {key, {Macaw.Data.Monitor.status(monitor), Macaw.Data.Monitor.deliveries(monitor)}}
+            end),
+          turned: 0
+      }
     end
 
     assert comparable.(one) == comparable.(two)

@@ -228,10 +228,37 @@ defmodule Macaw.Live.RenderTest do
     hint_4cf26505(context)
   end
 
+  # A turn whose work crashes leaves the page and its other readers running; the page
+  # ending stops a running turn within one message (spec/03 §2.1).
+  defp turn_crash_scope(context) do
+    capture_log(fn ->
+      {:ok, view, html} = visit(context, [{{:status, "turn"}, [fail: :raise]}])
+      settle(view)
+      assert Process.alive?(view.pid)
+      assert html =~ "Services: 3 rows"
+      assert page(view).surfaces["turn"].cells["count_metrics"].assigns.drawn == :loading
+
+      {:ok, gate} = Macaw.Live.Test.Gate.start_link(self())
+      {:ok, view, _html} = visit(context, [{{:status, "held"}, [gate: gate]}])
+      Macaw.Live.Test.Gate.hold(gate)
+      payload = %{"label" => "x", "agg" => "max"}
+      mw = JSON.encode!(%{"instance" => "held-label", "name" => "pick", "value" => payload})
+      render_hook(view, "mw-event", %{"mw" => mw})
+      assert_receive {:held, "metrics"}
+      [turn] = Map.values(page(view).turn)
+      ref = Process.monitor(turn.pid)
+      refute turn.pid in elem(Process.info(view.pid, :links), 1)
+      Process.flag(:trap_exit, true)
+      Process.exit(view.pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 5_000
+    end)
+  end
+
   defp hint_4cf26505(context) do
-    # The proof's part (spec/01 §3.3) and the contained cell's (spec/02 §5); the turn's
-    # lands with it (dco-tek/macaw/macaw_live#3).
+    # The proof's part (spec/01 §3.3), the contained cell's (spec/02 §5) and the turn's
+    # (spec/03 §2.1).
     contained_crash_scope(context)
+    turn_crash_scope(context)
 
     capture_log(fn ->
       {:ok, view, html} = visit(context, [{:crash, crash_overrides()}])
@@ -275,7 +302,7 @@ defmodule Macaw.Live.RenderTest do
     validated = validated(:status)
     env = Keyword.put(env(), :state, held.state)
     {:ok, readers} = Surface.readers(validated, env)
-    assert held.readers == readers
+    assert Enum.flat_map(held.order, &Map.get(held.readers, &1, [])) == readers
 
     fetched = Surface.fetch(validated, env)
 

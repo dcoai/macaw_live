@@ -6,7 +6,7 @@ defmodule Macaw.Live.MixProject do
 
   # The extla models (spec/00 §3): the contained cell's batch protocol, the turn's replay
   # and the edge protocol, each added by the step that builds its process (#2, #3, #6).
-  @models [Macaw.Live.Specs.Batch]
+  @models [Macaw.Live.Specs.Batch, Macaw.Live.Specs.Turn]
 
   # The bench's scenarios are the suite's support's (spec/07 §8): it runs in the test env.
   def cli, do: [preferred_envs: ["macaw_live.bench": :test]]

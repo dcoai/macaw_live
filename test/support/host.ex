@@ -41,6 +41,16 @@ defmodule Macaw.Live.Test.Host do
     do: live(Pages.conn(session(context, mounts)), path)
 
   @doc false
+  # A visit in two steps: the HTTP request's render, then `between.()`, then the socket's
+  # connection: `{:ok, view, html}`. A test holds a gate or takes the static render's
+  # messages between them.
+  def connect(context, mounts, between, path \\ "/host") do
+    conn = get(Pages.conn(session(context, mounts)), path)
+    between.()
+    live(conn)
+  end
+
+  @doc false
   # The first render of the HTTP request, before any socket connects.
   def static(context, mounts, path \\ "/host"), do: Pages.static(session(context, mounts), path)
 
@@ -92,8 +102,8 @@ defmodule Macaw.Live.Test.Host do
 
   defp settle_turns(view, n) do
     case ask(view, &Macaw.Live.Page.get(&1).turn) do
-      nil -> _ = :sys.get_state(view.pid)
-      _turn -> settle_turns(view, n - 1)
+      turns when turns == %{} -> _ = :sys.get_state(view.pid)
+      _turns -> settle_turns(view, n - 1)
     end
 
     :ok
@@ -101,7 +111,7 @@ defmodule Macaw.Live.Test.Host do
 
   # A turn running, or a contained cell's process with a batch in flight.
   defp busy?(page) do
-    page.turn != nil or
+    page.turn != %{} or
       Enum.any?(page.surfaces, fn {_name, held} ->
         Enum.any?(held.cells, fn {_name, cell} ->
           is_pid(cell.pid) and match?(%{run: %{inflight: seq}} when seq != nil, cell)

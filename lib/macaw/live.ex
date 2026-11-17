@@ -67,7 +67,8 @@ defmodule Macaw.Live do
          {:ok, validated} <- validate(surface, env),
          {:ok, state} <- initial_state(validated, env),
          :ok <- unmounted(page, surface.name),
-         {:ok, held, chrome} <- build(validated, state, env, Phoenix.LiveView.connected?(socket)) do
+         {:ok, page, held, chrome} <-
+           build(page, validated, state, env, Phoenix.LiveView.connected?(socket)) do
       name = surface.name
       page = page |> Page.put_surface(name, held) |> Map.put(:now, held.now)
       mounted = socket.assigns[:macaw] || %Mounted{}
@@ -172,18 +173,27 @@ defmodule Macaw.Live do
       readers =
         case Surface.readers(held.validated, Page.fetch_env(env, held.state, now)) do
           {:ok, readers} -> readers
-          {:error, _faults} -> held.readers
+          {:error, _faults} -> Enum.flat_map(held.order, &Map.get(held.readers, &1, []))
         end
 
       cells =
-        for %{cell: cell} = reader <- held.readers ++ readers,
+        for {_cell, entries} <- held.readers,
+            %{cell: cell} = reader <- entries ++ readers,
             reads?(reader, moved),
             uniq: true,
             do: cell
 
-      held = %{held | env: env, readers: readers}
-      socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-      {:ok, socket |> Page.limits(surface) |> Page.ask(surface, cells)}
+      socket =
+        Page.put(socket, %{
+          page
+          | surfaces: Map.put(page.surfaces, surface, %{held | env: env})
+        })
+
+      {:ok,
+       socket
+       |> Page.resourced(surface, held, readers)
+       |> Page.limits(surface)
+       |> Page.ask(surface, cells)}
     end
   end
 
@@ -286,10 +296,10 @@ defmodule Macaw.Live do
 
   # The surface fetched once at the clock's now, its readers and chrome, and each cell
   # built and proved in reading order (spec/01 §2 step 4, §3.3).
-  defp build(validated, state, env, connected?) do
+  defp build(page, validated, state, env, connected?) do
     now = Clock.now(env[:clock])
     env = Keyword.put(env, :mode, if(connected?, do: :live, else: :socketless))
-    Page.build(validated, state, env, now)
+    Page.build(page, validated, state, env, now)
   end
 
   defp mounted_cell(cell) do

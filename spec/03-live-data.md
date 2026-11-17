@@ -25,7 +25,7 @@ How a mounted surface's slots get their data while the page runs: the readers it
 
 Because `fetch/2` is defined over `readers/2`, **a live page asks exactly what a socketless one fetches**, and pools exactly as it pools. The runtime names each reader `"<instance>/<slot>"` in its monitor.
 
-```test:live-data-readers
+```test:live-data-readers-rule
 for every fixture surface, state and size, the readers' requests equal the requests fetch/2 sends, bound values resolved, orders resolved and budgets clamped; a state-bound slot is never fetched; an invalid reader is drawn invalid and asks nothing
 ```
 
@@ -39,7 +39,7 @@ for every fixture surface, state and size, the readers' requests equal the reque
 - **Its options:** `every:` the env's `tick:`, `stale_after:` the env's, `backoff_max:` 30,000 ms.
 - **A reader's request that moves** (a bound param, a window, an order, a budget) is `Monitor.ask/2`; a reader added or removed (a surface mounted or unmounted, a pane opening) is `put_reader/3` or `remove_reader/2`; a source replaced is `put_source/3` (`put_sources/3`, [01 §6](01-processes.md#live-proc-api)).
 
-```test:live-data-monitor
+```test:live-data-monitor-rule
 a page with two sources holds two monitors, each subscribed by the page; a source that hangs leaves the other source's readers delivered; a monitor with nothing due is not ticked; a polled source is ticked every tick: on the manual clock and a pushing one only on pushes and moves
 ```
 
@@ -52,7 +52,7 @@ a page with two sources holds two monitors, each subscribed by the page; a sourc
 - **A turn that crashes** leaves the page and its monitor as they were; the page ticks again at the next due time. A fault in a source is a value in its monitor's status ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)), so a crash here is a bug and never the page's end.
 - **The derived sources' pulse is a turn too:** `Engine.run/2` runs beside the page, with `Engine.push/4` replayed the same way, so a slow derived source never holds an event.
 
-```test:live-data-turns
+```test:live-data-turns-rule
 while a turn ticks a 50,000-row source the page answers an event and info/1 at once; pushes, asks and budgets made during the turn are applied in order to the monitor it answers, and a tick asked meanwhile runs once after it; a turn past timeout is killed, its readers without a delivery drawn loading, and the next due tick runs; a crashing turn leaves the page running; the copy in and out is independent of the rows held
 ```
 
@@ -82,7 +82,7 @@ A pulse takes every mark waiting when it runs, whatever made it due, so marks wi
 
 **State changes only at events** ([macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)): no stage after the first writes state, so a pulse can never mark a state and no loop is possible.
 
-```test:live-data-pulses
+```test:live-data-pulses-rule
 pushes from three sources within the debounce run one pulse; an event runs its pulse at once; each reader is asked and each cell rendered at most once per pulse, a cell with a changed setting and a refetched slot once after the fetch answers; an equal delivery, an unchanged derived answer and equal proved assigns each stop propagation; nothing after the first stage writes state
 ```
 
@@ -100,7 +100,7 @@ a derived source reading two sources that change in one pulse runs once with bot
 - **A gap or a resolution mismatch** is the monitor's to fetch again; the readers keep their last delivery until it answers.
 - **Finishing per reader** means two cells reading one pushing source at two budgets each get their own delivery, from one holding and one subscription.
 
-```test:live-data-push
+```test:live-data-push-rule
 fifty pushes between two pulses drain once and each reader of the source receives one delivery finished for it; a sliding window trims whole chunks; a gap fetches a snapshot while readers keep their last delivery; a push of an unmounted surface's source is ignored
 ```
 
@@ -108,7 +108,7 @@ fifty pushes between two pulses drain once and each reader of the source receive
 
 **Sources are named and pooled by the page** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). Readers of one source, in any cell of any surface the page has mounted, whose requests are equal but for their budgets and reducers, are **one pool** of the source's monitor: one subscription, one holding, one fetch at the largest budget (`Finish.pooled/1`), and each reader reduced to its own (`Finish.reduce/5`). This is `fetch/2`'s pooling within a surface, extended to the page.
 
-```test:live-data-pool-page
+```test:live-data-pool-page-rule
 two surfaces' cells reading one source with equal requests and different budgets cost one fetch at the larger budget and each receives its own reduction; a reader whose request moves alone leaves the pool and an emptied pool is unsubscribed
 ```
 
@@ -125,7 +125,7 @@ two surfaces' cells reading one source with equal requests and different budgets
 - **A crashed pool** is restarted by `Owners`; its pages see its `:DOWN`, join again, and keep their readers' last deliveries meanwhile, drawn `loading` until the new pool answers.
 - **A surface whose state is `:shared`, watched by many viewers,** costs one fetch per pulse for each request its sources serve viewer-independently, as a visualize board did for every viewer.
 
-```test:live-data-pool-pages
+```test:live-data-pool-pages-rule
 two pages making one viewer-independent request cost one fetch, with the anonymous viewer, at the larger of their budgets, each page receiving its own reduction; a viewer-dependent source is fetched per page; a sliding window shares one pool across pages at different nows; a missed broadcast is caught up from current/1; the pool lingers after the last page leaves and then unsubscribes; a crashed pool is rejoined
 ```
 
@@ -154,7 +154,7 @@ two pages making one viewer-independent request cost one fetch, with the anonymo
 - **Topics** are prefixed by the supervisor's name, so two hosts sharing a PubSub never hear each other: `"macaw:<live>:source:<name>"`, `"macaw:<live>:pool:<digest>"`, `"macaw:<live>:shared:<digest>"`.
 - **A broadcast that answers an error** is reported in `info/1` and changes nothing else; a missed message is caught up by the sequence rules of §6 and [04 §1](04-cross-process.md#live-edges-protocol).
 
-```test:live-data-notify
+```test:live-data-notify-rule
 a notification by source name refetches every pool of that name on every page, once for a burst within the debounce, and a cross-page pool once for all its pages; a page that unmounted hears nothing; Local reaches this node and PubSub a second node; two supervisors sharing a PubSub never hear each other's topics
 ```
 
@@ -177,7 +177,7 @@ a notification by source name refetches every pool of that name on every page, o
 - **A change of drawn state alone is a change** of the cell's render assigns: it is proved and sent, and nothing else is.
 - **`crashed`** is the cell's own, from its process or its proof ([01 §3.3](01-processes.md#live-proc-proof), [02 §5](02-contained-cells.md#live-cells-restart)), and outranks every other.
 
-```test:live-data-drawn
+```test:live-data-drawn-rule
 for generated statuses and deliveries, a live cell's drawn state equals fetch/2's for the same answers; a source going down keeps the last delivery and draws down, recovering to live; a reader past stale_after draws stale; a down derived source draws its readers stale; a drawn-state change alone sends only that cell
 ```
 
@@ -188,7 +188,7 @@ macaw#108's third question, settled:
 - **Connected**, the page starts its monitors and their first turns and waits up to `first_wait:` (1,000 ms) for them. What answered is rendered; what didn't is drawn `loading` and rendered when it answers. A turn is still bounded by `timeout:` (§2.1).
 - **So the loading state appears** after `timeout:` on a page with no socket, and after `first_wait:` on a connected one, and never before.
 
-```test:live-data-first
+```test:live-data-first-rule
 a source answering after 200 ms is drawn live in both renders; one answering after 3 s is drawn live in the socketless render and loading in the connected one until it answers; one that hangs is drawn loading after timeout socketless and after first_wait connected, all on the manual clock
 ```
 
@@ -200,7 +200,7 @@ a source answering after 200 ms is drawn live in both renders; one answering aft
 - **The ceiling clamps every budget,** a clamped one `reduced_by: :runtime`; a component is never handed nothing because it asked for too much.
 - **A moved budget recomputes the contained cell's heap limit** ([02 §6](02-contained-cells.md#live-cells-heap)).
 
-```test:live-data-budgets
+```test:live-data-budgets-rule
 a cell measured wider asks a larger budget, a budget-honoring source fetching again and another finished from its holding; a narrower one reduces without fetching; every budget stays within the ceiling; a moved budget raises the contained cell's heap limit at once
 ```
 

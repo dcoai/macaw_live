@@ -308,8 +308,9 @@ defmodule Macaw.Live.CellTest do
       for n <- 1..10 do
         rows = Rows.rows(n + 4)
 
-        sources =
-          Map.put(Fixtures.sources(), "metrics", {%Rows{rows: rows, name: "metrics"}, nil})
+        # The source as described, its params kept: only its rows move.
+        {metrics, nil} = Fixtures.sources()["metrics"]
+        sources = Map.put(Fixtures.sources(), "metrics", {%{metrics | rows: rows}, nil})
 
         :ok =
           run(view, fn socket ->
