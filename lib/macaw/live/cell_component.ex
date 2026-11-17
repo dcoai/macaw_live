@@ -20,6 +20,11 @@ defmodule Macaw.Live.CellComponent do
     `Macaw.Component.Drawn.render(:crashed, context)` in its root in place of the
     component's render, and a contained cell whose process hasn't answered yet
     `Macaw.Component.Drawn.render(:loading, context)` (spec/02 §1, spec/03 §9).
+  - **A contained value that draws segments** (spec/05 §9.3) has its stream rendered after
+    the component's render, inside the root: `<div data-mw-stream="<instance>"
+    data-mw-token="<token>" hidden>` holding one `<i data-k="<key>" data-t="<token>">` per
+    segment as a keyed comprehension, with `data-c` the segment's base64 only where markup
+    carries its bytes. An unchanged segment's entry is not resent.
   """
 
   use Phoenix.LiveComponent
@@ -58,7 +63,8 @@ defmodule Macaw.Live.CellComponent do
       module: cell.module,
       kind: cell.kind,
       seq: cell.seq,
-      notice: notice(cell.drawn)
+      notice: notice(cell.drawn),
+      stream: Map.get(cell.assigns, :stream)
     )
     |> assign(Map.take(cell.assigns, @six))
   end
@@ -66,7 +72,15 @@ defmodule Macaw.Live.CellComponent do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} notice={@notice} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /></div>
+    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} notice={@notice} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /><.stream :if={@stream && !@notice} instance={@id} token={@stream.token} entries={@stream.entries} /></div>
+    """
+  end
+
+  # The value's drawing segments (spec/05 §9.3): each entry under its key, so the keyed
+  # diff sends only the entries whose token or carrier moved.
+  defp stream(assigns) do
+    ~H"""
+    <div data-mw-stream={@instance} data-mw-token={@token} hidden><i :for={{key, token, bytes} <- @entries} :key={key} data-k={key} data-t={token} data-c={bytes}></i></div>
     """
   end
 

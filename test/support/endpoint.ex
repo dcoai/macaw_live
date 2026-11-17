@@ -7,7 +7,7 @@ defmodule Macaw.Live.Test.Endpoint do
   # infrastructure, like a compiled module, not shared mutable state.
   use Phoenix.Endpoint, otp_app: :macaw_live
 
-  socket("/live", Phoenix.LiveView.Socket)
+  socket("/live", Macaw.Live.Test.Socket)
 
   plug(Plug.Parsers, parsers: [:urlencoded], pass: ["*/*"])
   plug(Plug.Session, store: :cookie, key: "_macaw_live", signing_salt: "macaw-live-session")
@@ -19,6 +19,7 @@ defmodule Macaw.Live.Test.Endpoint do
       secret_key_base: String.duplicate("macaw-live-test-endpoint-", 4),
       live_view: [signing_salt: "macaw-live-lv"],
       server: false,
+      pubsub_server: Macaw.Live.Test.PubSub,
       render_errors: [formats: [html: Macaw.Live.Test.ErrorHTML], layout: false]
     ]
   end

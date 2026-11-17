@@ -357,6 +357,10 @@ defmodule Macaw.Live.Test.Fixtures do
   def surface(:grid, name), do: board(name, "test.grid", %{})
   def surface(:grid_counting, name), do: board(name, "test.counting", %{})
 
+  # The reference streaming component in the grid's place (spec/05 §9, spec/07 §9).
+  def surface(:canvas, name), do: board(name, "test.canvas", %{})
+  def surface(:canvas_bad, name), do: board(name, "test.canvas", %{"mode" => "bad"})
+
   # The reference grid whose segments each hold 400 more bytes (spec/07 §5).
   def surface(:grid_padded, name), do: board(name, "test.grid", %{"pad" => 400})
 

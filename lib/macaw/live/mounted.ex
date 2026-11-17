@@ -19,11 +19,16 @@ defmodule Macaw.Live.Mounted do
   `sheets` is each mounted surface's registered stylesheets in mount order,
   `{name, %{layout:, theme:, cells:}}`, each a path, which `Macaw.Live.stylesheets/1` links
   (spec/06 §2.3). It changes only when a surface is mounted or unmounted.
+
+  `stream` is a connected page's binary stream as each surface's wrapper names it,
+  `%{topic:, token:}` (`Macaw.Live.Stream`, spec/05 §9.3), or nil before the socket
+  connects. It is set by the first connected mount and never changes.
   """
 
   defstruct surfaces: %{},
             shortcuts: %{active: [Macaw.Live.Shortcuts.help()], off: []},
-            sheets: []
+            sheets: [],
+            stream: nil
 
   @typedoc "One cell as the template places it."
   @type cell :: %{instance: String.t(), classes: String.t(), init: map()}
@@ -37,6 +42,7 @@ defmodule Macaw.Live.Mounted do
             active: [Macaw.Live.Shortcuts.entry()],
             off: [Macaw.Live.Shortcuts.entry()]
           },
-          sheets: [{String.t(), Macaw.Live.Assets.sheets()}]
+          sheets: [{String.t(), Macaw.Live.Assets.sheets()}],
+          stream: %{topic: String.t(), token: String.t()} | nil
         }
 end

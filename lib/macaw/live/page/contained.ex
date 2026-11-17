@@ -22,10 +22,14 @@ defmodule Macaw.Live.Page.Contained do
   #   ticks     whether the component has the tick callbacks: its batches carry the
   #             page's ms for the easing clock, and its answers its interval (spec/02 §2.1)
   #   due       the page's monotonic ms its armed tick is due at, the tick's `ms`
+  #   stream    the value's drawing segments as the page carries them, a
+  #             `Macaw.Live.Stream.Carrier` held drawing, or nil for a value that draws
+  #             none (spec/05 §9)
   #
   # Every function takes and answers a cell; the page keeps its index of monitors.
 
   alias Macaw.Live.{Cell, Clock}
+  alias Macaw.Live.Stream.Carrier
 
   @doc false
   # The inputs of a contained cell from its entry as `Macaw.Surface.cell/4` builds it with
@@ -72,7 +76,8 @@ defmodule Macaw.Live.Page.Contained do
       since: nil,
       backoff: Cell.Backoff.new(),
       ticks: false,
-      due: nil
+      due: nil,
+      stream: nil
     }
 
   @doc false
@@ -301,10 +306,17 @@ defmodule Macaw.Live.Page.Contained do
   @doc false
   # A cell's answer to the batch in flight (spec/02 §3): its liveness timer canceled, its
   # proved assigns taken, the cell's component updated when they moved, its next tick armed
-  # when it declared one (§2.1), and what waited sent next. An answer for any other
-  # sequence is ignored.
-  @spec answered(map(), pos_integer(), Cell.result(), map()) :: map()
-  def answered(%{pid: pid, run: %{inflight: seq, hung: false} = run} = cell, seq, result, held)
+  # when it declared one (§2.1), and what waited sent next. A value's drawing segments are
+  # carried by `channel`, the page's stream (a pid, or nil), when it is joined, else as
+  # base64 in markup (spec/05 §9.3). An answer for any other sequence is ignored.
+  @spec answered(map(), pos_integer(), Cell.result(), map(), pid() | nil) :: map()
+  def answered(
+        %{pid: pid, run: %{inflight: seq, hung: false} = run} = cell,
+        seq,
+        result,
+        held,
+        channel
+      )
       when is_pid(pid) do
     {result, run} = paced(result, disarm(%{run | inflight: nil}, :timeout, held), cell, held)
     cell = %{cell | run: run}
@@ -312,10 +324,18 @@ defmodule Macaw.Live.Page.Contained do
     cell =
       case result do
         {:value, assigns} ->
-          update(%{cell | assigns: assigns, drawn: :ok})
+          update(streamed(%{cell | drawn: :ok}, assigns, channel))
 
         {:same, assigns} ->
-          update(%{cell | assigns: Map.put(assigns, :value, cell.assigns.value), drawn: :ok})
+          assigns = Map.put(assigns, :value, cell.assigns.value)
+
+          assigns =
+            case Map.fetch(cell.assigns, :stream) do
+              {:ok, stream} -> Map.put(assigns, :stream, stream)
+              :error -> assigns
+            end
+
+          update(%{cell | assigns: assigns, drawn: :ok})
 
         :unchanged ->
           cell
@@ -324,7 +344,47 @@ defmodule Macaw.Live.Page.Contained do
     dispatch(cell, held)
   end
 
-  def answered(cell, _seq, _result, _held), do: cell
+  def answered(cell, _seq, _result, _held, _channel), do: cell
+
+  # A moved value's assigns taken, its drawing segments carried (spec/05 §9.3): the frames
+  # sent to the channel, the markup entries put in the assigns as `stream`.
+  defp streamed(cell, assigns, channel) do
+    case Map.pop(assigns, :segments) do
+      {nil, assigns} ->
+        %{cell | assigns: assigns}
+
+      {drawing, assigns} ->
+        {stream, frames} = Carrier.carry(cell.run.stream, drawing, channel, cell.instance)
+        frames(channel, frames)
+
+        %{
+          cell
+          | assigns: Map.put(assigns, :stream, Carrier.rendered(stream)),
+            run: %{cell.run | stream: stream}
+        }
+    end
+  end
+
+  defp frames(_channel, []), do: :ok
+  defp frames(channel, frames), do: send(channel, {:macaw_live, :frames, frames})
+
+  @doc false
+  # The client's ask for keys of a drawing it holds only the markup of (spec/05 §9.4):
+  # re-sent as frames on `channel`, or with none rendered as base64 in place.
+  @spec resend(map(), String.t(), [String.t()], pid() | nil) :: map()
+  def resend(%{run: %{stream: %{} = stream} = run} = cell, token, keys, channel) do
+    case Carrier.resend(stream, token, keys, channel, cell.instance) do
+      {stream, [], true} ->
+        assigns = Map.put(cell.assigns, :stream, Carrier.rendered(stream))
+        update(%{cell | assigns: assigns, run: %{run | stream: stream}})
+
+      {stream, frames, _rerendered} ->
+        frames(channel, frames)
+        %{cell | run: %{run | stream: stream}}
+    end
+  end
+
+  def resend(cell, _token, _keys, _channel), do: cell
 
   @doc false
   # Whether `seq` is the batch in flight to the cell's running process.
@@ -368,9 +428,20 @@ defmodule Macaw.Live.Page.Contained do
     reason = if run.hung, do: :hung, else: reason(reason)
     alive = Clock.monotonic_ms(held.env[:clock]) - run.since
     {delay, backoff} = Cell.Backoff.crashed(run.backoff, alive)
-    run = %{run | ref: nil, inflight: nil, hung: false, backoff: backoff}
+    # The restarted value's first drawing is carried whole in markup (spec/05 §9.3).
+    stream = if run.stream, do: Carrier.reset(run.stream), else: nil
+    run = %{run | ref: nil, inflight: nil, hung: false, backoff: backoff, stream: stream}
     run = arm(run, :restart, :restart, delay, cell, held)
-    update(%{cell | pid: nil, pending: nil, run: run, drawn: {:crashed, reason}})
+    assigns = Map.delete(cell.assigns, :stream)
+
+    update(%{
+      cell
+      | pid: nil,
+        pending: nil,
+        run: run,
+        drawn: {:crashed, reason},
+        assigns: assigns
+    })
   end
 
   @doc false

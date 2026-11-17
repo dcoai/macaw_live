@@ -106,11 +106,216 @@ function moved(last, entry) {
   return Math.abs(last[0] - entry[0]) >= 1 || Math.abs(last[1] - entry[1]) >= 1 || last[2] !== entry[2];
 }
 
+// The binary stream (spec/05 §9): a contained value's drawing segments, their bytes carried
+// by binary frames on the page's channel or as base64 in markup, and their keys and tokens
+// always in markup. A drawing is handed to its component's hook, as macaw:stream on the
+// instance's element, only once every segment its markup names has its bytes; a drawing
+// superseded before that is never handed over; a segment whose frame hasn't come is asked
+// for again by key, through mw-request, under the runtime's own name.
+const STREAM_EVENT = "macaw:stream";
+const FRAME_EVENT = "s";
+const SEGMENTS = "mw:segments";
+const ASK_MS = 250;
+
+// The page's channel by topic, joined once however many surfaces name it, and the hooks
+// holding it.
+const channels = new Map();
+// Per instance: each key's bytes by token, {seq, bytes}, the token last handed over, the
+// token last asked about, and the timer of an ask waiting.
+const held = new Map();
+
+function heldFor(instance) {
+  let h = held.get(instance);
+  if (h === undefined) {
+    h = { keys: new Map(), drawn: null, asked: null, timer: null };
+    held.set(instance, h);
+  }
+  return h;
+}
+
+// A frame read from its ArrayBuffer (spec/05 §9.2): the instance, token and key, each a
+// length byte and UTF-8, then the sequence and the length, unsigned 32-bit big-endian,
+// then the raw bytes. A frame of any other shape is null, and dropped.
+const utf8 = typeof TextDecoder === "function" ? new TextDecoder() : null;
+
+function readFrame(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || utf8 === null) return null;
+  const view = new DataView(buffer);
+  let at = 0;
+  const text = () => {
+    if (at + 1 > view.byteLength) return null;
+    const n = view.getUint8(at);
+    if (n === 0 || at + 1 + n > view.byteLength) return null;
+    const s = utf8.decode(new Uint8Array(buffer, at + 1, n));
+    at += 1 + n;
+    return s;
+  };
+  const instance = text();
+  const token = text();
+  const key = text();
+  if (instance === null || token === null || key === null || at + 8 > view.byteLength) return null;
+  const seq = view.getUint32(at);
+  const length = view.getUint32(at + 4);
+  at += 8;
+  if (at + length !== view.byteLength) return null;
+  return { instance, token, key, seq, bytes: new Uint8Array(buffer, at, length) };
+}
+
+// A frame arrived: kept under its key and token unless a later frame of that key is
+// already held, then its instance settled.
+function frameArrived(payload) {
+  const frame = readFrame(payload);
+  if (frame === null) return;
+  const h = heldFor(frame.instance);
+  let tokens = h.keys.get(frame.key);
+  if (tokens === undefined) {
+    tokens = new Map();
+    h.keys.set(frame.key, tokens);
+  }
+  for (const kept of tokens.values()) if (kept.seq > frame.seq) return;
+  tokens.set(frame.token, { seq: frame.seq, bytes: frame.bytes });
+  for (const hook of surfaces) {
+    for (const el of streamsIn(hook.el)) {
+      if (el.getAttribute("data-mw-stream") === frame.instance) settle(hook, el);
+    }
+  }
+}
+
+function streamsIn(root) {
+  return root.querySelectorAll("[data-mw-stream]");
+}
+
+// A segment's base64, as markup carries it.
+function decoded(text) {
+  const raw = atob(text);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+// One stream element settled: its token handed over once every entry's bytes are held,
+// an entry's from its data-c or else from the frame of its key and token; a token handed
+// over before is not handed over again; bytes of a key under a token its entry no longer
+// names, and no newer, are dropped; a token missing bytes is asked about once, after
+// ASK_MS, for the keys still missing then.
+function settle(hook, el) {
+  const instance = el.getAttribute("data-mw-stream");
+  const token = el.getAttribute("data-mw-token");
+  if (instance === null || token === null) return;
+  const h = heldFor(instance);
+  const segments = [];
+  const missing = [];
+  for (const entry of el.querySelectorAll("i[data-k]")) {
+    const key = entry.getAttribute("data-k");
+    const t = entry.getAttribute("data-t");
+    const c = entry.getAttribute("data-c");
+    let tokens = h.keys.get(key);
+    if (tokens === undefined) {
+      tokens = new Map();
+      h.keys.set(key, tokens);
+    }
+    if (c !== null && !tokens.has(t)) tokens.set(t, { seq: -1, bytes: decoded(c) });
+    const kept = tokens.get(t);
+    const floor = kept === undefined ? -1 : kept.seq;
+    for (const [other, k] of tokens) if (other !== t && k.seq <= floor) tokens.delete(other);
+    if (kept === undefined) missing.push(key);
+    else segments.push({ key, bytes: kept.bytes });
+  }
+  if (missing.length > 0) {
+    ask(hook, el, instance, token);
+    return;
+  }
+  if (h.drawn === token) return;
+  h.drawn = token;
+  let length = 0;
+  for (const s of segments) length += s.bytes.length;
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const s of segments) {
+    bytes.set(s.bytes, at);
+    at += s.bytes.length;
+  }
+  const target = instanceElement(hook.el, instance);
+  if (target === null) return;
+  target.dispatchEvent(new CustomEvent(STREAM_EVENT, { detail: { instance, token, segments, bytes } }));
+}
+
+// The keys of `token` still missing after ASK_MS, asked for once by key (spec/05 §9.4).
+function ask(hook, el, instance, token) {
+  const h = heldFor(instance);
+  if (h.asked === token) return;
+  h.asked = token;
+  if (h.timer !== null) clearTimeout(h.timer);
+  h.timer = setTimeout(() => {
+    h.timer = null;
+    if (el.getAttribute("data-mw-token") !== token) return;
+    const keys = [];
+    for (const entry of el.querySelectorAll("i[data-k]")) {
+      const tokens = h.keys.get(entry.getAttribute("data-k"));
+      if (tokens === undefined || !tokens.has(entry.getAttribute("data-t"))) keys.push(entry.getAttribute("data-k"));
+    }
+    if (keys.length > 0) hook.pushEvent(names.request, { instance, name: SEGMENTS, payload: { token, keys } });
+  }, ASK_MS);
+}
+
+// The page's channel joined once, by the first surface naming it: its topic and token from
+// the wrapper, joined on the LiveSocket's own socket. A refused or failed join is left,
+// and the page stays base64; the server never counts on it.
+function joinStream(hook) {
+  const topic = hook.el.getAttribute("data-mw-channel");
+  const token = hook.el.getAttribute("data-mw-channel-token");
+  const live = hook.liveSocket;
+  if (!topic || !token || !live || typeof live.getSocket !== "function") return;
+  let joined = channels.get(topic);
+  if (joined === undefined) {
+    const channel = live.getSocket().channel(topic, { token });
+    channel.on(FRAME_EVENT, frameArrived);
+    channel.join().receive("error", () => channel.leave());
+    joined = { channel, hooks: new Set() };
+    channels.set(topic, joined);
+  }
+  joined.hooks.add(hook);
+  hook.streamTopic = topic;
+}
+
+function leaveStream(hook) {
+  const joined = channels.get(hook.streamTopic);
+  if (joined === undefined) return;
+  joined.hooks.delete(hook);
+  if (joined.hooks.size > 0) return;
+  joined.channel.leave();
+  channels.delete(hook.streamTopic);
+}
+
+// A patch to a stream element settles it: what changed is read from the DOM, never from
+// the patch.
+function watchStreams(hook) {
+  if (typeof MutationObserver !== "function") return null;
+  const observer = new MutationObserver((records) => {
+    const touched = new Set();
+    for (const record of records) {
+      const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      const el = node === null ? null : node.closest("[data-mw-stream]");
+      if (el !== null) touched.add(el);
+    }
+    for (const el of touched) settle(hook, el);
+  });
+  observer.observe(hook.el, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mw-token", "data-t", "data-c", "data-k"] });
+  return observer;
+}
+
 // The hook on each mounted surface's wrapper (spec/01 §3.1): it measures the surface's
-// cells (spec/05 §7) and takes the server's announcements and focus moves (§4, §5).
+// cells (spec/05 §7), takes the server's announcements and focus moves (§4, §5), and
+// receives the page's binary stream (§9).
 const MacawSurface = {
   mounted() {
     surfaces.push(this);
+    joinStream(this);
+    this.streams = watchStreams(this);
+    // After this patch's hooks have mounted, so a component's hook hears its first drawing.
+    Promise.resolve().then(() => {
+      for (const el of streamsIn(this.el)) settle(this, el);
+    });
     this.handleEvent(names.announce, (pushed) => announced(this, pushed));
     this.handleEvent(names.focus, (pushed) => focused(this, pushed));
 
@@ -203,6 +408,8 @@ const MacawSurface = {
     this.el.removeEventListener(SIZE_EVENT, this.onSize);
     if (this.observer !== null) this.observer.disconnect();
     if (this.timer !== null) clearTimeout(this.timer);
+    if (this.streams !== null) this.streams.disconnect();
+    leaveStream(this);
   }
 };
 

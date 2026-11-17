@@ -31,7 +31,9 @@ defmodule Macaw.Live.Test.Pages do
   @doc false
   # Whether `html` holds surface `name`'s wrapper as the runtime writes it.
   def wrapped?(html, name),
-    do: html =~ ~r/<div id="mw-live-#{name}" phx-hook="MacawSurface" data-mw-live(="")?>/
+    do:
+      html =~
+        ~r/<div id="mw-live-#{name}" phx-hook="MacawSurface" data-mw-live(="")?( data-mw-channel="[^"]*" data-mw-channel-token="[^"]*")?>/
 
   # The text up to the `</div>` that closes the element just opened.
   defp take_balanced(rest), do: take_balanced(rest, 1, [])

@@ -103,6 +103,7 @@ defmodule Macaw.Live do
       }
 
       {socket, page} = hooks(socket, page, env)
+      page = stream(socket, page)
 
       {:ok,
        socket
@@ -111,7 +112,8 @@ defmodule Macaw.Live do
          mounted
          | surfaces: Map.put(mounted.surfaces, name, entry),
            shortcuts: listed(shortcuts),
-           sheets: mounted.sheets ++ [{name, sheets}]
+           sheets: mounted.sheets ++ [{name, sheets}],
+           stream: page.stream && Map.take(page.stream, [:topic, :token])
        })}
     end
   end
@@ -449,6 +451,28 @@ defmodule Macaw.Live do
        %{page | hooks: [stage | page.hooks]}}
     end)
   end
+
+  # A connected page's binary stream, offered once (spec/05 §9.3): its topic and the token
+  # its hook joins with. Before the socket connects there is none.
+  defp stream(socket, %Page{stream: nil} = page) do
+    if Phoenix.LiveView.connected?(socket) do
+      id = socket.id
+
+      %{
+        page
+        | stream: %{
+            topic: Macaw.Live.Stream.topic(id),
+            token: Macaw.Live.Stream.token(socket.endpoint, id, self()),
+            pid: nil,
+            ref: nil
+          }
+      }
+    else
+      page
+    end
+  end
+
+  defp stream(_socket, page), do: page
 
   defp hook(:handle_event), do: &Page.handle_event/3
   defp hook(:handle_info), do: &Page.handle_info/2

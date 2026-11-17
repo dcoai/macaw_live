@@ -552,10 +552,12 @@ defmodule Macaw.Live.ClientTest do
     client = JsText.code(JsText.client())
     {:ok, hooks} = Hooks.module(Fixtures.registry())
 
-    # What the client sends: the live module pushes mw-size alone, the client module's emit
-    # and request push mw-event and mw-request, and the dialog's forms send mw-shortcut. No
+    # What the client sends: the live module pushes mw-size and the stream's ask for
+    # segments again (mw-request, spec/05 §9.4), the client module's emit and request push
+    # mw-event and mw-request, and the dialog's forms send mw-shortcut. No
     # pointer motion and no bus value is ever pushed.
     assert Regex.scan(~r/pushEvent\(([^,]+),/, live) |> Enum.map(&Enum.at(&1, 1)) == [
+             "names.request",
              "names.size"
            ]
 

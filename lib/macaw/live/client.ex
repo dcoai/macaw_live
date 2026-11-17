@@ -131,9 +131,34 @@ defmodule Macaw.Live.Client do
   {instance, name, payload}}` for an instance the page holds whose component declares the
   name in `requests`, with a payload of at most 8 KiB JSON-encoded, the event wire's bound;
   else `:error`, and the request is dropped. It never raises.
+
+  The runtime's own name, `"mw:segments"`, is the stream's ask for segments again by key
+  (spec/05 §9.4), never a component's: `{:ok, {instance, "mw:segments", %{token: token,
+  keys: keys}}}` for an instance whose cell draws segments and a payload `{"token":
+  string, "keys": [string, …]}` within the same bound; else `:error`.
   """
   @spec request(Phoenix.LiveView.Socket.t(), term()) ::
           {:ok, {String.t(), String.t(), term()}} | :error
+  def request(
+        socket,
+        %{"instance" => instance, "name" => "mw:segments", "payload" => payload}
+      )
+      when is_binary(instance) do
+    with {:ok, page} <- page(socket),
+         {:ok, {surface, name}} <- Map.fetch(page.instances, instance),
+         %{run: %{stream: %{}}} <- page.surfaces[surface].cells[name],
+         %{"token" => token, "keys" => keys} when is_binary(token) and is_list(keys) <- payload,
+         true <- Enum.all?(keys, &is_binary/1),
+         {:ok, bytes} <- json_size(payload),
+         true <- bytes <= @payload do
+      {:ok, {instance, "mw:segments", %{token: token, keys: keys}}}
+    else
+      _dropped -> :error
+    end
+  end
+
+  def request(_socket, %{"name" => "mw:segments"}), do: :error
+
   def request(socket, %{"instance" => instance, "name" => name} = params)
       when is_binary(instance) and is_binary(name) do
     payload = Map.get(params, "payload")

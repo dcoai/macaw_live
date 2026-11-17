@@ -6,13 +6,14 @@
 |---|---|---|
 | `Macaw.Live.Bench` | the benchmark harness and `mix macaw_live.bench` (§8) | `Visualize.Benchmark` |
 | `Macaw.Live.Test.Grid` (`test/support`) | the reference contained component: 2,500 keyed items on a 50 × 50 grid, drawn as keyed segments (§1) | new (the Minesweeper board of visualize#808, D-202) |
+| `Macaw.Live.Test.Canvas` (`test/support`) | the reference streaming component: the grid's 2,500 items as 24-byte binary records in ten segments of 250, handed over through `segments/1` (§9) | new (macaw_live#20) |
 | `Macaw.Live.Test.Counting` (`test/support`) | a pure and a contained test component that count their renders and transitions (§2) | new |
 
 ## 0. How cost is counted {#live-perf-counting}
 
 - **Server work** is the reductions every process the change touches spends on it, summed: the page, the contained cell, any proof process and any turn, each read with `Process.info(pid, :reductions)` before and after (a spawned process from its start). Reductions see neither native code nor time waiting, so a bound is a bound on work, set from measured counts with headroom and asserted as a bound, never an exact count.
 - **The milliseconds beside each bound** are what the reductions took when measured: visualize measured a 2,500-cell move at 3.6 to 4.2 M reductions for 70 to 90 ms of work (D-206), so 100 ms is taken as 5 M reductions, 25 ms as 1.25 M.
-- **Wire bytes** are the LiveView diff of the change, JSON-encoded as the socket carries it, **uncompressed**: socket compression is a host's option and counts for nothing here (D-202).
+- **Wire bytes** are the LiveView diff of the change, JSON-encoded as the socket carries it, and the binary stream's frames of the change, each as the socket's serializer writes it ([05 §9.2](05-client.md#live-client-stream-frame)), counted together, **uncompressed**: socket compression is a host's option and counts for nothing here (D-202).
 - **Flat size** (`:erts_debug.flat_size/1`) counts the words a send copies; a binary of more than 64 bytes counts its reference, not its bytes.
 
 ## 1. An interactive move {#live-perf-move}
@@ -104,6 +105,23 @@ pointer motion sends nothing to the server; an idle surface arms no timer and sp
 the bench task runs every scenario of this file and reports reductions, milliseconds, bytes and flat sizes for each; every bound of this file is asserted by a test in reductions, bytes or words and none in milliseconds
 ```
 
+## 9. The binary stream {#live-perf-stream}
+
+**A live update carries a contained value's drawing segments raw** ([05 §9](05-client.md#live-client-stream)): with the page's channel joined, a changed segment's bytes are a binary frame and its markup entry only its key and token. The reference is `Macaw.Live.Test.Canvas`, the reference grid's 2,500 items as 24-byte records in ten segments of 250, on the grid's surface; the move is a data move changing three rows in three segments (18,000 bytes of records), measured as in §1 once in base64 (no channel joined) and once on the stream.
+
+| Bound | The move |
+|---|---|
+| wire bytes, the diff and the frames together (§0) | **between 70% and 80% of the same move in base64**: about a quarter less, base64's third more removed (measured 18,336 against 24,207, 76%) |
+| the base64 encode | **none** on the stream: the page calls no `Base.encode64` on the move, and its carry of the move costs under a tenth of the reductions of the encode the same carry in base64 runs (measured 135 against 3,082 for the move's three segments, the base64 carry 3,122) |
+| a dropped frame | **one request recovers it**, re-sending its key alone, as a frame with the channel and as base64 without |
+| the first render | **unchanged**: every segment base64 in markup, before the socket connects and in the first drawing after it |
+
+This holds with §1: the move's server work stays within 5,000,000 reductions and its wire bytes within 200 KB, now the diff and the frames together.
+
+```test:live-perf-stream-rule
+on the reference canvas a 2,500-item move's diff and frames together are between 70% and 80% of the same move's base64 diff; on the stream the page runs no base64 encode, its carry of the move costing under a tenth of the reductions of the encode the base64 carry runs; a dropped frame is recovered by one request re-sending its key alone; the first render carries every segment as base64
+```
+
 ## Decisions made in this file {#live-perf-decisions}
 
 - **100 ms is taken as 5,000,000 reductions, 25 ms as 1,250,000,** from visualize's measurement (3.6–4.2 M reductions for 70–90 ms, D-206); the runtime's own share of a move is bounded separately at 250,000, so a regression in the runtime can't hide inside a component's budget.
@@ -111,3 +129,4 @@ the bench task runs every scenario of this file and reports reductions, millisec
 - **The reference grid is the runtime's own test component,** not the Frame: the runtime's requirements are proved without `macaw_frame`, which holds itself to the same budget through this runtime.
 - **Crossing costs are bounded in flat words,** a deterministic count, rather than in time.
 - **Per-event work is bounded at 60,000 reductions and a 1.1 ratio between 10 and 400 cells,** which needs the core's `affected/2` indexed by state name.
+- **The stream's saving is bounded as a ratio to the same move in base64,** not as bytes, since a segment's size is the component's; the encode it saves is bounded against the encode's own reductions, measured beside the move, since the page's whole work on a move is the component's and the diff's as much as the carry's.

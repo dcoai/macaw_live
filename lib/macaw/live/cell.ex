@@ -41,6 +41,11 @@ defmodule Macaw.Live.Cell do
   **The proof** (spec/02 §4): after each batch that changed anything the cell renders
   `module.render(kind, assigns)` with the six assigns and writes it out to iodata, so the
   page renders only assigns that rendered whole.
+
+  **Drawing segments** (spec/05 §9.1): when the value moved and its component exports
+  `segments/1`, the cell reads its drawing with `Macaw.Live.Stream.segments/2` and hands it
+  beside the six assigns as `segments:`, its binaries crossing by reference; a drawing of
+  no allowed shape stops the cell with `{:segments, faults}`.
   """
 
   use GenServer, restart: :temporary
@@ -293,7 +298,10 @@ defmodule Macaw.Live.Cell do
       if answers != [],
         do: send(state.page, {:macaw_live, :answers, state.instance, seq, answers})
 
-      {:noreply, answer(state, seq, batch, value, held, interval)}
+      case answer(state, seq, batch, value, held, interval) do
+        {:ok, state} -> {:noreply, state}
+        {:error, reason} -> {:stop, reason, state}
+      end
     else
       {:error, reason} -> {:stop, reason, state}
     end
@@ -301,24 +309,44 @@ defmodule Macaw.Live.Cell do
 
   defp answer(state, seq, batch, value, held, interval) do
     assigns = Map.put(batch.assigns, :deliveries, %{})
+    moved = not state.built or value !== state.value
 
-    result =
-      cond do
-        not state.built or value !== state.value ->
-          six = Map.put(assigns, :value, value)
-          prove(state, six)
-          {:value, six}
+    with {:ok, drawing} <- drawing(state.module, value, moved) do
+      result =
+        cond do
+          moved ->
+            six = Map.put(assigns, :value, value)
+            prove(state, six)
+            {:value, if(drawing, do: Map.put(six, :segments, drawing), else: six)}
 
-        assigns !== state.assigns ->
-          prove(state, Map.put(assigns, :value, value))
-          {:same, assigns}
+          assigns !== state.assigns ->
+            prove(state, Map.put(assigns, :value, value))
+            {:same, assigns}
 
-        true ->
-          :unchanged
-      end
+          true ->
+            :unchanged
+        end
 
-    send(state.page, {:macaw_live, :proved, state.instance, seq, paced(result, state, interval)})
-    %{state | built: true, value: value, held: held, assigns: assigns}
+      send(
+        state.page,
+        {:macaw_live, :proved, state.instance, seq, paced(result, state, interval)}
+      )
+
+      {:ok, %{state | built: true, value: value, held: held, assigns: assigns}}
+    end
+  end
+
+  # A moved value's drawing segments, read through its component's `segments/1` when it
+  # has one (spec/05 §9.1), carried beside the six assigns: `{:ok, drawing | nil}`, or the
+  # error the cell stops with.
+  defp drawing(_module, _value, false), do: {:ok, nil}
+
+  defp drawing(module, value, true) do
+    case Macaw.Live.Stream.segments(module, value) do
+      {:ok, drawing} -> {:ok, drawing}
+      :none -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # A value that ticks answers its interval beside its result (spec/02 §2.1).

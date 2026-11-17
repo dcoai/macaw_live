@@ -499,7 +499,9 @@ defmodule Macaw.Live.EventsTest do
             Map.new(page.monitors, fn {key, monitor} ->
               {key, {Macaw.Data.Monitor.status(monitor), Macaw.Data.Monitor.deliveries(monitor)}}
             end),
-          turned: 0
+          turned: 0,
+          # The stream names its own connection.
+          stream: nil
       }
     end
 

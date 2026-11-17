@@ -249,5 +249,10 @@ end
 defmodule Macaw.Live.Test.GridPackage do
   @moduledoc false
   def __members__,
-    do: [Macaw.Live.Test.Grid, Macaw.Live.Test.Counting, Macaw.Live.Test.Counting.Pure]
+    do: [
+      Macaw.Live.Test.Grid,
+      Macaw.Live.Test.Counting,
+      Macaw.Live.Test.Counting.Pure,
+      Macaw.Live.Test.Canvas
+    ]
 end

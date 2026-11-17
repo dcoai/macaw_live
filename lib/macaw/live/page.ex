@@ -25,6 +25,7 @@ defmodule Macaw.Live.Page do
   | `config` | the page's live settings, from its first mount: `live:`, `clock:`, `tick:`, `timeout:`, `debounce:` |
   | `turned` | the reductions its turns have spent, summed (spec/07 §0) |
   | `shortcuts` | the shortcuts each mounted instance declares, the page's registry built from them and the viewer's `shortcuts` preference (spec/05 §6) |
+  | `stream` | a connected page's binary stream: its topic and token, and the joined channel's pid and monitor, or nil before it connects (spec/05 §9) |
 
   **It holds no copy of a value another place holds:** a state's values are its
   `Macaw.State`'s, a delivery is its monitor's or, once proved, its cell's assigns'.
@@ -50,7 +51,8 @@ defmodule Macaw.Live.Page do
             params: %{},
             params_done: false,
             hooks: [],
-            shortcuts: %{declared: %{}, registry: nil, preference: %{}}
+            shortcuts: %{declared: %{}, registry: nil, preference: %{}},
+            stream: nil
 
   @typedoc """
   A cell as the page holds it: its name, instance, module, kind and classes, the assigns it
@@ -114,7 +116,15 @@ defmodule Macaw.Live.Page do
             declared: %{String.t() => [map()]},
             registry: Macaw.Live.Shortcuts.t() | nil,
             preference: Macaw.Live.Shortcuts.preference()
-          }
+          },
+          stream:
+            %{
+              topic: String.t(),
+              token: String.t(),
+              pid: pid() | nil,
+              ref: reference() | nil
+            }
+            | nil
         }
 
   @key :macaw_live
@@ -538,8 +548,14 @@ defmodule Macaw.Live.Page do
 
   def handle_event("mw-request", params, socket) do
     case Macaw.Live.Client.request(socket, params) do
-      {:ok, {instance, name, payload}} -> {:halt, request(socket, instance, name, payload)}
-      :error -> {:halt, socket}
+      {:ok, {instance, "mw:segments", %{token: token, keys: keys}}} ->
+        {:halt, resend(socket, instance, token, keys)}
+
+      {:ok, {instance, name, payload}} ->
+        {:halt, request(socket, instance, name, payload)}
+
+      :error ->
+        {:halt, socket}
     end
   end
 
@@ -646,10 +662,28 @@ defmodule Macaw.Live.Page do
   def handle_info({:macaw_live, :reply, ref, _answer}, socket) when is_reference(ref),
     do: {:halt, socket}
 
-  # A contained cell's answer to a batch (spec/02 §3).
+  # A contained cell's answer to a batch (spec/02 §3), its drawing segments carried on the
+  # page's stream when it is joined (spec/05 §9.3).
   def handle_info({:macaw_live, :proved, instance, seq, result}, socket) do
     page = get(socket)
-    {:halt, put(socket, with_cell(page, instance, &Contained.answered(&1, seq, result, &2)))}
+    channel = channel(page)
+
+    {:halt,
+     put(socket, with_cell(page, instance, &Contained.answered(&1, seq, result, &2, channel)))}
+  end
+
+  # The page's stream joined (spec/05 §9.3): its channel monitored, replacing one joined
+  # before, and every later drawing's changed segments carried on it.
+  def handle_info({:macaw_live, :stream, pid}, socket) when is_pid(pid) do
+    case get(socket) do
+      %__MODULE__{stream: %{} = stream} = page ->
+        if stream.ref, do: Process.demonitor(stream.ref, [:flush])
+        stream = %{stream | pid: pid, ref: Process.monitor(pid)}
+        {:halt, put(socket, %{page | stream: stream})}
+
+      _other ->
+        {:cont, socket}
+    end
   end
 
   # A contained cell's backoff passed: it starts again (spec/02 §5).
@@ -703,6 +737,10 @@ defmodule Macaw.Live.Page do
 
   # A pool or a `:shared` owner that ended: its readers rejoin the restarted one (spec/03
   # §6, spec/04 §4); else a contained cell's process.
+  defp down(socket, %__MODULE__{stream: %{ref: ref} = stream} = page, ref, _reason) do
+    {:halt, put(socket, %{page | stream: %{stream | pid: nil, ref: nil}})}
+  end
+
   defp down(socket, page, ref, reason) do
     with %__MODULE__{} <- page,
          :error <- Pools.down(socket, ref),
@@ -740,6 +778,25 @@ defmodule Macaw.Live.Page do
         %{run: %{}} = cell, held -> Contained.request(cell, name, payload, held)
         cell, _held -> cell
       end)
+    )
+  end
+
+  # The page's joined channel, or nil.
+  defp channel(%__MODULE__{stream: %{pid: pid}}), do: pid
+  defp channel(_page), do: nil
+
+  @doc false
+  # The client's ask for segments of a drawing it holds only the keys of (spec/05 §9.4):
+  # re-sent on the page's stream, or rendered as base64 in the cell's markup without one.
+  @spec resend(Phoenix.LiveView.Socket.t(), String.t(), String.t(), [String.t()]) ::
+          Phoenix.LiveView.Socket.t()
+  def resend(socket, instance, token, keys) do
+    page = get(socket)
+    channel = channel(page)
+
+    put(
+      socket,
+      with_cell(page, instance, fn cell, _held -> Contained.resend(cell, token, keys, channel) end)
     )
   end
 

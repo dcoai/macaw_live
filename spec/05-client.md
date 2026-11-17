@@ -1,6 +1,6 @@
 # 05 — The client {#live-client}
 
-What `macaw_live` runs in the browser and what it serves for it: its live module (§1), the generated hooks module that mounts every component's static hooks (§2), the client bus (§3), the announcer (§4), focus (§5), the page-shortcut registry (§6), and the runtime's events on the wire (§7). The protocols themselves (the announcer's and bus's names and rules, the event wire) are `macaw_component`'s ([02 §8](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-client)); `macaw_live` is the host that provides them.
+What `macaw_live` runs in the browser and what it serves for it: its live module (§1), the generated hooks module that mounts every component's static hooks (§2), the client bus (§3), the announcer (§4), focus (§5), the page-shortcut registry (§6), the runtime's events on the wire (§7), what the client never does (§8), and the binary stream that carries a contained value's drawing segments (§9). The protocols themselves (the announcer's and bus's names and rules, the event wire) are `macaw_component`'s ([02 §8](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-client)); `macaw_live` is the host that provides them.
 
 | Module | What it is | From visualize |
 |---|---|---|
@@ -8,6 +8,8 @@ What `macaw_live` runs in the browser and what it serves for it: its live module
 | `Macaw.Live.Hooks` | the generated hooks module (§2) | `Visualize.Hooks` (`js_code/0`, `install!/0`) |
 | `Macaw.Live.Client` | the server's side: announcements, focus, and reading the runtime's client events (§4, §5, §7) | `Visualize.Hooks.Announcer` (`attrs/1`) |
 | `Macaw.Live.Shortcuts` | the page-shortcut registry and its dialog (§6) | new |
+| `Macaw.Live.Stream` | the page's binary stream: its channel, joining it, and the seam a value hands its segments through (§9) | new (macaw_live#20) |
+| `Macaw.Live.Stream.Frame` | one binary frame: its header and its raw bytes (§9.2) | new |
 
 ## 1. The live module {#live-client-module}
 
@@ -152,6 +154,81 @@ mw-size from the surface hook sets each cell's measured size, recomputes its bud
 over a session of hovering, brushing and resizing, the only messages to the server are mw-event, mw-size, mw-shortcut and mw-request; no file the runtime serves contains eval, new Function or a style attribute in markup; every script and import url is same-origin
 ```
 
+## 9. The binary stream {#live-client-stream}
+
+**A contained value's drawing travels as raw bytes on a live update** (macaw_live#20). A canvas drawing is binary records, and markup carries text: as base64 a live update pays a third more bytes on the wire ([07 §9](07-performance.md#live-perf-stream)), an encode on the server and a decode on the client. So a connected page runs one Phoenix channel beside its LiveView, `Macaw.Live.Stream`, on which a changed segment's bytes travel as a binary frame, while the markup keeps each segment's key and token, never its bytes. The first render is unchanged: base64 in markup, complete without a socket ([00 §2](00-overview.md#live-overview-socketless)).
+
+### 9.1 The seam: a value hands over segments {#live-client-stream-seam}
+
+**A contained component that draws binary segments exports `segments/1`**, an optional callback beside the contract's transitions (an amendment to macaw_component, [00 §5](00-overview.md#live-overview-amendments)):
+
+```elixir
+@callback segments(value) :: {token, [{key, token, iodata}]}
+```
+
+- **The drawing:** its token (the drawing token of macaw_data 01 §8.1, a string) and its segments in drawing order, each `{key, token, iodata}`: the segment's key, the token of the drawing it last changed in, and its bytes, raw.
+- **An unchanged segment keeps its token,** so a key and token the page already carries are the same bytes, and nothing of it is sent again. A component never reuses a token for other bytes of one key.
+- **The cell reads it** after every batch that moved the value, in its own process, and hands it to the page beside the six assigns ([02 §3](02-contained-cells.md#live-cells-batches)); its binaries cross by reference ([07 §5](07-performance.md#live-perf-boundary)). `Macaw.Live.Stream.segments(module, value)` reads it: `{:ok, drawing}`, `:none` for a component without it, or `{:error, {:segments, faults}}` for a token or key that is no string of 1 to 255 bytes, a key twice, bytes that are no iodata or an answer of another shape, which stops the cell with that reason, as a request answered in no allowed shape does ([02 §5](02-contained-cells.md#live-cells-restart)).
+- **The runtime decides each segment's carrier** (§9.3), markup base64 or a frame. In `:live` mode the component's render holds no segment: the runtime renders the cell's stream element after it, inside the cell's root. In `:socketless`, `:neutral` and `:print` the component renders the same element itself, every segment base64, as its first render always has, since the runtime may not be there.
+- **The stream element:** `<div data-mw-stream="<instance>" data-mw-token="<token>" hidden>`, holding one `<i data-k="<key>" data-t="<token>">` per segment, in drawing order, as a keyed comprehension under the key, with `data-c="<base64>"` (padded standard base64) only where markup carries the segment's bytes.
+- **A component's hook draws what the runtime hands it:** `macaw:stream`, `{instance, token, segments: [{key, bytes}], bytes}`, each `bytes` a `Uint8Array`, the last the segments concatenated, dispatched on the instance's element (the nearest `data-mw-instance`) once a drawing is complete (§9.4). It decodes nothing.
+
+```test:live-client-stream-seam-rule
+a contained value's segments/1 reaches the page as {key, token, iodata}; the first drawing after a mount carries every segment as base64 and a later one with the channel joined carries each changed segment as a frame, its entry only its key and token; an unchanged segment sends nothing; a malformed answer stops the cell naming its faults; a value without segments/1 renders no stream
+```
+
+### 9.2 The frame {#live-client-stream-frame}
+
+**One frame per changed segment,** pushed as Phoenix's binary push, event `"s"`, its payload `Macaw.Live.Stream.Frame`'s:
+
+```
+<<ilen::8, instance::binary-size(ilen),
+  tlen::8, token::binary-size(tlen),
+  klen::8, key::binary-size(klen),
+  seq::32, length::32,
+  bytes::binary-size(length)>>
+```
+
+- **The header** names the cell instance, the drawing token the segment changed in, the segment key, the frame's sequence and the length of its bytes; every integer unsigned and big-endian, each name UTF-8 of 1 to 255 bytes.
+- **`seq` counts the instance's frames on its page from 1,** across its value's restarts, so of two frames of one key the later has the greater sequence.
+- **The bytes follow unchanged:** the segment's iodata as the value handed it, never base64.
+- `Frame.encode(instance, token, key, seq, bytes)` answers `{:ok, iodata}` or the faults of a name out of range, a sequence that is no 32-bit unsigned integer and bytes that are no iodata; `Frame.decode(binary)` reads a frame back, `{:error, [{[], :truncated}]}` for one shorter than its header says and `:trailing` for bytes past its length. Neither raises.
+
+```test:live-client-stream-frame-rule
+encode/5 writes the header and the bytes unchanged and decode/1 reads them back over generated instances, tokens, keys, sequences and bytes; a name out of range, a sequence out of range and bytes that are no iodata are faults; a truncated or trailing frame is a fault; neither raises
+```
+
+### 9.3 Joining and carrying {#live-client-stream-carry}
+
+**One channel per page, joined by its hook.** A host declares it in the socket its `LiveSocket` connects to, `channel "mw:*", Macaw.Live.Stream` beside `use Phoenix.LiveView.Socket`; the hooks module and the live module need nothing more.
+
+- **A connected page renders its stream** on each surface's wrapper ([01 §3.1](01-processes.md#live-proc-first-render)): `data-mw-channel`, its topic `"mw:<id>"` (`Macaw.Live.Stream.topic/1`, the LiveView's id), and `data-mw-channel-token`, a token the endpoint signs naming the topic's id and the page's process (`token/3`, as LiveView signs its session, valid for a day). The socketless render has neither.
+- **The first `MacawSurface` of a page joins** the topic on the `LiveSocket`'s own socket with `{"token": token}`, once however many surfaces name it, and leaves when the last of them is destroyed.
+- **The channel verifies the token,** monitors the page and sends it its pid; a token that doesn't verify, names another topic or a page that has ended is refused, `{:error, %{reason: "refused"}}`. A later join replaces an earlier one. The channel ends with its page; the page that sees its channel end carries base64 from then on.
+- **Which carrier:** a segment whose key and token the cell's last drawing on this page already has is unchanged, and its entry is kept as it was, so the keyed diff sends nothing for it. A changed segment is carried by a frame, its entry only its key and token, **when the page's channel is joined and the cell has drawn before on this page**; otherwise as base64 in its entry. So the first drawing after a mount (and after a reconnect, which mounts again) is in markup whole, a drawing while no channel is joined is in markup, and a value restarted after a crash draws its first drawing in markup ([02 §5](02-contained-cells.md#live-cells-restart)).
+- **The frames are sent before the diff,** by the page to its channel, which pushes them in order; the two travel apart, so the client orders them (§9.4).
+- **It degrades, never fails:** no socket, a host without the channel, a refused join and a lost channel each leave the page in base64.
+
+```test:live-client-stream-carry-rule
+a connected page renders its topic and token on each wrapper and its socketless render neither; its token joins the page's topic and the page takes the channel; a forged token, another topic and an ended page are refused and the page stays base64; with no channel every render carries base64 throughout; the next render after a reconnect carries the drawn state as base64; the channel ends with its page and a page whose channel ended carries base64
+```
+
+### 9.4 The receive path {#live-client-stream-receive}
+
+**The live module receives the stream** in `MacawSurface`, from an `ArrayBuffer` per frame, and hands each complete drawing to its component's hook:
+
+- **A frame** is read from its `ArrayBuffer` (§9.2) with no decode of its bytes, and kept by instance, key and token, unless a frame of that key with a later sequence is already held; one of any other shape is dropped.
+- **The markup** is read after each patch of a stream element (a `MutationObserver` on the wrapper) and when the hook mounts, after that patch's other hooks have mounted.
+- **A drawing token is drawn only when both have arrived:** its markup, and for every entry the bytes of its key and token, from its `data-c` or from a frame. The drawing is then handed over as `macaw:stream` (§9.1), once per token.
+- **A superseded token is dropped:** a drawing whose markup is replaced before its bytes all arrive is never handed over, and the bytes of a key under a token its entry no longer names, and no newer, are dropped.
+- **A lost or late frame is asked for again by key,** through the request path ([§7](#live-client-wire)): a token still missing bytes 250 ms after its markup arrived sends `"mw-request"`, `{"instance": id, "name": "mw:segments", "payload": {"token": token, "keys": [key, …]}}`, once per token. `"mw:segments"` is the runtime's own name, never a component's: `Client.request/2` reads it for an instance whose cell draws segments, a token and a list of string keys within the payload bound, and the page answers it itself, never the cell. For the cell's current token each key it holds is re-sent as a new frame when the channel is joined, or its entry rendered with its base64 in place when it isn't; for any other token nothing is re-sent, since a newer drawing is on its way.
+
+**Gap:** this path is read as text until the example app's browser CI runs it (macaw#355); until then the tests drive a model of it step for step (`Macaw.Live.Test.Streams`) with the frames and markup the server sends, and read the live module for the same steps.
+
+```test:live-client-stream-receive-rule
+a move's frames and its markup delivered in either order draw the same bytes, equal to the value's segments and to a page with no channel; a drawing superseded before its bytes arrive is never drawn; a dropped frame is asked for by key and recovered, by a frame with the channel and by base64 without it; mw:segments for a token not current re-sends nothing and malformed asks are dropped; the live module reads frames from an ArrayBuffer, draws only complete tokens and asks through mw-request
+```
+
 ## Decisions made in this file {#live-client-decisions}
 
 - **The bus and the announcer are provided by calling the client module at load,** not by a second implementation: the live module is the first caller, so it creates them and owns the one queue, and the client module's rules are the only rules.
@@ -161,3 +238,7 @@ over a session of hovering, brushing and resizing, the only messages to the serv
 - **The shortcuts registry renders as its own dialog with data attributes,** not as JSON, so the runtime writes no JSON and the dialog is the list assistive technology reads.
 - **The help dialog's `?` is itself a registry entry,** so the viewer can turn it off as WCAG 2.1.4 requires.
 - **Until the core adds a placement's acceptance list, every declared shortcut is accepted** and a clash refuses the mount.
+- **Live drawing segments travel as binary frames on a channel of the runtime's own, base64 only in markup** (macaw_live#20): LiveView diffs only text, and a third more bytes, an encode and a decode on every live update are waste once a socket is there. Markup keeps each segment's key and token, so the drawing's order and completeness stay LiveView's, and the frames carry only bytes.
+- **The client orders frames against diffs by the drawing token, never the server:** the two travel apart, so the hook draws a token only when its markup and every segment's bytes have arrived, drops a superseded one, and asks for a lost frame by key. The server keeps no state about the client beyond the drawing it last carried.
+- **The runtime, not the component, decides a segment's carrier:** a value hands raw segments (`segments/1`), so the component neither knows whether a socket is there nor encodes anything a frame would carry; the first drawing after a mount is always base64, so a reconnect needs no acknowledgement.
+- **A frame's sequence is per instance and survives a restart,** so the later of two frames of one key is known without comparing tokens, which are opaque.
