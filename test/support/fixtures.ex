@@ -299,6 +299,14 @@ defmodule Macaw.Live.Test.Fixtures do
     do:
       Surface.build!(name, cells: [{"test.cards", name: "cards"}, {"test.atlas", name: "atlas"}])
 
+  # A component offering page-wide shortcuts (spec/05 §6), its `n` clashing with Cards'
+  # unless `clash` is off.
+  def surface(:keys, name),
+    do: Surface.build!(name, cells: [{"test.keys", name: "keys"}])
+
+  def surface(:keys_apart, name),
+    do: Surface.build!(name, cells: [{"test.keys", name: "keys", settings: %{"clash" => "no"}}])
+
   # The reference grid on a surface with nine other cells (spec/07 §1), and the same
   # surface with the counting component in its place, whose own work is nothing.
   def surface(:grid, name), do: board(name, "test.grid", %{})

@@ -23,6 +23,7 @@ defmodule Macaw.Live.Page do
   | `now` | the instant of the last pulse (spec/01 §7) |
   | `config` | the page's live settings, from its first mount: `live:`, `clock:`, `tick:`, `timeout:`, `debounce:` |
   | `turned` | the reductions its turns have spent, summed (spec/07 §0) |
+  | `shortcuts` | the shortcuts each mounted instance declares, the page's registry built from them and the viewer's `shortcuts` preference (spec/05 §6) |
 
   **It holds no copy of a value another place holds:** a state's values are its
   `Macaw.State`'s, a delivery is its monitor's or, once proved, its cell's assigns'.
@@ -46,7 +47,8 @@ defmodule Macaw.Live.Page do
             turned: 0,
             params: %{},
             params_done: false,
-            hooks: []
+            hooks: [],
+            shortcuts: %{declared: %{}, registry: nil, preference: %{}}
 
   @typedoc """
   A cell as the page holds it: its name, instance, module, kind and classes, the assigns it
@@ -102,7 +104,12 @@ defmodule Macaw.Live.Page do
           turned: non_neg_integer(),
           params: map(),
           params_done: boolean(),
-          hooks: [atom()]
+          hooks: [atom()],
+          shortcuts: %{
+            declared: %{String.t() => [map()]},
+            registry: Macaw.Live.Shortcuts.t() | nil,
+            preference: Macaw.Live.Shortcuts.preference()
+          }
         }
 
   @key :macaw_live

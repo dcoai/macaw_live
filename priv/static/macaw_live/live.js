@@ -46,6 +46,7 @@ bus();
 findAnnouncer();
 liveElement();
 watchNavigation();
+watchShortcuts();
 
 // The element of a mounted instance: the nearest to its component's root, the one
 // carrying its data-mw-instance, else its cell's wrapper, whose id is the instance.
@@ -54,7 +55,7 @@ function instanceElement(root, instance) {
     if (el.getAttribute("data-mw-instance") === instance) return el;
   }
   const cell = document.getElementById(instance);
-  return cell !== null && root.contains(cell) ? cell : null;
+  return cell !== null && (root === document || root.contains(cell)) ? cell : null;
 }
 
 // The mounted surfaces' hooks, in the order they mounted. LiveView hands a pushed event to
@@ -149,4 +150,51 @@ function navigated(event) {
 
 function watchNavigation() {
   window.addEventListener("phx:page-loading-stop", navigated);
+}
+
+// The page-shortcut registry (spec/05 §6): the dialog the host places lists every active
+// shortcut as data attributes, which this module reads on each key press; it holds no JSON.
+const DIALOG_ID = "mw-shortcuts";
+const SHORTCUT_EVENT = "macaw:shortcut";
+const HELP = "mw-live.help";
+
+// A key typed into an editable field is the field's, and a modifier other than Shift makes
+// it another key.
+function editable(target) {
+  if (!target || typeof target.closest !== "function") return false;
+  if (target.isContentEditable) return true;
+  return target.closest("input, textarea, select, [contenteditable]") !== null;
+}
+
+function entryFor(key) {
+  const dialog = document.getElementById(DIALOG_ID);
+  if (dialog === null) return null;
+  for (const el of dialog.querySelectorAll("[data-mw-shortcut][data-mw-key]")) {
+    if (el.getAttribute("data-mw-key") === key) return el;
+  }
+  return null;
+}
+
+// A match is the help dialog opened, or macaw:shortcut, {action}, dispatched bubbling on
+// the instance's element, where the component's hook handles it; the key's default is
+// prevented either way.
+function pressed(event) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (editable(event.target)) return;
+  const entry = entryFor(event.key);
+  if (entry === null) return;
+  event.preventDefault();
+  if (entry.getAttribute("data-mw-shortcut") === HELP) {
+    const dialog = document.getElementById(DIALOG_ID);
+    if (!dialog.open) dialog.showModal();
+    return;
+  }
+  const el = instanceElement(document, entry.getAttribute("data-mw-for"));
+  if (el === null) return;
+  const action = entry.getAttribute("data-mw-action");
+  el.dispatchEvent(new CustomEvent(SHORTCUT_EVENT, { detail: { action }, bubbles: true }));
+}
+
+function watchShortcuts() {
+  document.addEventListener("keydown", pressed);
 }

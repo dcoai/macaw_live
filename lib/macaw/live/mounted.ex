@@ -10,9 +10,14 @@ defmodule Macaw.Live.Mounted do
   remounted or unmounted; every later change reaches a cell's component directly
   (`Phoenix.LiveView.send_update/3`), so an event never re-renders the surface's chrome or
   touches a cell it doesn't affect.
+
+  `shortcuts` is the page's shortcut registry as the dialog lists it (spec/05 §6): its
+  `active` entries with the viewer's preference applied and the ones it turned `off`
+  (`Macaw.Live.Shortcuts`). It changes when a surface is mounted or unmounted and when the
+  viewer changes the preference.
   """
 
-  defstruct surfaces: %{}
+  defstruct surfaces: %{}, shortcuts: %{active: [Macaw.Live.Shortcuts.help()], off: []}
 
   @typedoc "One cell as the template places it."
   @type cell :: %{instance: String.t(), classes: String.t(), init: map()}
@@ -21,6 +26,10 @@ defmodule Macaw.Live.Mounted do
   @type t :: %__MODULE__{
           surfaces: %{
             String.t() => %{chrome: Macaw.Surface.chrome(), cells: [cell()]}
+          },
+          shortcuts: %{
+            active: [Macaw.Live.Shortcuts.entry()],
+            off: [Macaw.Live.Shortcuts.entry()]
           }
         }
 end

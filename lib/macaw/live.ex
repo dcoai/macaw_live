@@ -58,7 +58,9 @@ defmodule Macaw.Live do
   for `Url` persistence in a LiveView not mounted at the router, where no `handle_params`
   runs); validation's, unchanged; then
   `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket
-  already mounts. It never raises on a document, a source map or an env value.
+  already mounts; then `{[:shortcuts, key], {:duplicate_shortcut, key, [id, id]}}` for a key
+  two shortcuts share across the page's mounted cells (spec/05 §6). It never raises on a
+  document, a source map or an env value.
   """
   @spec mount(Phoenix.LiveView.Socket.t(), surface, keyword()) ::
           {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
@@ -70,10 +72,16 @@ defmodule Macaw.Live do
          {:ok, validated} <- validate(surface, env),
          {:ok, state} <- initial_state(validated, env),
          :ok <- unmounted(page, surface.name),
+         {:ok, shortcuts} <-
+           shortcuts(
+             page.shortcuts,
+             Map.put(page.shortcuts.declared, surface.name, declared(validated))
+           ),
          {:ok, page, held, chrome} <-
            build(page, validated, state, env, Phoenix.LiveView.connected?(socket)) do
       name = surface.name
       page = page |> Page.put_surface(name, held) |> Map.put(:now, held.now)
+      page = %{page | shortcuts: shortcuts}
       mounted = socket.assigns[:macaw] || %Mounted{}
 
       entry = %{
@@ -88,7 +96,8 @@ defmodule Macaw.Live do
        |> Page.put(page)
        |> Phoenix.Component.assign(:macaw, %{
          mounted
-         | surfaces: Map.put(mounted.surfaces, name, entry)
+         | surfaces: Map.put(mounted.surfaces, name, entry),
+           shortcuts: listed(shortcuts)
        })}
     end
   end
@@ -119,6 +128,15 @@ defmodule Macaw.Live do
   """
   @spec surface(map()) :: Phoenix.LiveView.Rendered.t()
   defdelegate surface(assigns), to: Macaw.Live.Surface, as: :render
+
+  @doc """
+  The page's shortcuts dialog (spec/05 §6), `Macaw.Live.Shortcuts.dialog/1`, placed once
+  by the host: attribute `macaw` (the `%Macaw.Live.Mounted{}`), required.
+
+      <Macaw.Live.shortcuts macaw={@macaw} />
+  """
+  @spec shortcuts(map()) :: Phoenix.LiveView.Rendered.t()
+  defdelegate shortcuts(assigns), to: Macaw.Live.Shortcuts, as: :dialog
 
   @doc """
   The mounted surface's state (spec/01 §6): `{:ok, %Macaw.State{}}`, or `:error` for a name
@@ -219,6 +237,10 @@ defmodule Macaw.Live do
   def unmount(%Phoenix.LiveView.Socket{} = socket, surface) do
     with {:ok, _held} <- mounted(socket, surface) do
       page = Page.drop_surface(Page.get(socket), surface)
+
+      # Fewer shortcuts never clash.
+      {:ok, shortcuts} = shortcuts(page.shortcuts, Map.delete(page.shortcuts.declared, surface))
+      page = %{page | shortcuts: shortcuts}
       mounted = socket.assigns.macaw
 
       {:ok,
@@ -226,7 +248,8 @@ defmodule Macaw.Live do
        |> Page.put(page)
        |> Phoenix.Component.assign(:macaw, %{
          mounted
-         | surfaces: Map.delete(mounted.surfaces, surface)
+         | surfaces: Map.delete(mounted.surfaces, surface),
+           shortcuts: listed(shortcuts)
        })}
     end
   end
@@ -351,6 +374,32 @@ defmodule Macaw.Live do
     env = Keyword.put(env, :mode, if(connected?, do: :live, else: :socketless))
     Page.build(page, validated, state, env, now)
   end
+
+  # The page's shortcuts with a surface's added or removed (spec/05 §6): every mounted
+  # cell's declarations by surface, the registry built from them, and the preference kept.
+  # Two shortcuts on one key across the page refuse the mount.
+  defp shortcuts(held, declared) do
+    entries = for {_surface, instances} <- declared, entry <- instances, do: entry
+
+    with {:ok, registry} <- Macaw.Live.Shortcuts.build(entries),
+         do: {:ok, %{held | declared: declared, registry: registry}}
+  end
+
+  # Each cell's declared shortcuts by its instance, `"<surface>-<cell>"` as
+  # `Macaw.Surface.cells/3` names it, for the cells declaring any.
+  defp declared(validated) do
+    for {name, %{declarations: %{shortcuts: [_ | _] = shortcuts}}} <- validated.cells,
+        do: {"#{validated.surface.name}-#{name}", shortcuts}
+  end
+
+  # The dialog's listing of a page's shortcuts (`Macaw.Live.Mounted`).
+  @doc false
+  @spec listed(map()) :: %{active: list(), off: list()}
+  def listed(%{registry: registry, preference: preference}),
+    do: %{
+      active: Macaw.Live.Shortcuts.active(registry, preference),
+      off: Macaw.Live.Shortcuts.off(registry, preference)
+    }
 
   defp mounted_cell(cell) do
     %{

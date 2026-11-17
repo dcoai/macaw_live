@@ -21,7 +21,12 @@ defmodule Macaw.Live.Test.Cards do
     hooks: %{"Cards" => "test/support/hooks/cards.js"}
 
   @impl true
-  def declarations(_settings), do: {:ok, local: %{"hover" => :time}, announces: ["count"]}
+  def declarations(_settings),
+    do:
+      {:ok,
+       local: %{"hover" => :time},
+       announces: ["count"],
+       shortcuts: [%{key: "n", action: "next", description: "Next card"}]}
 
   @impl true
   def render(:content, assigns),
@@ -69,9 +74,36 @@ defmodule Macaw.Live.Test.Squatter do
     do: Macaw.Live.Test.Hooked.render("MacawSurface", assigns.declarations, assigns.context)
 end
 
+defmodule Macaw.Live.Test.Keys do
+  @moduledoc false
+  # A component offering page-wide shortcuts (spec/05 §6): `n` and `j`, single characters
+  # the viewer controls, and `Home`, a named key the viewer doesn't. Its `n` clashes with
+  # Cards' on one page.
+  use Macaw.Component, name: "test.keys", kinds: [:content]
+
+  @impl true
+  def parameters, do: %{"clash" => %{type: :category, values: ["yes", "no"], default: "yes"}}
+
+  @impl true
+  def declarations(settings) do
+    first = if settings["clash"] == "yes", do: "n", else: "m"
+
+    {:ok,
+     shortcuts: [
+       %{key: first, action: "jump", description: "Jump to the next item"},
+       %{key: "j", action: "down", description: "Move down"},
+       %{key: "Home", action: "first", description: "Go to the first item"}
+     ]}
+  end
+
+  @impl true
+  def render(:content, assigns),
+    do: {:safe, [~s(<p id="), assigns.context.instance, ~s(-keys">keys</p>)]}
+end
+
 defmodule Macaw.Live.Test.HookedPackage do
   @moduledoc false
-  def __members__, do: [Macaw.Live.Test.Cards, Macaw.Live.Test.Atlas]
+  def __members__, do: [Macaw.Live.Test.Cards, Macaw.Live.Test.Atlas, Macaw.Live.Test.Keys]
 end
 
 defmodule Macaw.Live.Test.ClashPackage do
