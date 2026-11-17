@@ -76,7 +76,8 @@ defmodule Macaw.Live.Page do
           readers: %{String.t() => [Macaw.Surface.reader_entry()]},
           order: [String.t()],
           cells: %{String.t() => cell()},
-          positions: %{String.t() => non_neg_integer()}
+          positions: %{String.t() => non_neg_integer()},
+          derived: MapSet.t()
         }
 
   @type t :: %__MODULE__{
@@ -102,7 +103,7 @@ defmodule Macaw.Live.Page do
 
   @key :macaw_live
 
-  alias Macaw.Live.{Clock, Data, Turn}
+  alias Macaw.Live.{Data, Pulse, Turn}
   alias Macaw.Live.Page.Contained
 
   @doc false
@@ -143,7 +144,8 @@ defmodule Macaw.Live.Page do
   def drop_surface(%__MODULE__{} = page, name) do
     held = Map.fetch!(page.surfaces, name)
     Enum.each(held.cells, fn {_name, cell} -> Contained.stop(cell, held) end)
-    page = page |> Data.leave(name, held, held.order) |> unscheduled()
+    page = page |> Data.leave(name, held, held.order) |> Data.leave_engine(name, held)
+    page = Pulse.unscheduled(%{page | derived: Map.delete(page.derived, name)})
     waiting = for {{s, _c} = at, true} <- page.waiting, s != name, into: %{}, do: {at, true}
     page = %{page | waiting: waiting}
     instances = for {i, {s, _c} = at} <- page.instances, s != name, into: %{}, do: {i, at}
@@ -185,7 +187,8 @@ defmodule Macaw.Live.Page do
         order: validated.order,
         positions: validated.order |> Enum.with_index() |> Map.new(),
         cells: %{},
-        now: now
+        now: now,
+        derived: Macaw.Live.Env.derived(env)
       }
 
       {page, fetched} =
@@ -207,11 +210,33 @@ defmodule Macaw.Live.Page do
     # Held here already, so the page reads its readers while it waits; mount/3 puts it.
     page = %{page | surfaces: Map.put(page.surfaces, name, held)}
     {page, keys} = Data.join(page, name, held, held.order)
+    {page, engine_keys} = engine(page, name, held)
+    keys = MapSet.union(keys, engine_keys)
     deadline = Turn.deadline(page, held.env[:first_wait])
-    page = Enum.reduce(keys, page, &tick(&2, &1))
+    page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
     page = Turn.await(page, MapSet.to_list(keys), deadline)
-    page = Enum.reduce(keys, page, &schedule(&2, &1))
+    page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
+    page = Pulse.shown_engine(Pulse.early(page), name)
     {page, Data.entries(page, held, held.order)}
+  end
+
+  # A surface's derived sources' engine held by the page (spec/03 §3 stage 4), and its
+  # readers of the sources it reads put in their monitors.
+  defp engine(page, name, held) do
+    case held.env[:derived] do
+      nil ->
+        {page, MapSet.new()}
+
+      engine ->
+        derived = %{
+          engine: engine,
+          outputs: Macaw.Data.Derived.Engine.outputs(engine),
+          status: Macaw.Data.Derived.Engine.status(engine),
+          timer: nil
+        }
+
+        Data.join_engine(%{page | derived: Map.put(page.derived, name, derived)}, name, held)
+    end
   end
 
   # The page's live settings, taken from its first mount.
@@ -466,57 +491,33 @@ defmodule Macaw.Live.Page do
   @spec handle_info(term(), Phoenix.LiveView.Socket.t()) ::
           {:halt, Phoenix.LiveView.Socket.t()} | {:cont, Phoenix.LiveView.Socket.t()}
   def handle_info({ref, answer}, socket) when is_reference(ref) do
-    with %__MODULE__{} = page <- get(socket),
-         {:ok, page, turn} <- Turn.answered(page, ref, answer) do
-      {:halt, socket |> put(page) |> turned(turn)}
-    else
+    case get(socket) && Pulse.answered(socket, ref, answer) do
+      {:ok, socket} -> {:halt, socket}
       _other -> {:cont, socket}
     end
   end
 
   # A turn's liveness bound passed: it is killed, the page keeps the monitor it had with
   # the edits replayed, and ticks again at the next due time (spec/03 §2.1).
-  def handle_info({:macaw_live, :turn_timeout, key, token}, socket) do
-    with %__MODULE__{} = page <- get(socket),
-         {:ok, page, turn} <- Turn.timeout(page, key, token) do
-      {:halt, socket |> put(page) |> stopped(turn)}
-    else
-      _other -> {:halt, socket}
-    end
-  end
+  def handle_info({:macaw_live, :turn_timeout, key, token}, socket),
+    do: {:halt, Pulse.timed_out(socket, key, token)}
 
   # A monitor's tick came due (spec/03 §2): a poll, a retry, a sliding window.
-  def handle_info({:macaw_live, :due, key, token}, socket) do
-    case get(socket) do
-      %__MODULE__{due: %{^key => {_ms, _timer, ^token}}} = page ->
-        page = %{page | due: Map.delete(page.due, key)}
-        {:halt, socket |> put(page) |> due(key)}
+  def handle_info({:macaw_live, :due, key, token}, socket),
+    do: {:halt, Pulse.due(socket, key, token)}
 
-      _other ->
-        {:halt, socket}
-    end
-  end
+  # The pulse's debounce passed: it runs with every mark waiting (spec/03 §3).
+  def handle_info({:macaw_live, :pulse, token}, socket), do: {:halt, Pulse.fired(socket, token)}
 
-  # A push from a source a monitor subscribed (spec/03 §4): handed to the monitor, and kept
-  # for the one a running turn answers; the monitor is ticked to drain it. A push of no
-  # subscription the page holds, an unmounted surface's among them, is dropped.
+  # A surface's derived pulse came due (spec/03 §3 stage 4).
+  def handle_info({:macaw_live, :derived, surface, token}, socket),
+    do: {:halt, Pulse.derived_due(socket, surface, token)}
+
+  # A push from a source a monitor subscribed (spec/03 §4).
   def handle_info({:macaw_source, ref, _message} = message, socket) when is_reference(ref) do
     case get(socket) do
-      %__MODULE__{} = page ->
-        case Enum.find(page.monitors, fn {_key, monitor} -> Map.has_key?(monitor.refs, ref) end) do
-          {key, monitor} ->
-            {:halt, socket |> put(pushed(page, key, monitor, message)) |> due(key)}
-
-          # A subscription a running turn made: the page's copy holds it once it answers.
-          nil when page.turn != %{} ->
-            {:halt, put(socket, %{page | early: page.early ++ [message]})}
-
-          nil ->
-            {:halt, socket}
-        end
-
-      nil ->
-        {:cont, socket}
+      %__MODULE__{} -> {:halt, Pulse.push(socket, message)}
+      nil -> {:cont, socket}
     end
   end
 
@@ -526,10 +527,10 @@ defmodule Macaw.Live.Page do
   def handle_info({:DOWN, ref, :process, _pid, reason}, socket) do
     page = get(socket)
 
-    case page && Turn.down(page, ref) do
+    case page && Pulse.down(socket, ref) do
       # A turn that crashed: the page and its monitor as they were (spec/03 §2.1).
-      {:ok, page, turn} ->
-        {:halt, socket |> put(page) |> stopped(turn)}
+      {:ok, socket} ->
+        {:halt, socket}
 
       _not_a_turn ->
         case page do
@@ -599,18 +600,6 @@ defmodule Macaw.Live.Page do
 
   def handle_info(_message, socket), do: {:cont, socket}
 
-  # A push handed to its monitor, and kept for the monitor a running turn answers.
-  defp pushed(page, key, monitor, message) do
-    case Macaw.Data.Monitor.handle_message(monitor, message) do
-      {:ok, monitor} ->
-        page = %{page | monitors: Map.put(page.monitors, key, monitor)}
-        Turn.edit(page, key, &Macaw.Data.Monitor.handle_message(&1, message))
-
-      :ignore ->
-        page
-    end
-  end
-
   @doc false
   # A hook's request to an instance's contained value (spec/05 §7): passed to its cell in
   # its next batch, after the batch's other inputs and before its tick. The page reads the
@@ -640,7 +629,10 @@ defmodule Macaw.Live.Page do
   end
 
   # The named cells' limits alone, so an event costs the cells it moves (spec/07 §6).
-  defp limits(socket, surface, names) do
+  @doc false
+  @spec limits(Phoenix.LiveView.Socket.t(), String.t(), [String.t()]) ::
+          Phoenix.LiveView.Socket.t()
+  def limits(socket, surface, names) do
     page = get(socket)
     held = Map.fetch!(page.surfaces, surface)
 
@@ -718,7 +710,7 @@ defmodule Macaw.Live.Page do
         socket =
           put(socket, %{page | surfaces: Map.put(page.surfaces, name, %{held | state: state})})
 
-        pulse(socket, name, Enum.sort(changed), Macaw.Live.Clock.now(held.env[:clock]))
+        Pulse.event(socket, name, Enum.sort(changed), Macaw.Live.Clock.now(held.env[:clock]))
     end
   end
 
@@ -726,7 +718,9 @@ defmodule Macaw.Live.Page do
   # component by send_update/3. Before it, a change is part of the first render: fetched in
   # the call and written into the mounted surface. LiveView runs mount, then handle_params,
   # then the first render, so a page restoring from the URL is live after its first params.
-  defp live?(socket) do
+  @doc false
+  @spec live?(Phoenix.LiveView.Socket.t()) :: boolean()
+  def live?(socket) do
     page = get(socket)
 
     Phoenix.LiveView.connected?(socket) and
@@ -752,7 +746,7 @@ defmodule Macaw.Live.Page do
       {:ok, state, changed} ->
         held = %{held | state: state}
         socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-        {:ok, socket |> persisted(surface, held) |> pulse(surface, changed, now)}
+        {:ok, socket |> persisted(surface, held) |> Pulse.event(surface, changed, now)}
 
       {:error, faults} ->
         {:error, faults}
@@ -786,25 +780,6 @@ defmodule Macaw.Live.Page do
             socket
         end
     end
-  end
-
-  @doc false
-  # A pulse on a surface's changed states (spec/01 §5 step 6), run at once, with no
-  # debounce: the cells whose bound settings changed and whose slots didn't render now;
-  # the slots whose requests moved are asked in a turn, and their cells render when the
-  # answer arrives, once each.
-  @spec pulse(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], DateTime.t()) ::
-          Phoenix.LiveView.Socket.t()
-  def pulse(socket, surface, changed, now) do
-    page = %{get(socket) | now: now}
-    socket = put(socket, page)
-    held = Map.fetch!(page.surfaces, surface)
-    affected = Macaw.State.affected(held.state, changed)
-    fetching = affected.fetch |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
-
-    socket
-    |> rendered(surface, affected.render -- fetching, %{})
-    |> ask(surface, fetching)
   end
 
   @doc false
@@ -857,10 +832,12 @@ defmodule Macaw.Live.Page do
 
   # What a cell holds of its last fetch: a pure cell's deliveries are its assigns', a
   # contained cell's its latest inputs'.
-  defp held_entry(%{run: %{inputs: inputs}}),
+  @doc false
+  @spec held_entry(cell()) :: map()
+  def held_entry(%{run: %{inputs: inputs}}),
     do: %{deliveries: inputs.deliveries, drawn: inputs.assigns.drawn}
 
-  defp held_entry(cell), do: %{deliveries: cell.assigns.deliveries, drawn: cell.assigns.drawn}
+  def held_entry(cell), do: %{deliveries: cell.assigns.deliveries, drawn: cell.assigns.drawn}
 
   # A cell's new outcome reaches its component only when it moved: connected, by
   # send_update/3 with the next sequence; before the socket connects, as the mounted
@@ -919,334 +896,6 @@ defmodule Macaw.Live.Page do
       mounted
       | surfaces: Map.put(mounted.surfaces, surface, %{entry | cells: cells})
     })
-  end
-
-  @doc false
-  # The named cells' slots asked again (spec/03 §3 stage 2). Before the socket connects,
-  # what the first render shows is fetched in the call, as the mount fetched. Connected,
-  # each cell's readers are recomputed at the page's now: a reader whose request moved is
-  # asked of its monitor, which ticks in a turn off the page's process (§2.1), and its cell
-  # waits for the answer and renders once, with its settings and its data together; a
-  # cell none of whose requests moved renders at once.
-  @spec ask(Phoenix.LiveView.Socket.t(), String.t(), [String.t()]) :: Phoenix.LiveView.Socket.t()
-  def ask(socket, _surface, []), do: socket
-
-  def ask(socket, surface, names) do
-    page = get(socket)
-    held = Map.fetch!(page.surfaces, surface)
-
-    if held.env[:mode] == :live,
-      do: asked(socket, surface, names),
-      else: fetched_now(socket, surface, MapSet.new(names))
-  end
-
-  # Before the socket connects, what the first render shows is fetched in the request,
-  # as the mount fetched, and rendered into the mounted surface (spec/01 §2 step 4).
-  defp fetched_now(socket, surface, names) do
-    {validated, env} = fetching(get(socket), surface, names)
-    fetched = Macaw.Surface.fetch(validated, env)
-    rendered(socket, surface, MapSet.to_list(names), fetched)
-  end
-
-  # The fetch of the named cells alone, as fetch/2 fetches them, at the page's now.
-  defp fetching(page, surface, names) do
-    held = Map.fetch!(page.surfaces, surface)
-    now = page.now || held.now
-    order = Enum.filter(held.order, &MapSet.member?(names, &1))
-    {%{held.validated | order: order}, fetch_env(held.env, held.state, now)}
-  end
-
-  # Connected: the named cells' readers at the page's now, moved in the monitors, each
-  # moved monitor ticked, and each cell waiting on its monitors' turns or rendered now.
-  defp asked(socket, surface, names) do
-    page = get(socket)
-    held = Map.fetch!(page.surfaces, surface)
-    names = MapSet.new(names)
-    {validated, env} = fetching(page, surface, names)
-
-    case Macaw.Surface.readers(validated, env) do
-      {:ok, readers} ->
-        fresh = Data.by_cell(readers)
-
-        {page, keys} =
-          Enum.reduce(names, {page, MapSet.new()}, fn cell, {page, keys} ->
-            {page, moved} =
-              Data.move(page, surface, held, Map.get(held.readers, cell, []), fresh[cell] || [])
-
-            {page, MapSet.union(keys, moved)}
-          end)
-
-        held = %{held | readers: Map.merge(held.readers, Map.take(fresh, MapSet.to_list(names)))}
-        page = %{page | surfaces: Map.put(page.surfaces, surface, held)}
-        # Before the first render (a state restored from the URL), its answers are awaited
-        # as the mount awaits them, so the first render shows them (spec/03 §9).
-        page =
-          if live?(socket) do
-            Enum.reduce(keys, page, &tick(&2, &1))
-          else
-            deadline = Turn.deadline(page, held.env[:first_wait])
-            page = Enum.reduce(keys, page, &tick(&2, &1))
-            page = Turn.await(page, MapSet.to_list(keys), deadline)
-            Enum.reduce(keys, page, &schedule(&2, &1))
-          end
-
-        waiting = for cell <- names, into: page.waiting, do: {{surface, cell}, :asked}
-        socket = put(socket, %{page | waiting: waiting})
-        socket |> limits(surface, MapSet.to_list(names)) |> ready()
-
-      {:error, _faults} ->
-        socket
-    end
-  end
-
-  @doc false
-  # A monitor ticked in a turn at the page's ms and its pulse's now (spec/03 §2): started at
-  # once when none runs, else once after the one that does.
-  @spec tick(t(), Data.key()) :: t()
-  def tick(page, key) do
-    clock = Keyword.fetch!(page.config, :clock)
-    ms = Clock.monotonic_ms(clock)
-    now = page.now
-
-    work = fn monitor ->
-      {:ok, monitor} = Macaw.Data.Monitor.tick(monitor, now: ms, at: now)
-      monitor
-    end
-
-    Turn.ask(page, key, work, page.config)
-  end
-
-  # A turn answered (spec/03 §2.1, §3 stage 3): a tick asked meanwhile started, the
-  # monitor's next due tick armed, and its readers' cells handed what changed.
-  defp turned(socket, turn) do
-    page = early(get(socket))
-    key = turn.key
-    page = if turn.again or pending?(page, key), do: tick(page, key), else: page
-    page = schedule(page, key)
-    socket |> put(page) |> delivered(key)
-  end
-
-  @doc false
-  # The pushes kept while a turn ran, handed to the monitors that now hold their
-  # subscriptions; kept still while another turn runs, dropped once none does.
-  @spec early(t()) :: t()
-  def early(%__MODULE__{early: []} = page), do: page
-
-  def early(%__MODULE__{early: messages} = page) do
-    Enum.reduce(messages, %{page | early: []}, fn {:macaw_source, ref, _m} = message, page ->
-      case Enum.find(page.monitors, fn {_key, monitor} -> Map.has_key?(monitor.refs, ref) end) do
-        {key, monitor} -> pushed(page, key, monitor, message)
-        nil when page.turn != %{} -> %{page | early: page.early ++ [message]}
-        nil -> page
-      end
-    end)
-  end
-
-  # Whether a monitor holds pushes not yet drained.
-  defp pending?(page, key) do
-    case Map.fetch(page.monitors, key) do
-      {:ok, monitor} ->
-        Enum.any?(monitor.pools, fn {_k, pool} ->
-          pool.push != nil and Macaw.Data.Source.Push.pending?(pool.push)
-        end)
-
-      :error ->
-        false
-    end
-  end
-
-  # A turn killed or crashed: the page keeps its monitor, its readers without a delivery
-  # stay `loading`, and the monitor ticks again at its next due time, `tick:` from now at
-  # the latest (spec/03 §2.1).
-  defp stopped(socket, turn) do
-    page = get(socket)
-    key = turn.key
-    page = if turn.again, do: tick(page, key), else: retry(page, key)
-    socket |> put(page) |> delivered(key)
-  end
-
-  # Each cell reading a monitor's readers: handed its entry when it changed, or when it
-  # waited on the answer, once none of its monitors' turns runs (spec/03 §3).
-  defp delivered(socket, key) do
-    page = get(socket)
-
-    marked =
-      Enum.reduce(Data.cells(page, key), page.waiting, fn at, waiting ->
-        Map.put_new(waiting, at, :delivered)
-      end)
-
-    put(socket, %{page | waiting: marked}) |> ready()
-  end
-
-  # Every waiting cell none of whose monitors' turns runs, in one pass per surface, each
-  # cell once: one whose slots were asked renders with its settings and its data together;
-  # one handed a delivery renders only when its entry moved, so an equal delivery marks
-  # nothing (spec/03 §3 stage 3).
-  defp ready(socket) do
-    page = get(socket)
-
-    {ready, waiting} =
-      Enum.split_with(page.waiting, fn {{surface, cell}, _why} ->
-        case Map.fetch(page.surfaces, surface) do
-          {:ok, held} -> not Enum.any?(Data.keys(held, cell), &Turn.running?(page, &1))
-          :error -> true
-        end
-      end)
-
-    socket = put(socket, %{page | waiting: Map.new(waiting)})
-
-    ready
-    |> Enum.filter(fn {{surface, _cell}, _why} -> Map.has_key?(page.surfaces, surface) end)
-    |> Enum.group_by(fn {{surface, _cell}, _why} -> surface end)
-    |> Enum.reduce(socket, fn {surface, cells}, socket ->
-      held = Map.fetch!(get(socket).surfaces, surface)
-
-      entries =
-        for {{_surface, cell}, why} <- cells,
-            entry = Data.entry(get(socket), held, cell),
-            why == :asked or not Data.same?(entry, held_entry(Map.fetch!(held.cells, cell))),
-            into: %{},
-            do: {cell, entry}
-
-      rendered(socket, surface, Map.keys(entries), entries)
-    end)
-  end
-
-  # A monitor's tick due: its sliding readers moved to the pulse's now, then ticked.
-  defp due(socket, key) do
-    page = get(socket)
-    clock = Keyword.fetch!(page.config, :clock)
-    socket = put(socket, %{page | now: Clock.now(clock)})
-    cells = Data.cells(get(socket), key)
-
-    sliding =
-      for {surface, cell} <- cells,
-          held = Map.fetch!(get(socket).surfaces, surface),
-          Enum.any?(Map.get(held.readers, cell, []), &Data.sliding?/1),
-          do: {surface, cell}
-
-    socket =
-      sliding
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-      |> Enum.reduce(socket, fn {surface, cells}, socket -> asked(socket, surface, cells) end)
-
-    page = get(socket)
-    put(socket, if(Turn.running?(page, key), do: page, else: tick(page, key)))
-  end
-
-  # The monitor's next due tick armed on the clock, replacing the one armed (spec/03 §2): a
-  # monitor with nothing due arms nothing, and one whose turn runs is armed when it answers.
-  defp schedule(page, key) do
-    case Map.fetch(page.monitors, key) do
-      {:ok, _monitor} when is_map_key(page.turn, key) ->
-        unarm(page, key)
-
-      {:ok, monitor} ->
-        clock = Keyword.fetch!(page.config, :clock)
-        ms = Clock.monotonic_ms(clock)
-        due = Data.due(monitor, ms, Keyword.fetch!(page.config, :tick), sliding?(page, key))
-        arm(page, key, due, ms)
-
-      :error ->
-        unarm(page, key)
-    end
-  end
-
-  # After a killed or crashed turn: the next due tick, or `tick:` from now at the latest.
-  defp retry(page, key) do
-    case Map.fetch(page.monitors, key) do
-      {:ok, monitor} ->
-        clock = Keyword.fetch!(page.config, :clock)
-        ms = Clock.monotonic_ms(clock)
-        tick = Keyword.fetch!(page.config, :tick)
-        due = Data.due(monitor, ms, tick, sliding?(page, key))
-        arm(page, key, max(due || ms + tick, ms + tick), ms)
-
-      :error ->
-        unarm(page, key)
-    end
-  end
-
-  defp arm(page, key, nil, _ms), do: unarm(page, key)
-
-  defp arm(page, key, due, ms) do
-    case Map.fetch(page.due, key) do
-      {:ok, {^due, _timer, _token}} ->
-        page
-
-      _other ->
-        page = unarm(page, key)
-        clock = Keyword.fetch!(page.config, :clock)
-        token = make_ref()
-        timer = Clock.send_after(clock, self(), {:macaw_live, :due, key, token}, max(due - ms, 0))
-        %{page | due: Map.put(page.due, key, {due, timer, token})}
-    end
-  end
-
-  defp unarm(page, key) do
-    case Map.fetch(page.due, key) do
-      {:ok, {_due, timer, _token}} ->
-        Clock.cancel(Keyword.fetch!(page.config, :clock), timer)
-        %{page | due: Map.delete(page.due, key)}
-
-      :error ->
-        page
-    end
-  end
-
-  # Every armed tick whose monitor the page no longer holds, canceled.
-  defp unscheduled(page) do
-    page.due
-    |> Map.keys()
-    |> Enum.reject(&Map.has_key?(page.monitors, &1))
-    |> Enum.reduce(page, &unarm(&2, &1))
-  end
-
-  defp sliding?(page, key) do
-    Enum.any?(page.readers, fn
-      {_name, {surface, cell, slot, ^key}} ->
-        held = Map.fetch!(page.surfaces, surface)
-        Enum.any?(Map.get(held.readers, cell, []), &(&1.slot == slot and Data.sliding?(&1)))
-
-      _other ->
-        false
-    end)
-  end
-
-  @doc false
-  # A mounted surface's readers recomputed for its new sources (spec/01 §6, put_sources/3):
-  # each moved reader moved in the monitors, its cell waiting on the answer, a reader drawn
-  # invalid rendered at once.
-  @spec resourced(Phoenix.LiveView.Socket.t(), String.t(), map(), [map()]) ::
-          Phoenix.LiveView.Socket.t()
-  def resourced(socket, surface, old_held, readers) do
-    page = get(socket)
-    held = Map.fetch!(page.surfaces, surface)
-    fresh = Data.by_cell(readers)
-
-    if held.env[:mode] == :live do
-      {page, keys} =
-        Enum.reduce(held.order, {page, MapSet.new()}, fn cell, {page, keys} ->
-          old = Map.get(old_held.readers, cell, [])
-          new = Map.get(fresh, cell, [])
-          new_held = %{held | readers: fresh}
-
-          if old == new and
-               Data.keys(old_held, cell) == Data.keys(new_held, cell) do
-            {page, keys}
-          else
-            page = Data.leave(page, surface, old_held, [cell])
-            {page, moved} = Data.join(page, surface, new_held, [cell])
-            {page, MapSet.union(keys, moved)}
-          end
-        end)
-
-      page = %{page | surfaces: Map.put(page.surfaces, surface, %{held | readers: fresh})}
-      page = page |> unscheduled() |> then(&Enum.reduce(keys, &1, fn key, p -> tick(p, key) end))
-      put(socket, page)
-    else
-      put(socket, %{page | surfaces: Map.put(page.surfaces, surface, %{held | readers: fresh})})
-    end
   end
 
   @doc false

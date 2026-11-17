@@ -68,7 +68,7 @@ defmodule Macaw.Live.Test.Rows do
     Delivery.new(rows,
       types: %{"t" => :time, "v" => :number, "host" => :category},
       schema: Schema.version(@schema),
-      served: [params: request.params]
+      served: [params: request.params, window: request.window]
     )
   end
 

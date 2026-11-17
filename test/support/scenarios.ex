@@ -102,7 +102,7 @@ defmodule Macaw.Live.Test.Scenarios do
     @impl true
     def measure(board) do
       first = -Scenarios.item(1_000) - 1
-      Scenarios.report(Moves.data(board, %{}, ids: [first | Enum.to_list(0..2_499)]))
+      Scenarios.report(Moves.snapshot(board, %{}, [first | Enum.to_list(0..2_499)]))
     end
   end
 

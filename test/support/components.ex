@@ -41,7 +41,7 @@ defmodule Macaw.Live.Test.Count do
   use Macaw.Component, name: "test.count", kinds: [:content]
 
   @impl true
-  def parameters, do: %{"label" => %{type: :text, default: "Rows"}}
+  def parameters, do: %{"label" => %{type: :text, default: "Rows", bindable: true}}
 
   @impl true
   def declarations(_settings), do: {:ok, slots: %{"rows" => %{}}}

@@ -21,6 +21,7 @@ defmodule Macaw.Live.Env do
     render_reductions: 50_000_000,
     navigation: {Macaw.Live.Navigation.Message, nil},
     shared_key: nil,
+    derived: nil,
     viewer: nil,
     width: 1200,
     row_height: 64,
@@ -58,8 +59,47 @@ defmodule Macaw.Live.Env do
         faults ->
           {:error, faults}
       end
+      |> with_derived()
     else
       {:error, [{[], {:type, :keyword}}]}
+    end
+  end
+
+  # A surface's derived sources (spec/03 §3 stage 4): each of its engine's sources, by the
+  # name of its one-element path, is a source the surface binds as any other, the engine's
+  # `Macaw.Data.Derived.Output` under that name unless the host mapped the name itself.
+  defp with_derived({:ok, env}) do
+    case env[:derived] do
+      nil ->
+        {:ok, env}
+
+      engine ->
+        sources =
+          for {[name] = path, _schema} <- Macaw.Data.Derived.Engine.schemas(engine),
+              {:ok, output} <- [Macaw.Data.Derived.Engine.source(engine, path)],
+              reduce: env[:sources] do
+            sources -> Map.put_new(sources, name, {output, nil})
+          end
+
+        {:ok, Keyword.put(env, :sources, sources)}
+    end
+  end
+
+  defp with_derived(faults), do: faults
+
+  @doc false
+  # The names of the derived sources a surface's engine runs, those it put in its sources.
+  @spec derived(keyword()) :: MapSet.t()
+  def derived(env) do
+    case env[:derived] do
+      nil ->
+        MapSet.new()
+
+      engine ->
+        for {[name], _schema} <- Macaw.Data.Derived.Engine.schemas(engine),
+            match?({%Macaw.Data.Derived.Output{}, _}, Map.get(env[:sources], name)),
+            into: MapSet.new(),
+            do: name
     end
   end
 
@@ -215,7 +255,15 @@ defmodule Macaw.Live.Env do
         _other -> [{[:host], {:type, :map}}]
       end
 
-    live ++ numbers ++ stale ++ debounce ++ clock ++ navigation ++ persistence(env) ++ host
+    derived =
+      case Keyword.get(env, :derived) do
+        nil -> []
+        %Macaw.Data.Derived.Engine{} -> []
+        _other -> [{[:derived], {:type, :engine}}]
+      end
+
+    live ++
+      numbers ++ stale ++ debounce ++ clock ++ navigation ++ persistence(env) ++ host ++ derived
   end
 
   # `nil`, or `[module: module, to: fun]`: a Macaw.State.Persistence and, for Url, the host's

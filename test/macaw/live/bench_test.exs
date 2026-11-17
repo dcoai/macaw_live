@@ -47,7 +47,7 @@ defmodule Macaw.Live.BenchTest do
     end
 
     moves = Enum.reject(results, &(&1.name =~ "§5"))
-    assert Enum.all?(moves, &(Map.keys(&1.reductions) |> Enum.sort() == [:cell, :page]))
+    assert Enum.all?(moves, &(Map.keys(&1.reductions) |> Enum.sort() == [:cell, :page, :turn]))
     assert Enum.all?(moves, &(&1.bytes.max > 0 and Map.has_key?(&1.flat, :value)))
     report = Bench.format(results)
     for name <- names, do: assert(report =~ name)

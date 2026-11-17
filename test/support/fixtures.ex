@@ -41,6 +41,8 @@ defmodule Macaw.Live.Test.Fixtures do
     %{
       "services" =>
         {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
+      "events" =>
+        {%Rows{rows: Rows.rows(2), notify: opts[:notify], name: "events", push: push}, nil},
       "metrics" =>
         {%Rows{
            rows: Rows.rows(Keyword.get(opts, :metrics, 4)),
@@ -87,6 +89,57 @@ defmodule Macaw.Live.Test.Fixtures do
         {"test.count",
          source: "metrics", settings: %{"label" => "Metrics"}, params: %{"agg" => {:state, "agg"}}},
         {"test.count", source: "services", settings: %{"label" => "Services"}}
+      ]
+    )
+  end
+
+  # A count over each of three sources, and a count whose label and request are each bound
+  # to a state a picker sets.
+  def surface(:three, name) do
+    Surface.build!(name,
+      state: %{
+        "label" => %{type: :text, initial: "Bound"},
+        "agg" => %{type: :category, values: ["max", "mean"], initial: "mean"}
+      },
+      cells: [
+        {"test.count", name: "services", source: "services", settings: %{"label" => "Services"}},
+        {"test.count", name: "metrics", source: "metrics", settings: %{"label" => "Metrics"}},
+        {"test.count", name: "events", source: "events", settings: %{"label" => "Events"}},
+        {"test.count",
+         name: "bound",
+         source: "metrics",
+         settings: %{"label" => {:state, "label"}},
+         params: %{"agg" => {:state, "agg"}}},
+        {"test.label",
+         name: "picker",
+         actions: [
+           %{on: "pick", set: "label", value: {:event, [:value, "label"]}},
+           %{on: "pick", set: "agg", value: {:event, [:value, "agg"]}}
+         ]}
+      ]
+    )
+  end
+
+  # Counts over two derived sources, one reading services and metrics, one reading it.
+  def surface(:derived, name) do
+    Surface.build!(name,
+      cells: [
+        {"test.count", name: "both", source: "both"},
+        {"test.count", name: "total", source: "total"},
+        {"test.count", name: "services", source: "services"}
+      ]
+    )
+  end
+
+  # A count over services, and a picker setting the standard window, which a sliding
+  # window (`%{last: seconds}`) moves with the page's now (spec/03 §2).
+  def surface(:sliding, name) do
+    Surface.build!(name,
+      cells: [
+        {"test.count", name: "count", source: "services"},
+        {"test.label",
+         name: "picker",
+         actions: [%{on: "pick", set: "window", value: {:event, [:value, "window"]}}]}
       ]
     )
   end
@@ -265,6 +318,9 @@ defmodule Macaw.Live.Test.Fixtures do
       |> Keyword.merge(Keyword.drop(overrides, [:board | @source_options]))
       |> persistence()
 
+    # An engine is built here: a session carries the overrides as data.
+    env = if env[:derived] == :engine, do: Keyword.put(env, :derived, engine()), else: env
+
     {surface(fixture), env}
   end
 
@@ -278,4 +334,38 @@ defmodule Macaw.Live.Test.Fixtures do
   end
 
   def href(params), do: "/host?" <> Plug.Conn.Query.encode(params)
+
+  # The derived sources of the `:derived` fixture: `both`, a row per services and metrics
+  # row, failing while services holds more than five rows; `total`, a row per `both` row.
+  def engine do
+    both =
+      Macaw.Data.Derived.new!(
+        id: :both,
+        from: [services: nil, metrics: nil],
+        schema: %{n: %{type: :number}},
+        elixir: ~S'''
+        fn %{services: s, metrics: m} ->
+          if Enum.count(s) > 5,
+            do: [%{n: 1 / (Enum.count(s) - Enum.count(s))}],
+            else: Enum.map(Enum.to_list(s) ++ Enum.to_list(m), fn _row -> %{n: 1} end)
+        end
+        '''
+      )
+
+    total =
+      Macaw.Data.Derived.new!(
+        id: :total,
+        from: [both: nil],
+        schema: %{n: %{type: :number}},
+        elixir: "fn %{both: b} -> Enum.map(b, fn _row -> %{n: 1} end) end"
+      )
+
+    {:ok, engine} =
+      Macaw.Data.Derived.Engine.new(%{["both"] => both, ["total"] => total},
+        sources: ["services", "metrics"],
+        debounce: 0
+      )
+
+    engine
+  end
 end

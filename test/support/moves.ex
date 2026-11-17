@@ -8,9 +8,10 @@ defmodule Macaw.Live.Test.Moves do
   #
   #   * an interaction move: a visitor's pick on an item writes `selection`, which the grid
   #     is handed through bound/3, and two items redraw;
-  #   * a data move: a delivery of the board with three rows changed arrives at the page,
-  #     which renders the grid with it, as a pulse does once its fetch or push has answered
-  #     (the push increment that carries it is dco-tek/macaw/macaw_live#3's).
+  #   * a data move: a push increment changing three rows arrives at the page, which drains
+  #     it into the board's holding in a turn and renders the grid with the delivery
+  #     finished from it (spec/03 §4); the turn's own reductions are counted with the
+  #     page's and the cell's.
 
   import Phoenix.LiveViewTest
 
@@ -20,7 +21,8 @@ defmodule Macaw.Live.Test.Moves do
   # settled, in the test's context (`%{live:, clock:}`).
   def mount(context, fixture, n, overrides \\ []) do
     s = "m#{System.unique_integer([:positive])}"
-    mounts = [{{fixture, s}, Keyword.merge([board: n, ceiling: 5_000], overrides)}]
+    # A move is measured from its arrival: a data pulse runs at once.
+    mounts = [{{fixture, s}, Keyword.merge([board: n, ceiling: 5_000, debounce: 0], overrides)}]
     {:ok, view, _html} = Host.visit(context, mounts)
     Host.settle(view)
     %{view: view, surface: s, instance: "#{s}-grid", n: n}
@@ -40,17 +42,37 @@ defmodule Macaw.Live.Test.Moves do
     measured(board, fn -> render_hook(board.view, "mw-event", payload) end)
   end
 
-  # A data move: the board delivered with `changes` (`%{id => v}`), its items `ids`.
-  def data(board, changes, opts \\ []) do
-    %Macaw.Live.Test.Board{delivery: delivery} = Macaw.Live.Test.Board.new(board.n, changes, opts)
-    entry = %{deliveries: %{"cells" => delivery}, drawn: :live}
+  # A data move: the board's push increment setting `changes` (`%{id => v}`), sent to the
+  # page under the board's subscription, numbered after the last it holds.
+  def data(board, changes) do
+    {ref, seq} = subscription(board)
+    increment = Macaw.Live.Test.Board.increment(board.n, changes)
+    message = Macaw.Data.Source.Push.increment_message(ref, seq + 1, increment)
+    measured(board, fn -> send(board.view.pid, message) end)
+  end
 
-    measured(board, fn ->
-      :ok =
-        Host.run(board.view, fn socket ->
-          {:ok, Macaw.Live.Page.rendered(socket, board.surface, ["grid"], %{"grid" => entry})}
-        end)
-    end)
+  # A data move that replaces the board with `n` items of ids `ids` (spec/07 §4): a
+  # snapshot pushed under its subscription, positioned after what it holds.
+  def snapshot(board, changes, ids) do
+    {ref, seq} = subscription(board)
+
+    %Macaw.Live.Test.Board{delivery: delivery} =
+      Macaw.Live.Test.Board.new(board.n, changes, ids: ids)
+
+    delivery = %{delivery | served: %{delivery.served | position: seq + 1}}
+    message = Macaw.Data.Source.Push.snapshot_message(ref, delivery)
+    measured(board, fn -> send(board.view.pid, message) end)
+  end
+
+  # The board's subscription in the page's monitor, and the position its holding is at.
+  defp subscription(board) do
+    page = Host.page(board.view)
+
+    {_key, monitor} =
+      Enum.find(page.monitors, fn {{name, _digest}, _monitor} -> name == "board" end)
+
+    [{ref, pool_key}] = Map.to_list(monitor.refs)
+    {ref, Macaw.Data.Source.Push.position(monitor.pools[pool_key].push)}
   end
 
   # One move's work per process, the diffs it sent, their bytes JSON-encoded as the socket
@@ -58,6 +80,7 @@ defmodule Macaw.Live.Test.Moves do
   defp measured(board, move) do
     view = board.view
     cell = Host.cell_pid(view, board.instance)
+    turned0 = Host.page(view).turned
     {page0, cell0} = {reductions(view.pid), reductions(cell)}
 
     {diffs, _} =
@@ -68,10 +91,11 @@ defmodule Macaw.Live.Test.Moves do
 
     {page1, cell1} = {reductions(view.pid), reductions(cell)}
     held = Host.cell(view, board.instance)
+    turn = Host.page(view).turned - turned0
 
     %{
-      reductions: %{page: page1 - page0, cell: cell1 - cell0},
-      total: page1 - page0 + (cell1 - cell0),
+      reductions: %{page: page1 - page0, cell: cell1 - cell0, turn: turn},
+      total: page1 - page0 + (cell1 - cell0) + turn,
       bytes: diffs |> Enum.map(&byte_size(JSON.encode!(&1))) |> Enum.sum(),
       entries: diffs |> Enum.map(&entries/1) |> Enum.sum(),
       flat: %{value: :erts_debug.flat_size({:value, held.assigns})}

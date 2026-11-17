@@ -147,7 +147,8 @@ defmodule Macaw.Live.DataTest do
     clock = context.clock
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 1_000})
     s = unique("m")
-    mounts = [{{:status, s}, [notify: self(), gate: gate]}]
+    # A data pulse at once (spec/03 §3's debounce is the pulses' to test).
+    mounts = [{{:status, s}, [notify: self(), gate: gate, debounce: 0]}]
     {:ok, view, html} = connect(context, mounts, fn -> Gate.hold(gate) end)
 
     # Two sources, two monitors, each subscribed by the page's process.
@@ -197,7 +198,10 @@ defmodule Macaw.Live.DataTest do
 
     # A polled source is ticked every `tick:` on the manual clock, and only then.
     s = unique("m")
-    {:ok, view, _html} = visit(context, [{{:status, s}, [notify: self(), push: false]}])
+
+    {:ok, view, _html} =
+      visit(context, [{{:status, s}, [notify: self(), push: false, debounce: 0]}])
+
     settle(view)
     flush(:fetched)
 
@@ -225,7 +229,9 @@ defmodule Macaw.Live.DataTest do
     {:ok, gate} = Gate.start_link(self())
 
     {:ok, view, _html} =
-      visit(context, [{{:status, s}, [notify: self(), gate: gate, metrics: 50_000]}])
+      visit(context, [
+        {{:status, s}, [notify: self(), gate: gate, metrics: 50_000, debounce: 0]}
+      ])
 
     settle(view)
     assert render(view) =~ "Metrics: 1000 rows"
@@ -273,8 +279,8 @@ defmodule Macaw.Live.DataTest do
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 1_000})
     s = unique("t")
 
-    {:ok, view, _html} =
-      connect(context, [{{:status, s}, [gate: gate]}], fn -> Gate.hold(gate) end)
+    mounts = [{{:status, s}, [gate: gate, debounce: 0]}]
+    {:ok, view, _html} = connect(context, mounts, fn -> Gate.hold(gate) end)
 
     assert_received {:held, "metrics"}
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading

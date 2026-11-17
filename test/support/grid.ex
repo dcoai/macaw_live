@@ -2,7 +2,9 @@ defmodule Macaw.Live.Test.Board do
   @moduledoc false
   # The reference grid's source (spec/07 §1): a fixed delivery of packed columns, built
   # once, its rows `id` (the identity), `x`, `y` and `v`. Fetching it hands the delivery
-  # as it is, so a move measures the runtime and the component, not the source's work.
+  # as it is, so a move measures the runtime and the component, not the source's work. It
+  # pushes: a subscription answers a reference and sends nothing of its own, and a data move
+  # is an increment the test sends to the page under it (spec/07 §1, spec/03 §4).
   @behaviour Macaw.Data.Source
 
   alias Macaw.Data.{Delivery, Schema, Table}
@@ -37,10 +39,36 @@ defmodule Macaw.Live.Test.Board do
   end
 
   @impl true
-  def describe(%__MODULE__{}, _context), do: Description.new(schema: @schema)
+  def describe(%__MODULE__{}, _context), do: Description.new(schema: @schema, supports: [:push])
 
   @impl true
   def fetch(%__MODULE__{delivery: delivery}, _request), do: {:ok, delivery}
+
+  @impl true
+  def subscribe(%__MODULE__{}, _owner), do: {:ok, make_ref()}
+
+  @impl true
+  def unsubscribe(%__MODULE__{}, _ref), do: :ok
+
+  # The increment that moves the board to `changes` (`%{id => v}`): each changed item's
+  # row retracted by its identity and inserted with its new value.
+  def increment(n, changes, opts \\ []) do
+    side = Keyword.get(opts, :side, 50)
+
+    rows =
+      for {id, v} <- Enum.sort(changes),
+          do: %{"id" => id, "x" => rem(id, side), "y" => div(id, side), "v" => v}
+
+    {:ok, delivery} =
+      Delivery.new(rows,
+        types: @types,
+        schema: Schema.version(@schema),
+        retracted: for({id, _v} <- Enum.sort(changes), do: %{"id" => id})
+      )
+
+    _ = n
+    delivery
+  end
 end
 
 defmodule Macaw.Live.Test.Grid do

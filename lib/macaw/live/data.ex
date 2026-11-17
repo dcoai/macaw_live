@@ -23,7 +23,8 @@ defmodule Macaw.Live.Data do
 
   alias Macaw.Component.Drawn
   alias Macaw.Data.{Delivery, Monitor, Table}
-  alias Macaw.Data.Source.Request
+  alias Macaw.Data.Derived.Engine
+  alias Macaw.Data.Source.{Finish, Request}
 
   # The request fields a reader asks its monitor; `now` and `subscription` are the
   # monitor's (macaw_data spec/01 §6.3).
@@ -63,10 +64,20 @@ defmodule Macaw.Live.Data do
   def by_cell(readers), do: Enum.group_by(readers, & &1.cell)
 
   @doc false
-  # Whether a reader is asked of a monitor: a host source's or a derived source's.
+  # Whether a reader reads a source: a host source's or a derived source's.
   @spec fetched?(map()) :: boolean()
   def fetched?(%{reader: {kind, _name, _request}}) when kind in [:source, :derived], do: true
   def fetched?(_reader), do: false
+
+  @doc false
+  # Whether a reader is asked of a monitor: a host source's, or a derived source's output
+  # the surface's engine doesn't run (a host's own `Macaw.Data.Derived.Output`, read as any
+  # source). One the engine runs is delivered from its outputs (spec/03 §3 stage 4).
+  @spec monitored?(map(), map()) :: boolean()
+  def monitored?(held, %{reader: {:derived, name, _request}}),
+    do: not MapSet.member?(Map.get(held, :derived, MapSet.new()), name)
+
+  def monitored?(_held, reader), do: fetched?(reader)
 
   @doc false
   # The source name a fetched reader reads.
@@ -85,6 +96,82 @@ defmodule Macaw.Live.Data do
     Enum.reduce(cells, {page, MapSet.new()}, fn cell, acc ->
       held.readers |> Map.get(cell, []) |> Enum.reduce(acc, &put(&2, surface, held, &1))
     end)
+  end
+
+  @doc false
+  # The readers a surface's derived sources read (spec/03 §3 stage 4): for each host source
+  # its engine reads, a reader of the whole source, `"<surface>/derived/<source>"`, in that
+  # source's monitor, so the engine is shown each change of it. `{page, keys}`.
+  @spec join_engine(struct(), String.t(), map()) :: {struct(), MapSet.t()}
+  def join_engine(page, surface, held) do
+    case Map.fetch(page.derived, surface) do
+      {:ok, %{engine: engine}} ->
+        Enum.reduce(Engine.sources_read(engine), {page, MapSet.new()}, fn source, {page, keys} ->
+          if Map.has_key?(held.env[:sources], source) do
+            key = key(source, Map.get(held.env[:sources], source))
+            name = engine_reader(surface, source)
+
+            monitor =
+              case Map.fetch(page.monitors, key) do
+                {:ok, monitor} -> monitor
+                :error -> new_monitor(held, source)
+              end
+
+            # The whole source, asked as a slot asking nothing more would ask it.
+            given = [source: source, ask: ask(%Request{now: nil})]
+            {:ok, monitor} = Monitor.put_reader(monitor, name, given)
+
+            page =
+              page
+              |> put_monitor(key, monitor, &Monitor.put_reader(&1, name, given))
+              |> index(name, {surface, :derived, source, key})
+
+            {page, MapSet.put(keys, key)}
+          else
+            {page, keys}
+          end
+        end)
+
+      :error ->
+        {page, MapSet.new()}
+    end
+  end
+
+  @doc false
+  # The name of the reader a surface's engine reads a source by.
+  @spec engine_reader(String.t(), String.t()) :: String.t()
+  def engine_reader(surface, source), do: surface <> "/derived/" <> source
+
+  @doc false
+  # The engine's readers taken out of their monitors, at unmount.
+  @spec leave_engine(struct(), String.t(), map()) :: struct()
+  def leave_engine(page, surface, held) do
+    case Map.fetch(page.derived, surface) do
+      {:ok, %{engine: engine}} ->
+        Enum.reduce(Engine.sources_read(engine), page, fn source, page ->
+          key = key(source, Map.get(held.env[:sources], source))
+          name = engine_reader(surface, source)
+
+          case Map.fetch(page.monitors, key) do
+            {:ok, monitor} ->
+              monitor = Monitor.remove_reader(monitor, name)
+              page = %{page | readers: Map.delete(page.readers, name)}
+
+              if monitor.readers == %{} do
+                :ok = Monitor.stop(monitor)
+                %{page | monitors: Map.delete(page.monitors, key)}
+              else
+                put_monitor(page, key, monitor, &{:ok, Monitor.remove_reader(&1, name)})
+              end
+
+            :error ->
+              page
+          end
+        end)
+
+      :error ->
+        page
+    end
   end
 
   @doc false
@@ -133,7 +220,8 @@ defmodule Macaw.Live.Data do
 
   # A reader of the same monitor asks its new request; any other leaves and joins.
   defp moved(page, keys, surface, held, before, reader) do
-    if fetched?(before) and fetched?(reader) and key_of(held, before) == key_of(held, reader) do
+    if monitored?(held, before) and monitored?(held, reader) and
+         key_of(held, before) == key_of(held, reader) do
       asked(page, keys, surface, held, reader)
     else
       page = drop(page, surface, held, before)
@@ -142,7 +230,7 @@ defmodule Macaw.Live.Data do
   end
 
   defp put({page, keys}, surface, held, reader) do
-    if fetched?(reader) do
+    if monitored?(held, reader) do
       key = key_of(held, reader)
       name = reader_name(held, reader)
 
@@ -193,7 +281,7 @@ defmodule Macaw.Live.Data do
   end
 
   defp drop(page, _surface, held, reader) do
-    if fetched?(reader) do
+    if monitored?(held, reader) do
       key = key_of(held, reader)
       name = reader_name(held, reader)
 
@@ -289,7 +377,50 @@ defmodule Macaw.Live.Data do
   defp outcome(_page, held, %{reader: {:state, name}}),
     do: {:live, state_delivery(name, held.state.values)}
 
-  defp outcome(page, held, reader) do
+  defp outcome(page, held, %{reader: {:derived, name, request}} = reader) do
+    if monitored?(held, reader),
+      do: monitored(page, held, reader),
+      else: derived(page, held, reader, name, request)
+  end
+
+  defp outcome(page, held, reader), do: monitored(page, held, reader)
+
+  # A derived source's output the surface's engine holds, finished for the reader's request
+  # and reduced to its budget, as fetch/2 finishes a source that honors nothing; its status
+  # the engine's: a source down with a last good output is drawn stale.
+  defp derived(page, held, reader, name, request) do
+    surface = held.validated.surface.name
+
+    with {:ok, %{engine: engine}} <- Map.fetch(page.derived, surface),
+         status = Map.get(Engine.status(engine), [name], :loading),
+         %Delivery{} = output <- Map.get(Engine.outputs(engine), [name]) do
+      description = slot_description(held, reader)
+
+      with {:ok, finished} <- Finish.finish(output, description, request),
+           {:ok, reduced} <- Finish.reduce(finished, description.schema, request.budget) do
+        {status, clamped(reduced, reader)}
+      else
+        {:error, faults} -> {{:invalid, faults}, nil}
+      end
+    else
+      :error -> {:loading, nil}
+      nil -> {Map.get(derived_status(page, surface), [name], :loading), nil}
+    end
+  end
+
+  defp derived_status(page, surface) do
+    case Map.fetch(page.derived, surface) do
+      {:ok, %{engine: engine}} -> Engine.status(engine)
+      :error -> %{}
+    end
+  end
+
+  defp slot_description(held, reader) do
+    cell = Map.fetch!(held.validated.cells, reader.cell)
+    Map.fetch!(cell.slots, reader.slot).description
+  end
+
+  defp monitored(page, held, reader) do
     key = key_of(held, reader)
     name = reader_name(held, reader)
 
@@ -357,7 +488,7 @@ defmodule Macaw.Live.Data do
   # The monitor keys a cell's readers read.
   @spec keys(map(), String.t()) :: [key()]
   def keys(held, cell) do
-    for reader <- Map.get(held.readers, cell, []), fetched?(reader), uniq: true do
+    for reader <- Map.get(held.readers, cell, []), monitored?(held, reader), uniq: true do
       key_of(held, reader)
     end
   end

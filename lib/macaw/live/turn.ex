@@ -262,7 +262,7 @@ defmodule Macaw.Live.Turn do
   end
 
   # A tick asked while a turn ran, started once it ended.
-  defp again(page, %{again: true, key: key}), do: Macaw.Live.Page.tick(page, key)
+  defp again(page, %{again: true, key: key}), do: Macaw.Live.Pulse.tick(page, key)
   defp again(page, _turn), do: page
 
   @doc false

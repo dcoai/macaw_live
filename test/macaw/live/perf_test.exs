@@ -20,10 +20,17 @@ defmodule Macaw.Live.PerfTest do
   @expert 1_250_000
   @diff 8 * 1_024
 
+  # A data move's turn: macaw_data's monitor draining the increment into the board's
+  # holding. Measured 2026-11-17 at 490,000-540,000 reductions for one changed row of 2,500
+  # (`Push.drain/2` matches a retraction by a scan of the holding, about 200 reductions a
+  # held row); pinned here until macaw_data indexes retractions by identity, when the
+  # runtime's own bound of spec/07 §1 holds with the turn counted.
+  @turn 700_000
+
   defp assert_move(m, bound) do
     assert m.total <= bound,
            "the move walked every item: #{m.total} reductions (page #{m.reductions.page}, " <>
-             "cell #{m.reductions.cell}), bound #{bound}"
+             "cell #{m.reductions.cell}, turn #{m.reductions.turn}), bound #{bound}"
 
     assert m.bytes <= @diff, "the move resent the drawing: #{m.bytes} bytes of diff"
     m
@@ -54,7 +61,12 @@ defmodule Macaw.Live.PerfTest do
     counting = Moves.mount(context, :grid_counting, 2_500)
 
     for id <- [5, 6], do: assert_move(Moves.interaction(counting, id), @own)
-    for k <- 1..2, do: assert_move(Moves.data(counting, %{(10 * k) => k}), @own)
+
+    for k <- 1..2 do
+      m = Moves.data(counting, %{(10 * k) => k})
+      assert m.reductions.page + m.reductions.cell <= @own
+      assert m.reductions.turn <= @turn
+    end
 
     # Visualize's Expert board: 480 items.
     expert = Moves.mount(context, :grid, 480)
@@ -76,7 +88,7 @@ defmodule Macaw.Live.PerfTest do
 
     # An item inserted before every other: only its own entry is sent.
     ids = [-1 | Enum.to_list(0..2_499)]
-    assert Moves.data(board, %{100 => 1, 200 => 1, 300 => 1}, ids: ids).entries == 1
+    assert Moves.snapshot(board, %{100 => 1, 200 => 1, 300 => 1}, ids).entries == 1
 
     # The legend, a part of the value no move changed, is not evaluated in the page's
     # render (the cell's proof renders whole, in its own process).

@@ -36,8 +36,10 @@ defmodule Macaw.Live do
   `build/2`, or attrs. `env` is `show/2`'s, less `now:` and `mode:` (the clock and the
   socket decide them), plus the runtime's keys: `live:` (required, the supervisor's name),
   `host:`, `persistence:`, `clock:`, `debounce:`, `tick:`, `stale_after:`, `first_wait:`,
-  `max_heap:`, `cell_timeout:`, `render_timeout:`, `render_reductions:`, `navigation:` and
-  `shared_key:`.
+  `max_heap:`, `cell_timeout:`, `render_timeout:`, `render_reductions:`, `navigation:`,
+  `shared_key:` and `derived:`, a `Macaw.Data.Derived.Engine` whose sources, each by the
+  name of its one-element path, the surface binds as any other source and the page runs in
+  its pulses (spec/03 §3 stage 4).
 
   What it does, in order: reads `env`; builds and validates the surface against the
   registry and sources; builds the state (`state:`, else `Macaw.State.new/2` with `host:`);
@@ -51,7 +53,8 @@ defmodule Macaw.Live do
   `{[:live], {:not_running, name}}`, `{[key], {:type, :pos_integer}}`, `{[:debounce], {:type,
   :non_neg_integer}}`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type,
   :navigation}}`, `{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to],
-  :not_a_function}`, `{[:host], {:type, :map}}`, and `{[:persistence, :module], :not_routed}`
+  :not_a_function}`, `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, and
+  `{[:persistence, :module], :not_routed}`
   for `Url` persistence in a LiveView not mounted at the router, where no `handle_params`
   runs); validation's, unchanged; then
   `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket
@@ -191,9 +194,9 @@ defmodule Macaw.Live do
 
       {:ok,
        socket
-       |> Page.resourced(surface, held, readers)
+       |> Macaw.Live.Pulse.resourced(surface, held, readers)
        |> Page.limits(surface)
-       |> Page.ask(surface, cells)}
+       |> Macaw.Live.Pulse.ask(surface, cells)}
     end
   end
 
