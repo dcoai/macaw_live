@@ -160,8 +160,8 @@ defmodule Macaw.Live.CrashTest do
     end
   end
 
-  # live-cells-heap
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-heap"]
+  # live-cells-heap-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-heap-rule"]
   test "limit/3 answers the floor plus 4,096 words a row, a nil budget read at the ceiling, capped by max_heap, for generated budgets and ceilings; a cell holding more than its limit is killed and drawn crashed with :killed while a cell beside it draws on; a raised limit is set at once and a lowered one at the next start; a delivery's packed columns are not counted",
        context do
     heap(context)
@@ -250,7 +250,7 @@ defmodule Macaw.Live.CrashTest do
 
     renv = [now: Fixtures.now(), state: state, mode: :live, values: %{"pieces" => nil}]
     {:ok, spec} = Macaw.Surface.cell(validated, "pieces", fetched, renv)
-    inputs = Macaw.Live.Page.Contained.inputs(validated, state.values, spec, fetched["pieces"])
+    inputs = Macaw.Live.Page.Contained.inputs(validated, state, spec, fetched["pieces"])
 
     {:ok, table} = Macaw.Data.Table.new([{"v", :number, Enum.map(1..300_000, &(&1 * 1.0))}])
     {:ok, big} = Macaw.Data.Delivery.new(table, types: %{"v" => :number})
@@ -280,8 +280,8 @@ defmodule Macaw.Live.CrashTest do
     assert Process.alive?(pid)
   end
 
-  # live-cells-liveness
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-liveness"]
+  # live-cells-liveness-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-liveness-rule"]
   test "a transition that never returns is killed after cell_timeout on the manual clock, drawn crashed with :hung and restarted with its backoff; an answer before the timeout cancels it",
        context do
     liveness(context)

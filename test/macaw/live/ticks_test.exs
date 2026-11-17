@@ -43,8 +43,8 @@ defmodule Macaw.Live.TicksTest do
       end)
   end
 
-  # live-cells-ticks
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-ticks"]
+  # live-cells-ticks-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-ticks-rule"]
   test "a test value declaring a 50 ms interval is ticked at 50 ms steps of the manual clock with the page's ms, stops when it answers nil and starts again after a delivery; an interval under 16 ms ticks at 16; a value slower than its interval gets one pending tick, never a queue; a component without the callbacks is never ticked; a socketless render never ticks",
        context do
     ticks(context)
@@ -125,7 +125,7 @@ defmodule Macaw.Live.TicksTest do
     assert tick_in(context, ticker) == 50
   end
 
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-ticks"]
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-ticks-rule"]
   test "a request reaches the value after the batch's other inputs and before its tick, and its answer is pushed to the hook as mw:answer",
        context do
     requests(context)
@@ -175,8 +175,8 @@ defmodule Macaw.Live.TicksTest do
   defp elem_or({kind, _ms}), do: kind
   defp elem_or(kind), do: kind
 
-  # live-cells-work
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-work"]
+  # live-cells-work-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-work-rule"]
   test "a test component whose transition takes many reductions computes in its cell while the page answers an event on another cell; a warm value carries its state across deliveries; a cell's transitions never run in the page's process",
        context do
     work(context)

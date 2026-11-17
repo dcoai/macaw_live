@@ -17,8 +17,13 @@ defmodule Macaw.Live.Test.Fixtures do
       Macaw.Registry.new!([
         Macaw.Builtin,
         Macaw.Live.Test.Package,
-        Macaw.Live.Test.ContainedPackage
+        Macaw.Live.Test.ContainedPackage,
+        Macaw.Live.Test.GridPackage
       ])
+
+  # The fixtures' sources with the reference grid's board of `n` items (spec/07 §1).
+  def board_sources(n, changes \\ %{}, opts \\ []),
+    do: Map.put(sources(), "board", {Macaw.Live.Test.Board.new(n, changes, opts), nil})
 
   def rows,
     do:
@@ -181,6 +186,14 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # The reference grid on a surface with nine other cells (spec/07 §1), and the same
+  # surface with the counting component in its place, whose own work is nothing.
+  def surface(:grid, name), do: board(name, "test.grid", %{})
+  def surface(:grid_counting, name), do: board(name, "test.counting", %{})
+
+  # The reference grid whose segments each hold 400 more bytes (spec/07 §5).
+  def surface(:grid_padded, name), do: board(name, "test.grid", %{"pad" => 400})
+
   # A contained component keeping its drawing as binaries, their size bound to a state.
   def surface(:pieces, name) do
     Surface.build!(name,
@@ -204,18 +217,28 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  defp board(name, component, settings) do
+    Surface.build!(name,
+      cells:
+        [{component, name: "grid", source: "board", settings: settings}] ++
+          for(i <- 1..9, do: {"test.label", name: "c#{i}", settings: %{"label" => "cell #{i}"}})
+    )
+  end
+
   # `{surface, env}` for a host's mount: the fixture's surface, its sources and registry,
   # the supervisor named, at the fixtures' instant on a manual clock when the overrides give
   # one, and the overrides last.
   def mount(fixture, live, _params, overrides) do
+    # A board of `n` items is named in the session, which a cookie carries, and built here.
+    sources =
+      case Keyword.fetch(overrides, :board) do
+        {:ok, n} -> board_sources(n)
+        :error -> sources(Keyword.take(overrides, [:notify, :gate]))
+      end
+
     env =
-      [
-        live: live,
-        sources: sources(Keyword.take(overrides, [:notify, :gate])),
-        registry: registry(),
-        ceiling: 1_000
-      ]
-      |> Keyword.merge(Keyword.drop(overrides, [:notify, :gate]))
+      [live: live, sources: sources, registry: registry(), ceiling: 1_000]
+      |> Keyword.merge(Keyword.drop(overrides, [:notify, :gate, :board]))
       |> persistence()
 
     {surface(fixture), env}

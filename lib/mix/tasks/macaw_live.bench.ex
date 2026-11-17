@@ -6,13 +6,16 @@ defmodule Mix.Tasks.MacawLive.Bench do
   flat sizes, and the milliseconds of work, reported and never asserted.
 
       mix macaw_live.bench
+
+  The scenarios drive the reference grid through LiveView's test client, which runs only
+  in an ExUnit test, so the task runs the suite's one bench test, tagged `:bench` and
+  excluded from every other run, in the test environment.
   """
 
   use Mix.Task
 
   @impl Mix.Task
-  def run(_args) do
-    Mix.Task.run("app.start")
-    Mix.shell().info(Macaw.Live.Bench.format(Macaw.Live.Bench.run()))
+  def run(args) do
+    Mix.Task.run("test", ["--only", "bench", "test/macaw/live/bench_test.exs" | args])
   end
 end

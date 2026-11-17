@@ -8,6 +8,9 @@ defmodule Macaw.Live.MixProject do
   # and the edge protocol, each added by the step that builds its process (#2, #3, #6).
   @models [Macaw.Live.Specs.Batch]
 
+  # The bench's scenarios are the suite's support's (spec/07 §8): it runs in the test env.
+  def cli, do: [preferred_envs: ["macaw_live.bench": :test]]
+
   def project do
     [
       app: :macaw_live,

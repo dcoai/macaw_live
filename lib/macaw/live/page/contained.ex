@@ -31,9 +31,10 @@ defmodule Macaw.Live.Page.Contained do
   # The inputs of a contained cell from its entry as `Macaw.Surface.cell/4` builds it with
   # no value given (`values: %{name => nil}`) and its fetched deliveries: each slot's
   # delivery, each bound parameter's value as the settings carry it and the selection
-  # handed to the cell (nil when none), its context's size, and the render assigns.
-  @spec inputs(Macaw.Surface.Validated.t(), map(), map(), map()) :: map()
-  def inputs(validated, values, spec, entry) do
+  # handed to the cell (`Macaw.State.selection/2`, nil when none), its context's size, and
+  # the render assigns.
+  @spec inputs(Macaw.Surface.Validated.t(), Macaw.State.t(), map(), map()) :: map()
+  def inputs(validated, state, spec, entry) do
     cell = Map.fetch!(validated.cells, spec.name)
 
     bound =
@@ -42,12 +43,9 @@ defmodule Macaw.Live.Page.Contained do
           do: {param, Map.fetch!(spec.assigns.settings, param)}
 
     bound =
-      case Map.fetch(validated.identities, spec.name) do
-        {:ok, fields} ->
-          Map.put(bound, :selection, Macaw.State.Selection.handed(fields, values["selection"]))
-
-        :error ->
-          bound
+      case Macaw.State.selection(state, spec.name) do
+        {:ok, handed} -> Map.put(bound, :selection, handed)
+        :error -> bound
       end
 
     %{

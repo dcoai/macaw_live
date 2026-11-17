@@ -17,7 +17,7 @@ The cell is generic. It knows a component only through `Macaw.Component`'s dispa
 - **It does its work after `init/1` returns** (`handle_continue/2`), so starting a cell never waits on the component.
 - **Its start arguments** are the page's pid, the instance id, the component's module and kind, the cell's validated settings with each bound parameter at its default, the context, the first batch (§3) and the heap limit. Nothing else reaches it: not the viewer, not the sources, not another cell ([macaw_component 02 §1](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-assigns)).
 
-```test:live-cells-process
+```test:live-cells-process-rule
 a cell is started temporary under the supervisor's Cells, sets its heap limit before anything else, monitors its page and stops normally when the page ends; start_child answers before the component's init runs; the supervisor never restarts it
 ```
 
@@ -53,7 +53,7 @@ Within one batch the order is the table's: every delivery, then every bound valu
 - **Ticks run only connected,** in the cell process. A socketless or neutral render never ticks: it draws the value its transitions reached, and a simulation's first render is the state it settled to within its transitions.
 - **Each tick is a batch,** proved and answered, so it is bounded by the liveness bound (§7) and the heap limit (§6), and an unchanged step sends nothing.
 
-```test:live-cells-ticks
+```test:live-cells-ticks-rule
 a test value declaring a 50 ms interval is ticked at 50 ms steps of the manual clock with the page's ms, stops when it answers nil and starts again after a delivery; an interval under 16 ms ticks at 16; a value slower than its interval gets one pending tick, never a queue; a component without the callbacks is never ticked; a socketless render never ticks
 ```
 
@@ -94,7 +94,7 @@ cell → page   {:macaw_live, :proved, instance, seq, result}
 
 A component with `tick_interval/1` answers each result with its interval beside it (§2.1). A transition or render that raises answers nothing: the cell dies, and §5 applies.
 
-```test:live-cells-batches
+```test:live-cells-batches-rule
 deliveries arriving ten times faster than a cell transitions reach it as batches holding only the newest delivery per slot, never more than one in flight, and its last value is the transitions over the newest inputs; the page answers other cells and events meanwhile; an answer for another sequence is ignored
 ```
 
@@ -108,7 +108,7 @@ a batch that changes the value answers it with the proved assigns; one that chan
 - **The value crosses once per change.** `{:value, assigns}` copies the value into the page's process; the component's update is in the same process and copies nothing more. `{:same, …}` and `:unchanged` copy no value. A value's crossing costs its flat size: a binary of more than 64 bytes is shared by reference, never copied, so **a component keeps the parts its render reads as binaries** (a drawing's keyed segments, visualize D-203, D-205) and the crossing costs their references ([07 §5](07-performance.md#live-perf-boundary)).
 - **What the value holds for its own use** (a compiled design, a warm layout's positions) crosses with it. A component that holds much of it keeps it compact; the crossing's bound is measured on the reference grid and on `macaw_frame`'s Frame ([07 §5](07-performance.md#live-perf-boundary)).
 
-```test:live-cells-proof
+```test:live-cells-proof-rule
 a component raising in render after a transition kills its cell, drawn crashed, and the page never renders the assigns it failed on; a value whose drawing is held as binaries crosses at a flat size independent of how many bytes the binaries hold; same and unchanged copy no value
 ```
 
@@ -148,7 +148,7 @@ floor       = 1,000,000 words     per_row = 4,096 words     max_heap = env's max
 - **A pure cell's proof** is limited by the same derivation over its slots ([01 §3.3](01-processes.md#live-proc-proof)).
 - **`Macaw.Live.Cell.limit(budgets, ceiling, max_heap)`** is the derivation as a function, `budgets` the slots' budgets (`nil` for every row): a positive integer of words.
 
-```test:live-cells-heap
+```test:live-cells-heap-rule
 limit/3 answers the floor plus 4,096 words a row, a nil budget read at the ceiling, capped by max_heap, for generated budgets and ceilings; a cell holding more than its limit is killed and drawn crashed with :killed while a cell beside it draws on; a raised limit is set at once and a lowered one at the next start; a delivery's packed columns are not counted
 ```
 
@@ -156,7 +156,7 @@ limit/3 answers the floor plus 4,096 words a row, a nil budget read at the ceili
 
 **A batch is bounded in time as well as in memory.** When the page sends a batch it arms a timer of `cell_timeout:` (30,000 ms by default) on its clock; the cell's answer cancels it. If it fires, the page kills the cell (`Process.exit(pid, :kill)`), records `:hung`, draws it `crashed` and restarts it with its backoff (§5). A transition does bounded work on its inputs; one that takes 30 seconds is a component's bug, shown where it happens.
 
-```test:live-cells-liveness
+```test:live-cells-liveness-rule
 a transition that never returns is killed after cell_timeout on the manual clock, drawn crashed with :hung and restarted with its backoff; an answer before the timeout cancels it
 ```
 
@@ -168,7 +168,7 @@ a transition that never returns is killed after cell_timeout on the manual clock
 - **a simulation steps itself:** on each transition it takes the steps its inputs need, and while it wants to go on it declares a tick interval and is stepped on ticks (§2.1); the cell is where those steps run;
 - **a value never starts a process** (the contract), so a transition's work is one process's; the BEAM's scheduler is the fairness between cells, and a heavy cell slows only its own frames (visualize D-146).
 
-```test:live-cells-work
+```test:live-cells-work-rule
 a test component whose transition takes many reductions computes in its cell while the page answers an event on another cell; a warm value carries its state across deliveries; a cell's transitions never run in the page's process
 ```
 

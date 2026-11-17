@@ -9,6 +9,8 @@
     "spec/README.md",
     "spec/00-overview.md",
     "spec/01-processes.md",
+    "spec/02-contained-cells.md",
+    "spec/07-performance.md",
     "spec/08-not-carried-over.md"
   ],
   heading_ids: ~r/\{#(?<id>[a-z0-9-]+)\}\s*$/,
@@ -17,23 +19,11 @@
   adoption: :trust,
   classes: [
     {"type", "types document the functions' contracts, which carry the relation"},
-    {"index", "the package's root module: documentation that maps the library, no behavior"},
-    {"bench-harness",
-     "the benchmark harness of spec/07 §8, a skeleton its scenarios fill; traced when spec/07 joins the sources"}
+    {"index", "the package's root module: documentation that maps the library, no behavior"}
   ],
   rules: [
     %{class: "type", kinds: [:type]},
-    %{class: "index", kinds: [:module], name: ~r/\AMacaw\.Live\z/},
-    %{
-      class: "bench-harness",
-      kinds: [:module],
-      name: ~r/\A(Macaw\.Live\.Bench|Mix\.Tasks\.MacawLive\.Bench)\z/
-    },
-    %{
-      class: "bench-harness",
-      kinds: [:function],
-      parent: ~r/\A(Macaw\.Live\.Bench|Mix\.Tasks\.MacawLive\.Bench)\z/
-    }
+    %{class: "index", kinds: [:module], name: ~r/\AMacaw\.Live\z/}
   ],
   issues: [
     command: ["glab", "issue", "view", "{n}", "--repo", "{project}", "-F", "json"],

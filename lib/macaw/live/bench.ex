@@ -12,7 +12,9 @@ defmodule Macaw.Live.Bench do
   live in the tests, in reductions, bytes and words, each beside the measurement it was set
   from.
 
-  The scenarios join with the steps that own them (spec/07 §1–§7).
+  The scenarios join with the steps that own them (spec/07 §1–§7). They drive the
+  reference grid of the suite's support (`Macaw.Live.Test.Grid`), compiled in the test
+  environment, which `mix macaw_live.bench` runs in; elsewhere there are none.
   """
 
   @doc "The scenario's name, as the report shows it."
@@ -28,14 +30,23 @@ defmodule Macaw.Live.Bench do
               optional(:flat) => %{term() => non_neg_integer()}
             }
 
-  # The scenarios `mix macaw_live.bench` runs: each joins with the step that owns it.
-  @scenarios []
+  # The scenarios `mix macaw_live.bench` runs: each joins with the step that owns it, named
+  # here, their modules in the suite's support (spec/07 §1, §4, §5; §2, §3, §6 and §7 join
+  # with dco-tek/macaw/macaw_live#3 and #4).
+  @scenarios [
+    Macaw.Live.Test.Scenarios.PickMove,
+    Macaw.Live.Test.Scenarios.DataMove,
+    Macaw.Live.Test.Scenarios.Own,
+    Macaw.Live.Test.Scenarios.Expert,
+    Macaw.Live.Test.Scenarios.Keyed,
+    Macaw.Live.Test.Scenarios.Boundary
+  ]
 
   @runs 5
 
-  @doc "The scenarios `mix macaw_live.bench` runs by default."
+  @doc "The scenarios `mix macaw_live.bench` runs by default: those compiled here."
   @spec scenarios() :: [module()]
-  def scenarios, do: @scenarios
+  def scenarios, do: Enum.filter(@scenarios, &Code.ensure_loaded?/1)
 
   @doc """
   Each scenario measured (spec/07 §8): a settling run, then `runs:` (five) measured moves:

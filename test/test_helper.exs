@@ -1,4 +1,4 @@
-ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter])
+ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter], exclude: [:bench])
 
 # The routed test LiveView logs each request at debug; the suite reads its own output.
 Logger.configure(level: :info)

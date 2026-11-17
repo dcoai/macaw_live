@@ -51,7 +51,7 @@ defmodule Macaw.Live.CellTest do
     fetched = Macaw.Surface.fetch(validated, env)
     renv = [now: Fixtures.now(), state: state, mode: :live, values: %{name => nil}]
     {:ok, spec} = Macaw.Surface.cell(validated, name, fetched, renv)
-    inputs = Page.Contained.inputs(validated, state.values, spec, fetched[name])
+    inputs = Page.Contained.inputs(validated, state, spec, fetched[name])
     {validated, spec, inputs}
   end
 
@@ -84,8 +84,8 @@ defmodule Macaw.Live.CellTest do
     pid
   end
 
-  # live-cells-process
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-process"]
+  # live-cells-process-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-process-rule"]
   test "a cell is started temporary under the supervisor's Cells, sets its heap limit before anything else, monitors its page and stops normally when the page ends; start_child answers before the component's init runs; the supervisor never restarts it",
        context do
     process(context)
@@ -289,8 +289,8 @@ defmodule Macaw.Live.CellTest do
     spec.assigns.value
   end
 
-  # live-cells-batches
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-batches"]
+  # live-cells-batches-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-batches-rule"]
   test "deliveries arriving ten times faster than a cell transitions reach it as batches holding only the newest delivery per slot, never more than one in flight, and its last value is the transitions over the newest inputs; the page answers other cells and events meanwhile; an answer for another sequence is ignored",
        context do
     batches(context)
@@ -357,7 +357,7 @@ defmodule Macaw.Live.CellTest do
     render(view)
   end
 
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-batches"]
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-batches-rule"]
   test "the batch protocol's model holds over every ordering, and breaks when the page sends a busy cell another batch" do
     assert Macaw.Live.Test.Model.assert_holds(Macaw.Live.Specs.Batch).status == :ok
 
@@ -448,8 +448,8 @@ defmodule Macaw.Live.CellTest do
     refute cids["#{s}-pieces"] in Diffs.components(diffs)
   end
 
-  # live-cells-proof
-  @tag verifies: ["spec/02-contained-cells.md#live-cells-proof"]
+  # live-cells-proof-rule
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-proof-rule"]
   test "a component raising in render after a transition kills its cell, drawn crashed, and the page never renders the assigns it failed on; a value whose drawing is held as binaries crosses at a flat size independent of how many bytes the binaries hold; same and unchanged copy no value",
        context do
     proof(context)

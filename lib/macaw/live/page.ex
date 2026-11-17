@@ -188,7 +188,7 @@ defmodule Macaw.Live.Page do
       {:ok,
        Enum.map(specs, fn spec ->
          inputs =
-           Contained.inputs(held.validated, values(held), spec, Map.fetch!(fetched, spec.name))
+           Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
 
          cell = %{
            outcome(held, spec, {:ok, spec.assigns})
@@ -200,8 +200,6 @@ defmodule Macaw.Live.Page do
        end)}
     end
   end
-
-  defp values(held), do: Macaw.State.values(held.state)
 
   # Each named cell as `Macaw.Surface.cell/4` builds it, one cell's input at that cell's
   # cost (spec/07 §6): `{:ok, [spec]}` in the order named. A contained cell is built without
@@ -273,12 +271,10 @@ defmodule Macaw.Live.Page do
           end
         end)
 
-      values = values(held)
-
       proofs =
         Enum.map(untried, &{&1.name, thunk(&1), proof_opts(held, &1.name)}) ++
           Enum.map(contained_specs, fn spec ->
-            inputs = Contained.inputs(validated, values, spec, Map.fetch!(fetched, spec.name))
+            inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
             {spec.name, contained_thunk(held, spec, inputs), proof_opts(held, spec.name)}
           end)
 
@@ -291,7 +287,7 @@ defmodule Macaw.Live.Page do
         )
         |> Map.merge(
           Map.new(contained_specs, fn spec ->
-            inputs = Contained.inputs(validated, values, spec, Map.fetch!(fetched, spec.name))
+            inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
             cell = outcome(held, spec, Map.fetch!(outcomes, spec.name))
             {spec.name, %{cell | run: Contained.run(inputs)}}
           end)
@@ -717,7 +713,7 @@ defmodule Macaw.Live.Page do
       batched =
         Enum.map(specs, fn spec ->
           inputs =
-            Contained.inputs(held.validated, values(held), spec, Map.fetch!(fetched, spec.name))
+            Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
 
           Contained.put(Map.fetch!(held.cells, spec.name), inputs, held)
         end)
