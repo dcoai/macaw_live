@@ -169,4 +169,29 @@ defmodule Macaw.Live.Test.Scenarios do
       }
     end
   end
+
+  defmodule Idle do
+    @moduledoc false
+    @behaviour Macaw.Live.Bench
+    alias Macaw.Live.Test.{Host, Scenarios}
+
+    @impl true
+    def name, do: "07 §7 an idle surface over ten minutes"
+
+    @impl true
+    def setup do
+      context = Scenarios.context()
+      {:ok, view, _html} = Host.visit(context, [{{:status, "idle"}, [debounce: 0]}])
+      Host.settle(view)
+      %{view: view, clock: context.clock}
+    end
+
+    @impl true
+    def measure(%{view: view, clock: clock}) do
+      {:reductions, before} = Process.info(view.pid, :reductions)
+      Macaw.Live.Clock.Manual.advance(clock, 600_000)
+      {:reductions, after_idle} = Process.info(view.pid, :reductions)
+      %{reductions: %{page: after_idle - before}}
+    end
+  end
 end

@@ -88,6 +88,24 @@ function focused(hook, pushed) {
   if (el !== null) el.focus();
 }
 
+// Measured sizes (spec/05 §7): a size pushed once it has held this long (visualize's
+// BoardHook debounce), and a component hook's own report of its instance's size.
+const HOLD_MS = 150;
+const SIZE_EVENT = "macaw:size";
+
+// The root font size in CSS pixels, or null when the page doesn't say.
+function rootFont() {
+  const px = parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(px) && px > 0 ? px : null;
+}
+
+// Whether two entries, [width, height] or [width, height, ratio], differ by at least a
+// pixel or in their ratio.
+function moved(last, entry) {
+  if (last === undefined) return true;
+  return Math.abs(last[0] - entry[0]) >= 1 || Math.abs(last[1] - entry[1]) >= 1 || last[2] !== entry[2];
+}
+
 // The hook on each mounted surface's wrapper (spec/01 §3.1): it measures the surface's
 // cells (spec/05 §7) and takes the server's announcements and focus moves (§4, §5).
 const MacawSurface = {
@@ -95,11 +113,96 @@ const MacawSurface = {
     surfaces.push(this);
     this.handleEvent(names.announce, (pushed) => announced(this, pushed));
     this.handleEvent(names.focus, (pushed) => focused(this, pushed));
+
+    // Every cell of the surface, each .mw-cell child with an id, measured by one
+    // ResizeObserver; an instance a component's hook reports for is measured by that hook.
+    this.sent = new Map();
+    this.pending = new Map();
+    this.reported = new Set();
+    this.watched = new Set();
+    this.font = null;
+    this.timer = null;
+    this.observer = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => this.observed(entries)) : null;
+    this.onSize = (event) => this.report(event);
+    this.el.addEventListener(SIZE_EVENT, this.onSize);
+    this.observe();
+  },
+
+  // A patch may add cells: each new one is observed.
+  updated() {
+    this.observe();
+  },
+
+  observe() {
+    if (this.observer === null) return;
+    for (const cell of this.el.querySelectorAll(".mw-cell[id]")) {
+      if (this.watched.has(cell) || this.reported.has(cell.id)) continue;
+      this.observer.observe(cell);
+      this.watched.add(cell);
+    }
+  },
+
+  observed(entries) {
+    for (const entry of entries) {
+      const instance = entry.target.id;
+      if (this.reported.has(instance)) continue;
+      const box = entry.contentRect;
+      this.pending.set(instance, [Math.round(box.width), Math.round(box.height)]);
+    }
+    this.hold();
+  },
+
+  // A component hook's macaw:size, {width, height, ratio}, for the instance of the nearest
+  // data-mw-instance: sent in the next mw-size, the ratio as the entry's fourth element,
+  // and from then on that cell's container is no longer measured here.
+  report(event) {
+    const detail = event.detail;
+    const holder = event.target && event.target.closest ? event.target.closest("[data-mw-instance]") : null;
+    if (holder === null || detail === null || typeof detail !== "object") return;
+    const instance = holder.getAttribute("data-mw-instance");
+    if (!this.reported.has(instance)) {
+      this.reported.add(instance);
+      for (const cell of this.watched) {
+        if (cell.id !== instance) continue;
+        if (this.observer !== null) this.observer.unobserve(cell);
+        this.watched.delete(cell);
+      }
+    }
+    const entry = [detail.width, detail.height];
+    if (typeof detail.ratio === "number") entry.push(detail.ratio);
+    this.pending.set(instance, entry);
+    this.hold();
+  },
+
+  hold() {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.push();
+    }, HOLD_MS);
+  },
+
+  // The sizes that moved by at least a pixel, and the root font size, as one mw-size.
+  push() {
+    const sizes = [];
+    for (const [instance, entry] of this.pending) {
+      if (!(entry[0] >= 1 && entry[1] >= 1) || !moved(this.sent.get(instance), entry)) continue;
+      this.sent.set(instance, entry);
+      sizes.push([instance, ...entry]);
+    }
+    this.pending.clear();
+    const font = rootFont();
+    if (sizes.length === 0 && font === this.font) return;
+    this.font = font;
+    this.pushEvent(names.size, { font, sizes });
   },
 
   destroyed() {
     const at = surfaces.indexOf(this);
     if (at >= 0) surfaces.splice(at, 1);
+    this.el.removeEventListener(SIZE_EVENT, this.onSize);
+    if (this.observer !== null) this.observer.disconnect();
+    if (this.timer !== null) clearTimeout(this.timer);
   }
 };
 

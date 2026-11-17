@@ -304,4 +304,55 @@ defmodule Macaw.Live.PerfTest do
     assert plain <= 100_000 and padded <= 100_000
     assert abs(padded - plain) <= 16
   end
+
+  # live-perf-client-rule
+  @tag verifies: ["spec/07-performance.md#live-perf-client-rule"]
+  test "pointer motion sends nothing to the server; an idle surface arms no timer and spends no reductions over ten minutes of the manual clock; an event mid-turn is answered before the turn ends",
+       context do
+    client(context)
+  end
+
+  defp label(view, value) do
+    mw = JSON.encode!(%{"instance" => "busy-label", "name" => "pick", "value" => value})
+    render_hook(view, "mw-event", %{"mw" => mw})
+  end
+
+  defp client(context) do
+    # Pointer motion stays on the client: the live module listens for none and pushes only
+    # sizes, and the bus it provides is the client module's, which pushes nothing.
+    live = Macaw.Live.Test.JsText.code(Macaw.Live.Test.JsText.live())
+    refute live =~ ~r/pointermove|mousemove|pointerover|mouseover/
+    assert Regex.scan(~r/pushEvent\(([^,]+),/, live) == [["pushEvent(names.size,", "names.size"]]
+
+    # An idle surface: sources that push, so none polls; no window, no tick. Once settled it arms
+    # nothing, and ten minutes of the manual clock cost its page no reductions.
+    clock = context.clock
+    {:ok, view, _html} = visit(context, [{{:status, "idle"}, [debounce: 0]}])
+    settle(view)
+    Macaw.Live.Clock.Manual.advance(clock, 60_000)
+    settle(view)
+    pid = view.pid
+    assert for({_due, ^pid, message} <- Macaw.Live.Clock.Manual.pending(clock), do: message) == []
+    {:reductions, before} = Process.info(pid, :reductions)
+    Macaw.Live.Clock.Manual.advance(clock, 600_000)
+    {:reductions, after_idle} = Process.info(pid, :reductions)
+    assert after_idle - before == 0
+    assert page(view).due == %{}
+
+    # A page answers while its data moves: an event on a page whose 50,000-row source is
+    # mid-turn is answered, and its state applied, while the turn is still held.
+    {:ok, gate} = Macaw.Live.Test.Gate.start_link(self())
+    overrides = [gate: gate, metrics: 50_000, debounce: 0]
+    {:ok, busy, _html} = visit(context, [{{:status, "busy"}, overrides}])
+    settle(busy)
+    Macaw.Live.Test.Gate.hold(gate)
+    label(busy, %{"label" => "one", "agg" => "max"})
+    assert_receive {:held, "metrics"}, 5_000
+    label(busy, %{"label" => "two", "agg" => "mean"})
+    assert render(busy) =~ "<p>two</p>"
+    assert page(busy).turn != %{}
+    Macaw.Live.Test.Gate.release(gate)
+    settle(busy)
+    assert page(busy).turn == %{}
+  end
 end

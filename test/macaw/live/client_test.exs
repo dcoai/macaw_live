@@ -2,6 +2,7 @@ defmodule Macaw.Live.ClientTest do
   # The client (spec/05): the live module and the generated hooks module, read as text
   # where no Node runs (§1's gap), and the markup the runtime renders for the hooks.
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
@@ -262,7 +263,7 @@ defmodule Macaw.Live.ClientTest do
     # that module's one: a waiting request of one name takes the newer text in its place,
     # and each region is written at most once per 500 ms.
     assert live =~ ~r/announce\(el, request\)/
-    refute live =~ "setTimeout"
+    refute live =~ ~r/\bqueue\b|INTERVAL/
     assert client =~ "const INTERVAL_MS = 500;"
 
     assert client =~
@@ -349,5 +350,249 @@ defmodule Macaw.Live.ClientTest do
     # A system update moves nothing: the only focus the server pushes is focus/2's.
     assert Regex.scan(~r/push_event\(socket, "mw:focus"/, File.read!("lib/macaw/live/client.ex"))
            |> length() == 1
+  end
+
+  # JSON values as LiveView decodes a client's params into them.
+  defp json do
+    leaf = one_of([integer(), float(), string(:printable), boolean(), constant(nil)])
+
+    tree(leaf, fn child ->
+      one_of([
+        list_of(child, max_length: 4),
+        map_of(string(:alphanumeric, max_length: 6), child, max_length: 4)
+      ])
+    end)
+  end
+
+  # Params of each runtime event, mostly malformed: other shapes, unknown instances,
+  # sizes out of range, fields of other types.
+  defp params(instance) do
+    entry =
+      one_of([
+        json(),
+        fixed_list([one_of([constant(instance), string(:alphanumeric)]), json(), json()]),
+        fixed_list([
+          constant(instance),
+          one_of([integer(-10..200_000), float()]),
+          integer(-10..200_000),
+          json()
+        ])
+      ])
+
+    one_of([
+      json(),
+      fixed_map(%{"font" => json(), "sizes" => one_of([json(), list_of(entry, max_length: 4)])}),
+      fixed_map(%{
+        "instance" => one_of([constant(instance), json()]),
+        "name" => json(),
+        "payload" => json()
+      }),
+      fixed_map(%{"id" => json(), "key" => json()})
+    ])
+  end
+
+  # live-client-wire-rule
+  @tag verifies: ["spec/05-client.md#live-client-wire-rule"]
+  test "mw-size from the surface hook sets each cell's measured size, recomputes its budgets and reaches a contained cell as size/2; a ratio in a hook's report is dropped while the context has none; mw-request for a declared name reaches the instance's cell and its answer is pushed as mw:answer once the request transition exists, and is dropped before; a component hook's macaw:size replaces the surface's measurement of its instance; malformed params, unknown instances and sizes out of range are dropped over generated params, never a raise; mw-shortcut changes the preference",
+       context do
+    wire(context)
+  end
+
+  defp wire(context) do
+    live = JsText.code(JsText.live())
+    s = "w#{System.unique_integer([:positive])}"
+    honors = "#{s}-honors"
+    {:ok, view, _html} = visit(context, [{{:sized, s}, [metrics: 3_000, ceiling: 2_000]}])
+    settle(view)
+    assert length(cell(view, honors).assigns.value.rows) == 600
+
+    # mw-size: the cell's context takes the size, measured, and the root font size; its
+    # budget is recomputed at it (half a row a pixel) and the contained value is given it
+    # through size/2.
+    render_hook(view, "mw-size", %{"font" => 18, "sizes" => [[honors, 2_400, 64]]})
+    settle(view)
+    held = cell(view, honors)
+    assert held.assigns.context.size == {2_400, 64}
+    assert held.assigns.context.measured
+    assert held.assigns.context.root_font_size == 18
+    assert length(held.assigns.value.rows) == 1_200
+    assert {:size, {2_400, 64}} in held.assigns.value.log
+    assert page(view).surfaces[s].sizes["honors"] == {2_400, 64}
+
+    # The context carries a pixel ratio (macaw_component 0.12), so a hook's reported ratio,
+    # the entry's fourth element, is taken; one that is no ratio is dropped, the size kept.
+    render_hook(view, "mw-size", %{"font" => 18, "sizes" => [[honors, 2_400, 64, 2]]})
+    settle(view)
+    assert cell(view, honors).assigns.context.ratio == 2
+    render_hook(view, "mw-size", %{"sizes" => [[honors, 1_200, 64, "3"]]})
+    settle(view)
+    assert cell(view, honors).assigns.context.ratio == 2
+    assert cell(view, honors).assigns.context.size == {1_200, 64}
+
+    # Out of range and unknown: dropped, nothing moved.
+    for sizes <- [
+          [[honors, 0, 64]],
+          [[honors, 100_001, 64]],
+          [["nowhere", 640, 64]],
+          [[honors, "640", 64]],
+          [honors]
+        ] do
+      render_hook(view, "mw-size", %{"sizes" => sizes})
+      settle(view)
+      assert cell(view, honors).assigns.context.size == {1_200, 64}
+    end
+
+    # The live module's half: one ResizeObserver over every .mw-cell child with an id, a
+    # size pushed once it has held 150 ms and moved a pixel, with the root font size; a
+    # component hook's macaw:size taken for its instance, which is then no longer observed.
+    assert live =~ ~s|this.el.querySelectorAll(".mw-cell[id]")|
+    assert live =~ "const HOLD_MS = 150;"
+    assert live =~ ~r/Math\.abs\(last\[0\] - entry\[0\]\) >= 1/
+    assert live =~ ~s|this.pushEvent(names.size, { font, sizes });|
+    assert live =~ ~s|const SIZE_EVENT = "macaw:size";|
+    assert live =~ ~s|event.target.closest("[data-mw-instance]")|
+    assert live =~ ~r/if \(this\.observer !== null\) this\.observer\.unobserve\(cell\);/
+    assert live =~ "if (typeof detail.ratio === \"number\") entry.push(detail.ratio);"
+
+    assert live =~
+             ~r/if \(this\.watched\.has\(cell\) \|\| this\.reported\.has\(cell\.id\)\) continue;/
+
+    # mw-request: a declared name reaches the contained cell and its answer is pushed as
+    # mw:answer (the request transition is macaw_component 0.12's); anything else is dropped.
+    q = "q#{System.unique_integer([:positive])}"
+    ticker = "#{q}-ticker"
+    {:ok, ticking, _html} = visit(context, [{{:ticking, q}, []}])
+    settle(ticking)
+    request = %{"instance" => ticker, "name" => "echo", "payload" => %{"key" => "ArrowLeft"}}
+    render_hook(ticking, "mw-request", request)
+    settle(ticking)
+    assert_push_event(ticking, "mw:answer", %{instance: ^ticker, name: "echo", answer: answer})
+    assert answer == %{"payload" => %{"key" => "ArrowLeft"}, "ticks" => 0}
+
+    big = String.duplicate("x", 8_200)
+
+    for dropped <- [
+          %{request | "name" => "undeclared"},
+          %{request | "instance" => "#{q}-picker"},
+          %{request | "instance" => "nowhere"},
+          %{request | "payload" => big},
+          %{"instance" => ticker}
+        ] do
+      render_hook(ticking, "mw-request", dropped)
+      settle(ticking)
+      refute_push_event(ticking, "mw:answer", %{})
+    end
+
+    socket = Macaw.Live.Test.Host.ask(ticking, & &1)
+    assert Macaw.Live.Client.request(socket, %{request | "payload" => {:tuple}}) == :error
+
+    assert Macaw.Live.Client.request(socket, request) ==
+             {:ok, {ticker, "echo", %{"key" => "ArrowLeft"}}}
+
+    # mw-shortcut: the viewer's preference changed, the dialog re-rendered with it; a
+    # remap onto a used key, an unknown id and malformed params change nothing.
+    {:ok, keyed, _html} = visit(context, [{:hooked, []}])
+    render_hook(keyed, "mw-shortcut", %{"id" => "hooked-cards.next", "key" => "x"})
+    assert page(keyed).shortcuts.preference == %{"hooked-cards.next" => "x"}
+    assert render(keyed) =~ ~s(data-mw-shortcut="hooked-cards.next" data-mw-key="x")
+
+    for refused <- [
+          %{"id" => "hooked-cards.next", "key" => "?"},
+          %{"id" => "nowhere", "key" => "y"},
+          %{"id" => 3},
+          %{"key" => "y"}
+        ] do
+      render_hook(keyed, "mw-shortcut", refused)
+      assert page(keyed).shortcuts.preference == %{"hooked-cards.next" => "x"}
+    end
+
+    render_hook(keyed, "mw-shortcut", %{"id" => "hooked-cards.next"})
+    assert page(keyed).shortcuts.preference == %{"hooked-cards.next" => nil}
+    refute render(keyed) =~ ~s(data-mw-key="x")
+
+    # Over generated params, every reader answers and every event is dropped or taken,
+    # never a raise: the view lives on.
+    check all(
+            given <- params(honors),
+            event <- member_of(["mw-size", "mw-request", "mw-shortcut"]),
+            max_runs: 150
+          ) do
+      sizes = Macaw.Live.Test.Host.ask(view, &Macaw.Live.Client.sizes(&1, given))
+      assert %{font: _font, sizes: list} = sizes
+
+      assert Enum.all?(list, fn {i, {w, h}, r} ->
+               i == honors and is_number(w) and w >= 1 and w <= 100_000 and is_number(h) and
+                 h >= 1 and h <= 100_000 and (r == nil or (r > 0 and r <= 16))
+             end)
+
+      assert match?(
+               {:ok, {^honors, _name, _payload}},
+               Macaw.Live.Test.Host.ask(view, &Macaw.Live.Client.request(&1, given))
+             ) or Macaw.Live.Test.Host.ask(view, &Macaw.Live.Client.request(&1, given)) == :error
+
+      true
+
+      assert match?({:ok, {_, _}}, Macaw.Live.Client.shortcut(given)) or
+               Macaw.Live.Client.shortcut(given) == :error
+
+      if is_map(given), do: render_hook(view, event, given)
+      assert Process.alive?(view.pid)
+    end
+  end
+
+  # live-client-never-rule
+  @tag verifies: ["spec/05-client.md#live-client-never-rule"]
+  test "over a session of hovering, brushing and resizing, the only messages to the server are mw-event, mw-size, mw-shortcut and mw-request; no file the runtime serves contains eval, new Function or a style attribute in markup; every script and import url is same-origin",
+       context do
+    never(context)
+  end
+
+  defp never(context) do
+    live = JsText.code(JsText.live())
+    client = JsText.code(JsText.client())
+    {:ok, hooks} = Hooks.module(Fixtures.registry())
+
+    # What the client sends: the live module pushes mw-size alone, the client module's emit
+    # and request push mw-event and mw-request, and the dialog's forms send mw-shortcut. No
+    # pointer motion and no bus value is ever pushed.
+    assert Regex.scan(~r/pushEvent\(([^,]+),/, live) |> Enum.map(&Enum.at(&1, 1)) == [
+             "names.size"
+           ]
+
+    assert Regex.scan(~r/pushEvent\(([^,]+),/, client) |> Enum.map(&Enum.at(&1, 1)) == [
+             "EVENT_NAME",
+             "REQUEST_EVENT"
+           ]
+
+    assert client =~ "const EVENT_NAME = 'mw-event';"
+    assert client =~ "const REQUEST_EVENT = 'mw-request';"
+    refute live =~ ~r/pointermove|mousemove|pointerover|mouseover|wheel/
+
+    {:ok, view, _html} = visit(context, [{:hooked, []}])
+    html = render(view)
+
+    submits =
+      Regex.scan(~r/phx-(?:submit|click|change)="([^"]+)"/, html)
+      |> Enum.map(&Enum.at(&1, 1))
+      |> Enum.uniq()
+
+    assert submits == ["mw-shortcut"]
+
+    # Nothing evaluated, no inline style, nothing from another origin, in any file the
+    # runtime serves or any markup it writes.
+    for source <- [live, client, hooks] do
+      refute source =~
+               ~r/\beval\s*\(|new\s+Function\b|setAttribute\(\s*["']style|innerHTML|insertAdjacentHTML|document\.write/
+    end
+
+    refute html =~ ~r/\sstyle=|<style|<script/
+    refute html =~ ~r/\son[a-z]+="/
+
+    for source <- [live, client, hooks],
+        {_names, url} <- JsText.imports(source),
+        do: assert(String.starts_with?(url, "/") and not String.starts_with?(url, "//"), url)
+
+    for url <- Regex.scan(~r/(?:src|href)="([^"]+)"/, html) |> Enum.map(&Enum.at(&1, 1)),
+        do: refute(url =~ ~r{^(?:[a-z]+:)?//}i, url)
   end
 end

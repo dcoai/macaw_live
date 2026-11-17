@@ -492,7 +492,12 @@ defmodule Macaw.Live.Data do
          {:ok, built} <- Map.fetch(held.cells, cell),
          %{context: context, settings: settings} <- built_assigns(built),
          {:ok, rows} <-
-           Macaw.Component.budget(built.module, reader.slot, settings, %{context | size: size}),
+           Macaw.Component.budget(
+             built.module,
+             reader.slot,
+             settings,
+             at(held, cell, context, size)
+           ),
          {:ok, {rows, clamped}} <- Finish.ceiling(rows, host: held.env[:ceiling]) do
       %{reader | reader: {kind, name, %{request | budget: rows}}, clamped: clamped}
     else
@@ -501,6 +506,14 @@ defmodule Macaw.Live.Data do
   end
 
   def sized(_held, reader), do: reader
+
+  # The context a measured cell's budget is asked in: its size, and its reported ratio.
+  defp at(held, cell, context, size) do
+    case Map.fetch(held.ratios, cell) do
+      {:ok, ratio} -> %{context | size: size, ratio: ratio}
+      :error -> %{context | size: size}
+    end
+  end
 
   defp built_assigns(%{run: %{inputs: %{assigns: assigns}}}), do: assigns
   defp built_assigns(%{assigns: assigns}), do: assigns

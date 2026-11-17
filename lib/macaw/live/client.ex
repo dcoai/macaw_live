@@ -70,6 +70,150 @@ defmodule Macaw.Live.Client do
          do: {:ok, Phoenix.LiveView.push_event(socket, "mw:focus", %{id: id})}
   end
 
+  # The bounds of a measured size, in CSS pixels, and of a root font size (spec/05 §7).
+  @extent 1..100_000
+  @font 1..1_000
+  # A pixel ratio a display reports, at most.
+  @ratio 16
+  # A request's payload, JSON-encoded, at most the event wire's bound (macaw spec/03 §1.6).
+  @payload 8_192
+
+  @doc """
+  The sizes `"mw-size"` carries (spec/05 §7), read as untrusted input against the page:
+  `%{font: px | nil, sizes: [{instance, {width, height}, ratio | nil}]}`, in the order
+  sent, each instance's last. Params of another shape read as `%{font: nil, sizes: []}`;
+  an entry of another shape, an instance the page doesn't hold, and a width or height that
+  isn't a number from 1 to 100,000 are dropped; a font outside 1 to 1,000 pixels reads as
+  `nil`; a ratio, the optional fourth element, that isn't a number above 0 and at most 16
+  is dropped and its entry kept. It never raises.
+  """
+  @spec sizes(Phoenix.LiveView.Socket.t(), term()) :: %{
+          font: number() | nil,
+          sizes: [{String.t(), {number(), number()}, number() | nil}]
+        }
+  def sizes(socket, params) do
+    with {:ok, page} <- page(socket),
+         %{"sizes" => entries} when is_list(entries) <- params do
+      sizes =
+        entries
+        |> Enum.flat_map(&size(page, &1))
+        |> Enum.reverse()
+        |> Enum.uniq_by(&elem(&1, 0))
+        |> Enum.reverse()
+
+      %{font: font(Map.get(params, "font")), sizes: sizes}
+    else
+      _other -> %{font: font(is_map(params) && Map.get(params, "font")), sizes: []}
+    end
+  end
+
+  defp size(page, [instance, width, height | rest])
+       when is_binary(instance) and length(rest) <= 1 do
+    if Map.has_key?(page.instances, instance) and within?(width, @extent) and
+         within?(height, @extent),
+       do: [{instance, {width, height}, ratio(rest)}],
+       else: []
+  end
+
+  defp size(_page, _entry), do: []
+
+  defp within?(n, first..last//_), do: is_number(n) and n >= first and n <= last
+
+  defp ratio([r]) when is_number(r) and r > 0 and r <= @ratio, do: r
+  defp ratio(_none), do: nil
+
+  defp font(px) do
+    if within?(px, @font), do: px, else: nil
+  end
+
+  @doc """
+  The request `"mw-request"` carries (spec/05 §7), read as untrusted input: `{:ok,
+  {instance, name, payload}}` for an instance the page holds whose component declares the
+  name in `requests`, with a payload of at most 8 KiB JSON-encoded, the event wire's bound;
+  else `:error`, and the request is dropped. It never raises.
+  """
+  @spec request(Phoenix.LiveView.Socket.t(), term()) ::
+          {:ok, {String.t(), String.t(), term()}} | :error
+  def request(socket, %{"instance" => instance, "name" => name} = params)
+      when is_binary(instance) and is_binary(name) do
+    payload = Map.get(params, "payload")
+
+    with {:ok, page} <- page(socket),
+         {:ok, %{requests: requests}} <- declarations(page, instance),
+         true <- name in requests,
+         {:ok, bytes} <- json_size(payload),
+         true <- bytes <= @payload do
+      {:ok, {instance, name, payload}}
+    else
+      _dropped -> :error
+    end
+  end
+
+  def request(_socket, _params), do: :error
+
+  # The bytes a payload spells as JSON, counted without writing it (the runtime writes no
+  # JSON; ci/json_edge.exs): `{:ok, bytes}` for what LiveView decodes a payload into, and
+  # `:error` for any other term.
+  defp json_size(v) when is_binary(v) do
+    if String.valid?(v),
+      do: {:ok, 2 + byte_size(v) + escapes(v)},
+      else: :error
+  end
+
+  defp json_size(v) when is_integer(v), do: {:ok, byte_size(Integer.to_string(v))}
+  defp json_size(v) when is_float(v), do: {:ok, byte_size(Float.to_string(v))}
+  defp json_size(v) when is_boolean(v), do: {:ok, if(v, do: 4, else: 5)}
+  defp json_size(nil), do: {:ok, 4}
+
+  defp json_size(list) when is_list(list),
+    do: sum(list, max(length(list) - 1, 0) + 2, &json_size/1)
+
+  defp json_size(%{} = map) when not is_struct(map) do
+    sum(Map.to_list(map), max(map_size(map) - 1, 0) + 2, fn
+      {k, v} when is_binary(k) ->
+        with {:ok, a} <- json_size(k), {:ok, b} <- json_size(v), do: {:ok, a + b + 1}
+
+      _other ->
+        :error
+    end)
+  end
+
+  defp json_size(_other), do: :error
+
+  # What escaping adds: a quote or a backslash one byte, a control character five.
+  defp escapes(v) do
+    for <<c <- v>>, reduce: 0 do
+      n when c < 0x20 -> n + 5
+      n when c in [?", ?\\] -> n + 1
+      n -> n
+    end
+  end
+
+  defp sum(items, base, size) do
+    Enum.reduce_while(items, {:ok, base}, fn item, {:ok, n} ->
+      case size.(item) do
+        {:ok, m} -> {:cont, {:ok, n + m}}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  @doc """
+  The viewer's shortcut change `"mw-shortcut"` carries (spec/05 §6, §7), read as untrusted
+  input: `{:ok, {id, key}}` for an id that is a string and a key that is a string or
+  absent (`nil`, off); else `:error`. Whether the registry holds the id and takes the key
+  is `Macaw.Live.Shortcuts.change/4`'s to judge. It never raises.
+  """
+  @spec shortcut(term()) :: {:ok, {String.t(), String.t() | nil}} | :error
+  def shortcut(%{"id" => id} = params) when is_binary(id) do
+    case Map.get(params, "key") do
+      key when is_binary(key) or is_nil(key) -> {:ok, {id, key}}
+      _other -> :error
+    end
+  end
+
+  def shortcut(_params), do: :error
+
   defp page(%Phoenix.LiveView.Socket{} = socket) do
     case Page.get(socket) do
       %Page{} = page -> {:ok, page}

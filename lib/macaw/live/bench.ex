@@ -41,7 +41,8 @@ defmodule Macaw.Live.Bench do
     Macaw.Live.Test.Scenarios.Keyed,
     Macaw.Live.Test.Scenarios.Affected,
     Macaw.Live.Test.Scenarios.EventCost,
-    Macaw.Live.Test.Scenarios.Boundary
+    Macaw.Live.Test.Scenarios.Boundary,
+    Macaw.Live.Test.Scenarios.Idle
   ]
 
   @runs 5

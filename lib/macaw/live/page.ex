@@ -82,7 +82,9 @@ defmodule Macaw.Live.Page do
           cells: %{String.t() => cell()},
           positions: %{String.t() => non_neg_integer()},
           derived: MapSet.t(),
-          sizes: %{String.t() => {number(), number()}}
+          sizes: %{String.t() => {number(), number()}},
+          ratios: %{String.t() => number()},
+          font: number() | nil
         }
 
   @type t :: %__MODULE__{
@@ -201,7 +203,9 @@ defmodule Macaw.Live.Page do
         cells: %{},
         now: now,
         derived: Macaw.Live.Env.derived(env),
-        sizes: %{}
+        sizes: %{},
+        ratios: %{},
+        font: nil
       }
 
       {page, fetched} =
@@ -308,7 +312,7 @@ defmodule Macaw.Live.Page do
       env = if contained, do: Keyword.put(renv, :values, %{name => nil}), else: renv
 
       case Macaw.Surface.cell(validated, name, fetched, env) do
-        {:ok, spec} -> {:cont, {:ok, [spec | specs]}}
+        {:ok, spec} -> {:cont, {:ok, [measured_context(held, name, spec) | specs]}}
         {:error, faults} -> {:halt, {:error, faults}}
       end
     end)
@@ -316,6 +320,26 @@ defmodule Macaw.Live.Page do
       {:ok, specs} -> {:ok, Enum.reverse(specs)}
       {:error, faults} -> {:error, faults}
     end
+  end
+
+  # What the client measured, in the cell's context (spec/05 §7): its size with `measured:
+  # true`, the display's pixel ratio its hook reported, and the page's root font size. A
+  # cell the client never measured keeps its declared size.
+  defp measured_context(held, name, %{assigns: %{context: context} = assigns} = spec) do
+    context =
+      case Map.fetch(held.sizes, name) do
+        {:ok, size} -> %{context | size: size, measured: true}
+        :error -> context
+      end
+
+    context =
+      case Map.fetch(held.ratios, name) do
+        {:ok, ratio} -> %{context | ratio: ratio}
+        :error -> context
+      end
+
+    context = if held.font, do: %{context | root_font_size: held.font}, else: context
+    %{spec | assigns: %{assigns | context: context}}
   end
 
   @doc false
@@ -496,6 +520,44 @@ defmodule Macaw.Live.Page do
     end
   end
 
+  # The runtime's own client events (spec/05 §7), read as untrusted input, each dropped
+  # when it can't be read, never a raise, and never recorded.
+  def handle_event("mw-size", params, socket) do
+    read = Macaw.Live.Client.sizes(socket, params)
+    socket = if read.font, do: font(socket, read.font), else: socket
+
+    {:halt,
+     Enum.reduce(read.sizes, socket, fn {instance, size, ratio}, socket ->
+       measured(socket, instance, size, ratio)
+     end)}
+  end
+
+  def handle_event("mw-request", params, socket) do
+    case Macaw.Live.Client.request(socket, params) do
+      {:ok, {instance, name, payload}} -> {:halt, request(socket, instance, name, payload)}
+      :error -> {:halt, socket}
+    end
+  end
+
+  def handle_event("mw-shortcut", params, socket) do
+    page = get(socket)
+    held = page.shortcuts
+
+    with {:ok, {id, key}} <- Macaw.Live.Client.shortcut(params),
+         %Macaw.Live.Shortcuts{} = registry <- held.registry,
+         {:ok, preference} <- Macaw.Live.Shortcuts.change(registry, held.preference, id, key) do
+      shortcuts = %{held | preference: preference}
+      mounted = socket.assigns.macaw
+
+      {:halt,
+       socket
+       |> put(%{page | shortcuts: shortcuts})
+       |> Phoenix.Component.assign(:macaw, %{mounted | shortcuts: Macaw.Live.listed(shortcuts)})}
+    else
+      _dropped -> {:halt, socket}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
   # The surface as `Macaw.State.event/3` reads an event of one cell: that cell alone, so
@@ -647,30 +709,58 @@ defmodule Macaw.Live.Page do
   end
 
   @doc false
-  # A cell's measured size from the client (spec/03 §10, spec/05 §7): its readers'
-  # budgets recomputed at it, each moved one asked of its monitor (a budget-honoring source
-  # fetching again, another finished from its holding, a narrower one reduced without a
-  # fetch), clamped to the ceiling, and a contained cell's heap limit raised at once. An
-  # instance the page doesn't hold, or a size that isn't two positive numbers, changes
-  # nothing.
-  @spec measured(Phoenix.LiveView.Socket.t(), String.t(), term()) :: Phoenix.LiveView.Socket.t()
-  def measured(socket, instance, {width, height} = size)
+  # A cell's measured size from the client (spec/03 §10, spec/05 §7), and the display's
+  # pixel ratio when its hook reported one: set in the cell's context with `measured:
+  # true`, its readers' budgets recomputed at it, each moved one asked of its monitor (a
+  # budget-honoring source fetching again, another finished from its holding, a narrower
+  # one reduced without a fetch), clamped to the ceiling, a contained cell's heap limit
+  # raised at once, and the cell rendered again: a pure cell's render, a contained cell's
+  # `size/2`. An instance the page doesn't hold, a size that isn't two positive numbers,
+  # and a size and ratio equal to the ones it holds change nothing.
+  @spec measured(Phoenix.LiveView.Socket.t(), String.t(), term(), number() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def measured(socket, instance, size, ratio \\ nil)
+
+  def measured(socket, instance, {width, height} = size, ratio)
       when is_number(width) and width > 0 and is_number(height) and height > 0 do
     page = get(socket)
 
-    case Map.fetch(page.instances, instance) do
-      {:ok, {surface, cell}} ->
-        held = Map.fetch!(page.surfaces, surface)
-        held = %{held | sizes: Map.put(held.sizes, cell, size)}
-        socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-        Pulse.ask(socket, surface, [cell])
-
-      :error ->
-        socket
+    with {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
+         held = Map.fetch!(page.surfaces, surface),
+         ratios =
+           if(is_number(ratio) and ratio > 0,
+             do: Map.put(held.ratios, cell, ratio),
+             else: held.ratios
+           ),
+         true <- Map.get(held.sizes, cell) != size or ratios != held.ratios do
+      held = %{held | sizes: Map.put(held.sizes, cell, size), ratios: ratios}
+      socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+      Pulse.ask(socket, surface, [cell])
+    else
+      _unchanged -> socket
     end
   end
 
-  def measured(socket, _instance, _size), do: socket
+  def measured(socket, _instance, _size, _ratio), do: socket
+
+  @doc false
+  # The page's root font size from the client (spec/05 §7): set in every cell's context,
+  # each surface whose font it changes rendered again.
+  @spec font(Phoenix.LiveView.Socket.t(), number()) :: Phoenix.LiveView.Socket.t()
+  def font(socket, px) when is_number(px) and px > 0 do
+    page = get(socket)
+
+    Enum.reduce(page.surfaces, socket, fn {surface, held}, socket ->
+      if held.font == px do
+        socket
+      else
+        page = get(socket)
+        held = %{Map.fetch!(page.surfaces, surface) | font: px}
+        socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+        Pulse.ask(socket, surface, held.order)
+      end
+    end)
+  end
 
   @doc false
   # Each contained cell's heap limit derived again from the surface's readers (spec/02 §6),
