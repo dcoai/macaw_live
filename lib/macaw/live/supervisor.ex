@@ -25,7 +25,9 @@ defmodule Macaw.Live.Supervisor do
       `:transient` (spec/04);
     * `<name>.Tasks`, a `Task.Supervisor` of turns and proofs (spec/03 §2.1, spec/01 §3.3);
     * the asset store's process, when the store needs one: a store module exporting
-      `child_spec/1` is started with its argument and `name: <name>.Assets` (spec/06 §2).
+      `child_spec/1` is started with its argument and `name: <name>.Assets` (spec/06 §2);
+    * the proxy cache's process, when the cache needs one, the same way, as
+      `<name>.ProxyCache` (spec/06 §1.5).
   """
 
   use Supervisor
@@ -34,7 +36,7 @@ defmodule Macaw.Live.Supervisor do
     notify: {Macaw.Live.Notify, [subscribe: 2, unsubscribe: 2, broadcast: 3]},
     owners: {:via, [register_name: 2, whereis_name: 1, unregister_name: 1, send: 2]},
     assets: {Macaw.Live.Assets.Store, [put: 3, fetch: 2]},
-    proxy_cache: {Macaw.Live.Proxy.Cache, []}
+    proxy_cache: {Macaw.Live.Proxy.Cache, [get: 3, put: 4]}
   }
 
   @defaults [
@@ -86,18 +88,20 @@ defmodule Macaw.Live.Supervisor do
 
   @doc """
   The name of one of the supervisor's children, derived from the host's name:
-  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks` or `:assets`.
+  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:assets` or `:proxy_cache`.
 
       iex> Macaw.Live.Supervisor.child(MyApp.Macaw, :tasks)
       MyApp.Macaw.Tasks
   """
-  @spec child(atom(), :registry | :topics | :cells | :owners | :tasks | :assets) :: atom()
+  @spec child(atom(), :registry | :topics | :cells | :owners | :tasks | :assets | :proxy_cache) ::
+          atom()
   def child(name, :registry), do: Module.concat(name, Registry)
   def child(name, :topics), do: Module.concat(name, Topics)
   def child(name, :cells), do: Module.concat(name, Cells)
   def child(name, :owners), do: Module.concat(name, Owners)
   def child(name, :tasks), do: Module.concat(name, Tasks)
   def child(name, :assets), do: Module.concat(name, Assets)
+  def child(name, :proxy_cache), do: Module.concat(name, ProxyCache)
 
   @doc """
   Whether a supervisor of this name is running: a host passes the name as `live:`, and a
@@ -119,30 +123,35 @@ defmodule Macaw.Live.Supervisor do
         {Registry,
          keys: :unique,
          name: child(name, :registry),
-         meta: [notify: Keyword.fetch!(opts, :notify), assets: store_arg(name, opts[:assets])]},
+         meta: [
+           notify: Keyword.fetch!(opts, :notify),
+           assets: store_arg(name, :assets, opts[:assets]),
+           proxy_cache: store_arg(name, :proxy_cache, opts[:proxy_cache])
+         ]},
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
         {Task.Supervisor, name: child(name, :tasks)}
-      ] ++ store(name, Keyword.fetch!(opts, :assets))
+      ] ++ store(name, :assets, opts[:assets]) ++ store(name, :proxy_cache, opts[:proxy_cache])
 
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  # The asset store's process, when its module has one to start, given the argument its
-  # callbacks take (its registry meta, read by `Macaw.Live.Assets`).
-  defp store(name, {module, _arg} = store) do
+  # The asset store's or the proxy cache's process, when its module has one to start,
+  # given the argument its callbacks take (its registry meta, read by `Macaw.Live.Assets`
+  # and `Macaw.Live.Proxy.Cache`).
+  defp store(name, key, {module, _arg} = store) do
     if process?(module),
-      do: [Supervisor.child_spec({module, elem(store_arg(name, store), 1)}, [])],
+      do: [Supervisor.child_spec({module, elem(store_arg(name, key, store), 1)}, [])],
       else: []
   end
 
   # A store's argument as its callbacks take it: a store with a process is given its
-  # options with `name: <live>.Assets`, a keyword list (`arg: arg` for another term).
-  defp store_arg(name, {module, arg}) do
+  # options with its child's name, a keyword list (`arg: arg` for another term).
+  defp store_arg(name, key, {module, arg}) do
     if process?(module) do
       args = if is_list(arg) and Keyword.keyword?(arg), do: arg, else: [arg: arg]
-      {module, Keyword.put(args, :name, child(name, :assets))}
+      {module, Keyword.put(args, :name, child(name, key))}
     else
       {module, arg}
     end

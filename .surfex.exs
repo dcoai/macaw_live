@@ -12,6 +12,7 @@
     "spec/02-contained-cells.md",
     "spec/03-live-data.md",
     "spec/05-client.md",
+    "spec/06-assets.md",
     "spec/07-performance.md",
     "spec/08-not-carried-over.md"
   ],

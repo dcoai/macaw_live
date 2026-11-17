@@ -26,7 +26,10 @@ defmodule Macaw.Live.AssetsTest do
   end
 
   # live-assets-stylesheets-rule
-  @tag verifies: ["spec/06-assets.md#live-assets-stylesheets-rule"]
+  @tag verifies: [
+         "spec/06-assets.md#live-assets-stylesheets-rule",
+         "spec/06-assets.md#live-assets-register"
+       ]
   test "a mounted cell's generated stylesheet is registered before its render and served at its content path as immutable text/css; an unregistered hex and another path shape are 404; the same css registers once; a stylesheet dropped past the store's limit is served again after the next mount that declares it",
        context do
     stylesheets(context)

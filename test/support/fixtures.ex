@@ -41,6 +41,8 @@ defmodule Macaw.Live.Test.Fixtures do
     push = Keyword.get(opts, :push, true)
 
     %{
+      "happenings" => {%Macaw.Live.Test.Events{}, nil},
+      "sorted" => {%Macaw.Live.Test.Events{}, nil},
       "services" =>
         {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
       "events" =>
@@ -415,9 +417,29 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # Every built-in component on one surface, over sources each can read (spec/06 §4). The
+  # table sorts by an event, so it reads a source of its own: a sorted request leaving a
+  # pool shared with the feed crashes the turn in macaw_data 0.18 (Monitor.fetch?/2 on a
+  # pool with no push merge), reported apart from this test.
+  def builtins(name) do
+    Surface.build!(name,
+      cells: [
+        {"macaw.table", name: "table", source: "sorted"},
+        {"macaw.status_grid",
+         name: "grid", source: "happenings", fields: %{"name" => "host", "status" => "how"}},
+        {"macaw.stat", name: "stat", source: "happenings", fields: %{"value" => "n"}},
+        {"macaw.meter",
+         name: "meter", source: "happenings", settings: %{"max" => 10}, fields: %{"value" => "n"}},
+        {"macaw.record", name: "record", source: "happenings", settings: %{"identity" => "h1"}},
+        {"macaw.feed", name: "feed", source: "happenings", fields: %{"title" => "what"}}
+      ]
+    )
+  end
+
   defp fixture_surface(fixture, live) do
     case fixture do
       :mapped -> mapped("mapped", inspect(live))
+      :builtins -> builtins("builtins")
       :styled -> styled("styled", inspect(live))
       {:styled, name} -> styled(name, inspect(live))
       fixture -> surface(fixture)

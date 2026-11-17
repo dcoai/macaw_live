@@ -45,11 +45,12 @@ Its children, `:one_for_one`:
 | a `DynamicSupervisor`, `<name>.Owners` | every `:shared` owner and cross-page pool, `:transient` ([04](04-cross-process.md)) |
 | a `Task.Supervisor`, `<name>.Tasks` | turns ([03 §2.1](03-live-data.md#live-data-turns)) and proofs (§3.3) |
 | `Macaw.Live.Assets.Store` | the asset store's process, when the store needs one ([06 §2](06-assets.md#live-assets-stylesheets)) |
+| `Macaw.Live.Proxy.Cache` | the proxy cache's process, when the cache needs one ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
 
 **Faults** are values, every one at once: a missing `name:` is `{[:name], :required}`, a name that isn't an atom `{[:name], {:type, :atom}}`, an unknown option `{[key], :unknown_key}`, and a `notify:`, `owners:`, `assets:` or `proxy_cache:` that isn't `{module, arg}` of a loaded module implementing its behavior `{[key], {:type, behavior}}`. `start_link!/1` raises them for a host at boot.
 
 ```test:live-proc-supervisor-rule
-the supervisor starts its six children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
+the supervisor starts its seven children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
 ```
 
 ## 2. Mounting a surface {#live-proc-mount}

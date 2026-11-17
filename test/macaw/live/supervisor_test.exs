@@ -9,7 +9,7 @@ defmodule Macaw.Live.SupervisorTest do
 
   # live-proc-supervisor-rule
   @tag verifies: ["spec/01-processes.md#live-proc-supervisor-rule"]
-  test "the supervisor starts its six children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
+  test "the supervisor starts its seven children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
     a = unique()
     b = unique()
 
@@ -21,24 +21,27 @@ defmodule Macaw.Live.SupervisorTest do
 
     start_supervised!(
       {Live,
-       name: b, notify: {Macaw.Live.Test.Notify, nil}, assets: {Macaw.Live.Test.Unstarted, nil}},
+       name: b,
+       notify: {Macaw.Live.Test.Notify, nil},
+       assets: {Macaw.Live.Test.Unstarted, nil},
+       proxy_cache: {Macaw.Live.Test.Unstarted, nil}},
       id: b
     )
 
     children = Supervisor.which_children(a) |> Enum.map(fn {_id, pid, _type, _mods} -> pid end)
-    assert length(children) == 6
+    assert length(children) == 7
 
-    for child <- [:registry, :topics, :cells, :owners, :tasks, :assets] do
+    for child <- [:registry, :topics, :cells, :owners, :tasks, :assets, :proxy_cache] do
       assert is_pid(Process.whereis(Live.child(a, child))), "#{child} runs under #{inspect(a)}"
     end
 
     assert Enum.sort(children) ==
              Enum.sort(
-               for c <- [:registry, :topics, :cells, :owners, :tasks, :assets],
+               for c <- [:registry, :topics, :cells, :owners, :tasks, :assets, :proxy_cache],
                    do: Process.whereis(Live.child(a, c))
              )
 
-    # Without a store that needs a process, five.
+    # Without a store or a cache that needs a process, five.
     assert length(Supervisor.which_children(b)) == 5
     assert Live.running?(a) and Live.running?(b)
 

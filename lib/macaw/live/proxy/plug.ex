@@ -34,7 +34,39 @@ defmodule Macaw.Live.Proxy.Plug do
     end
   end
 
+  # A fresh cached answer of the filled URL, else a fetch, its answer cached for the
+  # upstream's freshness (spec/06 §1.5).
   defp serve(conn, config, upstream) do
+    {cache, arg} = Macaw.Live.Proxy.Cache.cache(config.live)
+    now = Macaw.Live.Clock.now(config.clock) |> DateTime.to_unix(:millisecond)
+
+    {status, headers, body} =
+      case cache.get(arg, upstream.url, now) do
+        {:ok, %{type: type} = entry} when is_binary(type) ->
+          if type in upstream.route.types,
+            do: cached(config, upstream, entry, now),
+            else: fetched(config, upstream, {cache, arg}, now)
+
+        _miss ->
+          fetched(config, upstream, {cache, arg}, now)
+      end
+
+    body = if upstream.method == "HEAD", do: "", else: body
+
+    headers
+    |> Enum.reduce(conn, fn {name, value}, conn -> put_resp_header(conn, name, value) end)
+    |> send_resp(status, body)
+    |> halt()
+  end
+
+  # A fresh entry answered as a 200 of its type, its max-age the seconds it has left.
+  defp cached(config, upstream, entry, now) do
+    left = div(entry.fresh_until - now, 1000)
+    fetched = {:ok, %{status: 200, headers: [{"content-type", entry.type}], body: entry.body}}
+    Proxy.answer(config, upstream.route, fetched, left)
+  end
+
+  defp fetched(config, upstream, {cache, arg}, now) do
     fetched = Proxy.fetch(config, upstream)
 
     fresh =
@@ -44,11 +76,12 @@ defmodule Macaw.Live.Proxy.Plug do
       end
 
     {status, headers, body} = Proxy.answer(config, upstream.route, fetched, fresh)
-    body = if upstream.method == "HEAD", do: "", else: body
 
-    headers
-    |> Enum.reduce(conn, fn {name, value}, conn -> put_resp_header(conn, name, value) end)
-    |> send_resp(status, body)
-    |> halt()
+    if status == 200 and is_integer(fresh) and fresh > 0 do
+      {"content-type", type} = List.keyfind(headers, "content-type", 0)
+      :ok = cache.put(arg, upstream.url, %{type: type, body: body}, now + fresh * 1000)
+    end
+
+    {status, headers, body}
   end
 end

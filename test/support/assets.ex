@@ -173,6 +173,42 @@ defmodule Macaw.Live.Test.Fetcher do
            body: "PNG"
          }}
 
+      "nostore" ->
+        {:ok,
+         %{
+           status: 200,
+           headers: [{"content-type", "image/png"}, {"cache-control", "no-store, max-age=60"}],
+           body: "PNG"
+         }}
+
+      "private" ->
+        {:ok,
+         %{
+           status: 200,
+           headers: [{"content-type", "image/png"}, {"cache-control", "private, max-age=60"}],
+           body: "PNG"
+         }}
+
+      "nocache" ->
+        {:ok,
+         %{
+           status: 200,
+           headers: [{"content-type", "image/png"}, {"cache-control", "no-cache, max-age=60"}],
+           body: "PNG"
+         }}
+
+      "expires" ->
+        {:ok,
+         %{
+           status: 200,
+           headers: [
+             {"content-type", "image/png"},
+             {"date", "Mon, 16 Nov 2026 12:00:00 GMT"},
+             {"expires", "Mon, 16 Nov 2026 12:00:20 GMT"}
+           ],
+           body: "PNG"
+         }}
+
       "cookie" ->
         {:ok,
          %{
@@ -190,5 +226,65 @@ defmodule Macaw.Live.Test.Fetcher do
       _other ->
         {:error, :econnrefused}
     end
+  end
+end
+
+defmodule Macaw.Live.Test.Events do
+  @moduledoc false
+  # A pulled source every built-in component reads (spec/06 §4): events with a time, a
+  # title, a body, a status category, a number and an identity, copied from macaw's
+  # built-ins' end-to-end test.
+  @behaviour Macaw.Data.Source
+
+  alias Macaw.Data.{Delivery, Schema}
+  alias Macaw.Data.Source.Description
+
+  defstruct []
+
+  @schema Schema.new!(%{
+            "at" => %{type: :time},
+            "what" => %{type: :text},
+            "how" => %{
+              type: :category,
+              values: [%{value: "err", name: "Error"}, "ok", "note"],
+              status: %{"err" => :bad, "ok" => :good}
+            },
+            "host" => %{type: :category, identity: true},
+            "n" => %{type: :number}
+          })
+
+  @impl true
+  def describe(%__MODULE__{}, _context), do: Description.new(schema: @schema, supports: [:budget])
+
+  @impl true
+  def subscribe(%__MODULE__{}, _owner), do: {:error, :pull}
+
+  @impl true
+  def unsubscribe(%__MODULE__{}, _ref), do: :ok
+
+  @impl true
+  def fetch(%__MODULE__{}, request) do
+    rows =
+      for i <- 1..5 do
+        %{
+          "at" => DateTime.add(~U[2026-11-16 11:00:00Z], i * 60),
+          "what" => "event <#{i}>",
+          "how" => Enum.at(["ok", "note", "ok", "note", "err"], i - 1),
+          "host" => "h#{i}",
+          "n" => i * 1.0
+        }
+      end
+
+    Delivery.new(Enum.take(rows, request.budget || 5),
+      types: %{
+        "at" => :time,
+        "what" => :text,
+        "how" => :category,
+        "host" => :category,
+        "n" => :number
+      },
+      schema: Schema.version(@schema),
+      served: [params: request.params, window: request.window]
+    )
   end
 end

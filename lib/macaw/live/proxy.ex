@@ -27,7 +27,7 @@ defmodule Macaw.Live.Proxy do
   alias Macaw.Layers.Fault
 
   @defaults [origins: %{}, at: "/macaw/proxy", max_bytes: 1_048_576, timeout: 10_000]
-  @keys [:live, :origins, :at, :max_bytes, :timeout, :fetcher]
+  @keys [:live, :origins, :at, :max_bytes, :timeout, :fetcher, :clock]
   @default_ports %{"https" => 443, "http" => 80}
   @max_value 256
   @user_agent "macaw-live-proxy"
@@ -36,6 +36,7 @@ defmodule Macaw.Live.Proxy do
   defstruct [
     :live,
     :fetcher,
+    clock: {Macaw.Live.Clock.System, nil},
     origins: %{},
     at: "/macaw/proxy",
     max_bytes: 1_048_576,
@@ -49,7 +50,8 @@ defmodule Macaw.Live.Proxy do
           at: String.t(),
           max_bytes: pos_integer(),
           timeout: pos_integer(),
-          fetcher: {module(), term()}
+          fetcher: {module(), term()},
+          clock: Macaw.Live.Clock.t()
         }
 
   @typedoc "A request the steps admitted: the filled upstream URL, its route and headers."
@@ -66,7 +68,9 @@ defmodule Macaw.Live.Proxy do
   at once. Options: `live:` (required, the supervisor whose asset store holds the routes),
   `origins:` (`%{}`, each enabled origin to its options, `headers:` a list of `{name,
   value}` strings), `at:` (`"/macaw/proxy"`), `max_bytes:` (1,048,576), `timeout:`
-  (10,000 ms) and `fetcher:` (`{Macaw.Live.Proxy.Fetcher.Httpc, []}`).
+  (10,000 ms), `fetcher:` (`{Macaw.Live.Proxy.Fetcher.Httpc, []}`) and `clock:`
+  (`{Macaw.Live.Clock.System, nil}`, the wall time the cache's freshness is read on, a
+  `Macaw.Live.Clock.Manual` in a test).
 
   Each origin is lower-cased, its scheme's default port dropped. Faults:
   `{[:live], :required}`, `{[:live], {:type, :atom}}`; `{[:origins], {:type, :map}}`;
@@ -75,7 +79,7 @@ defmodule Macaw.Live.Proxy do
   `{[:origins, origin], {:type, :keyword}}` and `{[:origins, origin, key], :unknown_key}`
   for its options; `{[:origins, origin, :headers, i], {:type, :header}}`; `{[:at], {:type,
   :path}}`; `{[key], {:type, :pos_integer}}` for `max_bytes:` or `timeout:`; `{[:fetcher],
-  {:type, :fetcher}}`; `{[key], :unknown_key}`; `{[], {:type, :keyword}}` for options that
+  {:type, :fetcher}}`; `{[:clock], {:type, :clock}}`; `{[key], :unknown_key}`; `{[], {:type, :keyword}}` for options that
   aren't a keyword list.
 
       iex> {:ok, proxy} = Macaw.Live.Proxy.config(live: MyApp.Macaw, origins: %{"HTTPS://Tiles.Example:443" => []})
@@ -95,7 +99,11 @@ defmodule Macaw.Live.Proxy do
           at(opts[:at]) ++
           pos_integer(:max_bytes, opts[:max_bytes]) ++
           pos_integer(:timeout, opts[:timeout]) ++
-          fetcher(Keyword.get(opts, :fetcher, default_fetcher()))
+          fetcher(Keyword.get(opts, :fetcher, default_fetcher())) ++
+          if(Macaw.Live.Clock.clock?(Keyword.get(opts, :clock, {Macaw.Live.Clock.System, nil})),
+            do: [],
+            else: [{[:clock], {:type, :clock}}]
+          )
 
       case Fault.sort(faults) do
         [] ->
@@ -106,7 +114,8 @@ defmodule Macaw.Live.Proxy do
              at: "/" <> String.trim(opts[:at], "/"),
              max_bytes: opts[:max_bytes],
              timeout: opts[:timeout],
-             fetcher: Keyword.get(opts, :fetcher, default_fetcher())
+             fetcher: Keyword.get(opts, :fetcher, default_fetcher()),
+             clock: Keyword.get(opts, :clock, {Macaw.Live.Clock.System, nil})
            }}
 
         faults ->

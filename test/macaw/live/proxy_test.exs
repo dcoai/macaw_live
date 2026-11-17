@@ -388,7 +388,7 @@ defmodule Macaw.Live.ProxyTest do
 
   defp answers(context) do
     {:ok, _} = Assets.put_route(context.live, "test.mapped", osm())
-    proxy = config(context.live)
+    proxy = config(context.live, clock: {Macaw.Live.Clock.Manual, context.clock})
     tile = fn y, method -> call(proxy, method, path(osm(), "x=1&y=#{y}&z=2")) end
     header = &Plug.Conn.get_resp_header/2
 
@@ -450,6 +450,197 @@ defmodule Macaw.Live.ProxyTest do
           {:nope, nil}
         ],
         do: assert(Proxy.freshness(headers) == fresh, inspect(headers))
+  end
+
+  # live-assets-proxy-cache-rule
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-cache-rule"]
+  test "a response with max-age is answered from the cache until it expires and fetched after, on the manual clock; no-store, private, no-cache and no freshness are never stored; the memory cache drops its least recently used entry past its entry and byte bounds",
+       context do
+    cache(context)
+  end
+
+  defp cache(context) do
+    alias Macaw.Live.Clock.Manual
+    alias Macaw.Live.Proxy.Cache.Memory
+
+    {:ok, _} = Assets.put_route(context.live, "test.mapped", osm())
+    proxy = config(context.live, clock: {Manual, context.clock})
+    tile = fn y -> call(proxy, :get, path(osm(), "x=1&y=#{y}&z=2")) end
+    cache_control = &Plug.Conn.get_resp_header(&1, "cache-control")
+
+    # max-age=60: fetched once, then answered from the cache with the seconds it has left,
+    # and fetched again once it has expired.
+    assert cache_control.(tile.("fresh")) == ["public, max-age=60"]
+    assert_received {:fetched, _url, _headers, _opts}
+
+    conn = tile.("fresh")
+    assert conn.status == 200 and conn.resp_body == "PNG"
+    assert cache_control.(conn) == ["public, max-age=60"]
+    assert Plug.Conn.get_resp_header(conn, "x-content-type-options") == ["nosniff"]
+    refute_received {:fetched, _url, _headers, _opts}
+
+    Manual.advance(context.clock, 45_000)
+    assert cache_control.(tile.("fresh")) == ["public, max-age=15"]
+    refute_received {:fetched, _url, _headers, _opts}
+
+    Manual.advance(context.clock, 15_000)
+    assert cache_control.(tile.("fresh")) == ["public, max-age=60"]
+    assert_received {:fetched, _url, _headers, _opts}
+
+    # Expires less Date: twenty seconds.
+    assert cache_control.(tile.("expires")) == ["public, max-age=20"]
+    assert_received {:fetched, _url, _headers, _opts}
+    tile.("expires")
+    refute_received {:fetched, _url, _headers, _opts}
+
+    # Never stored: no-store, private, no-cache and no freshness, each fetched every time.
+    for y <- ~w(nostore private nocache ok) do
+      for _twice <- 1..2 do
+        assert cache_control.(tile.(y)) == ["no-store"], y
+        assert_received {:fetched, _url, _headers, _opts}
+      end
+    end
+
+    # A refusal is never cached either.
+    for _twice <- 1..2 do
+      assert tile.("gone").status == 502
+      assert_received {:fetched, _url, _headers, _opts}
+    end
+
+    # The memory cache: least recently used dropped past two entries, and past 10 bytes.
+    name = :"Elixir.Macaw.Live.ProxyTest.C#{System.unique_integer([:positive])}"
+    start_supervised!({Memory, name: name, entries: 2, bytes: 10}, id: name)
+    arg = [name: name]
+    entry = fn body -> %{type: "image/png", body: body} end
+
+    :ok = Memory.put(arg, "a", entry.("1"), 1_000)
+    :ok = Memory.put(arg, "b", entry.("2"), 1_000)
+    assert {:ok, %{body: "1", fresh_until: 1_000}} = Memory.get(arg, "a", 0)
+    :ok = Memory.put(arg, "c", entry.("3"), 1_000)
+    assert Memory.get(arg, "b", 0) == :miss
+    assert {:ok, _} = Memory.get(arg, "a", 0)
+    assert {:ok, _} = Memory.get(arg, "c", 0)
+
+    :ok = Memory.put(arg, "d", entry.("123456"), 1_000)
+    :ok = Memory.put(arg, "e", entry.("789"), 1_000)
+    # c (1 byte) went for the entry bound; d and e are 9 bytes; a was dropped first.
+    assert Memory.get(arg, "a", 0) == :miss
+    :ok = Memory.put(arg, "f", entry.("xy"), 1_000)
+    assert Memory.get(arg, "d", 0) == :miss
+    assert {:ok, %{body: "xy"}} = Memory.get(arg, "f", 0)
+
+    # A body over the byte bound is never held; a stale entry is a miss.
+    :ok = Memory.put(arg, "g", entry.(String.duplicate("z", 11)), 1_000)
+    assert Memory.get(arg, "g", 0) == :miss
+    assert Memory.get(arg, "f", 1_000) == :miss
+
+    assert Memory.start_link(entries: 0, bytes: :x) ==
+             {:error,
+              [
+                {[:name], :required},
+                {[:entries], {:type, :pos_integer}},
+                {[:bytes], {:type, :pos_integer}}
+              ]}
+
+    # The supervisor's default cache is this one, owned by the supervisor.
+    assert {Memory, arg} = Macaw.Live.Proxy.Cache.cache(context.live)
+    assert {arg[:entries], arg[:bytes]} == {10_000, 268_435_456}
+    owner = arg[:name]
+
+    assert owner == Macaw.Live.Supervisor.child(context.live, :proxy_cache)
+    assert :ets.info(owner, :owner) == Process.whereis(owner)
+  end
+
+  # live-assets-proxy-fetcher-rule
+  # (The refused handshakes log at notice level; the test captures them.)
+  @tag :capture_log
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-fetcher-rule"]
+  test "the default fetcher verifies the peer, follows no redirect and stops at the byte cap against a local test server; the proxy's suite passes with a test fetcher and no network",
+       context do
+    fetcher(context)
+  end
+
+  defp fetcher(context) do
+    alias Macaw.Live.Proxy.Fetcher.Httpc
+    alias Macaw.Live.Test.Https
+
+    server = Https.start()
+    base = "https://localhost:#{server.port}"
+    trusted = [cacerts: server.cacerts]
+    opts = [max_bytes: 1_000, timeout: 5_000]
+    headers = [{"user-agent", "macaw-live-proxy"}, {"authorization", "Bearer host"}]
+
+    # A trusted peer of the right name: fetched, with exactly the headers given.
+    assert {:ok, %{status: 200, body: "PNG", headers: answered}} =
+             Httpc.fetch(trusted, base <> "/ok.png", headers, opts)
+
+    assert {"content-type", "image/png"} in answered
+    assert_received {:hit, "/ok.png", head}
+    assert head =~ "user-agent: macaw-live-proxy"
+    assert head =~ "authorization: Bearer host"
+
+    # No cookie is kept: the upstream's set-cookie never comes back.
+    {:ok, _} = Httpc.fetch(trusted, base <> "/ok.png", headers, opts)
+    assert_received {:hit, "/ok.png", head}
+    refute head =~ ~r/cookie/i
+
+    # The peer is verified: the system's roots don't know the test's authority, and a
+    # certificate for another name fails the hostname check.
+    # (A server of its own: httpc keeps a verified connection alive, so each refusal is
+    # shown on a connection never opened.)
+    fresh = Https.start()
+
+    assert {:error, _reason} =
+             Httpc.fetch([], "https://localhost:#{fresh.port}/ok.png", headers, opts)
+
+    other = Https.start("other.example")
+
+    assert {:error, _reason} =
+             Httpc.fetch(
+               [cacerts: other.cacerts],
+               "https://localhost:#{other.port}/ok.png",
+               headers,
+               opts
+             )
+
+    refute_received {:hit, _path, _head}
+
+    # No redirect is followed: the 302 is answered as it came.
+    assert {:ok, %{status: 302}} = Httpc.fetch(trusted, base <> "/redirect", headers, opts)
+    assert_received {:hit, "/redirect", _head}
+    refute_received {:hit, "/ok.png", _head}
+
+    # It stops reading at the byte cap, and answers within its timeout.
+    assert Httpc.fetch(trusted, base <> "/big.png", headers, opts) == {:error, :too_large}
+
+    assert Httpc.fetch(trusted, base <> "/hang", headers, max_bytes: 1_000, timeout: 200) ==
+             {:error, :timeout}
+
+    # Through the proxy: the local server's tile, and its redirect refused.
+    route = %{name: "tiles", url: base <> "/{y}", types: ["image/png"]}
+    {:ok, _} = Assets.put_route(context.live, "test.mapped", route)
+
+    proxy =
+      Proxy.config!(
+        live: context.live,
+        origins: %{base => []},
+        fetcher: {Httpc, trusted},
+        max_bytes: 1_000,
+        clock: {Macaw.Live.Clock.Manual, context.clock}
+      )
+
+    conn = call(proxy, :get, path(route, "y=ok.png"))
+    assert conn.status == 200 and conn.resp_body == "PNG"
+    assert Plug.Conn.get_resp_header(conn, "set-cookie") == []
+    assert call(proxy, :get, path(route, "y=redirect")).status == 502
+    assert call(proxy, :get, path(route, "y=big.png")).status == 502
+
+    # Every other test of the proxy passes a fetcher of its own: none names httpc.
+    source = File.read!(__ENV__.file)
+    [_, others] = String.split(source, "defp fetcher(context) do", parts: 2)
+    [before, _] = String.split(source, "defp fetcher(context) do", parts: 2)
+    assert before =~ "fetcher: {Macaw.Live.Test.Fetcher, self()}"
+    assert others =~ "fetcher: {Httpc, trusted}"
   end
 
   defp flush do
