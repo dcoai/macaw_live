@@ -32,20 +32,10 @@ defmodule Macaw.Live.CrashTest do
   end
 
   # The view asked until `fun` holds of the cell, each ask a round trip, never a sleep.
-  defp await(view, instance, fun), do: await(view, instance, fun, 100_000)
-
-  defp await(_view, instance, _fun, 0), do: flunk("#{instance} never reached the state awaited")
-
-  defp await(view, instance, fun, n) do
-    cell = cell(view, instance)
-
-    if fun.(cell) do
-      settle(view)
-      cell
-    else
-      :erlang.yield()
-      await(view, instance, fun, n - 1)
-    end
+  defp await(view, instance, fun) do
+    until(fn -> fun.(cell(view, instance)) end)
+    settle(view)
+    cell(view, instance)
   end
 
   defp crashed(view, instance, restarts),
@@ -265,7 +255,6 @@ defmodule Macaw.Live.CrashTest do
       kind: spec.kind,
       settings: validated.cells["pieces"].settings,
       context: spec.assigns.context,
-      batch: %{Macaw.Live.Page.Contained.first(inputs) | deliveries: %{"rows" => big}},
       limit: limit
     }
 
@@ -274,6 +263,9 @@ defmodule Macaw.Live.CrashTest do
         Macaw.Live.Supervisor.child(context.live, :cells),
         {Cell, args}
       )
+
+    batch = %{Macaw.Live.Page.Contained.first(inputs) | deliveries: %{"rows" => big}}
+    send(pid, {:macaw_live, :batch, 1, batch})
 
     instance = spec.instance
     assert_receive {:macaw_live, :proved, ^instance, 1, {:value, _assigns}}, 5_000

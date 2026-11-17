@@ -100,13 +100,15 @@ defmodule Macaw.Live.Page.Contained do
       kind: cell.kind,
       settings: Map.fetch!(held.validated.cells, cell.name).settings,
       context: inputs.assigns.context,
-      batch: batch,
       limit: limit
     }
 
     cells = Macaw.Live.Supervisor.child(Keyword.fetch!(held.env, :live), :cells)
     {:ok, pid} = DynamicSupervisor.start_child(cells, {Cell, args})
+    # Monitored before its first batch is sent, so a cell that stops on it is seen with its
+    # reason: a monitor set after it ended reads only `:noproc` (macaw_live#37).
     ref = Process.monitor(pid)
+    send(pid, {:macaw_live, :batch, 1, batch})
 
     run = %{
       run

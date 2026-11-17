@@ -11,7 +11,9 @@ defmodule Macaw.Live.Cell do
   **The process** (spec/02 §1) is a `GenServer`, `restart: :temporary`, started by the page
   under `<live>.Cells`. Its first act is its heap limit (spec/02 §6), its second a monitor
   on the page, whose `:DOWN` stops it with `:normal`; it is not linked to the page. It does
-  its work after `init/1` returns, so starting a cell never waits on the component.
+  its work after `init/1` returns, its first batch sent by the page as every later one is,
+  once the page monitors it: starting a cell never waits on the component, and a cell that
+  stops on its first batch is seen stopping with its reason, never `:noproc`.
 
   **The order** (spec/02 §2) is the one `Macaw.Surface.render/3` builds a contained value
   in: `init/2` once per process, then within each batch every delivery in slot name order,
@@ -91,7 +93,8 @@ defmodule Macaw.Live.Cell do
   @doc false
   # Started by the page under `<live>.Cells` (spec/02 §1): `args` is the page's pid, the
   # instance, the component's module and kind, its validated settings with each bound
-  # parameter at its default, the context, the first batch and the heap limit in words.
+  # parameter at its default, the context and the heap limit in words. Its first batch
+  # comes after, as a message.
   @spec start_link(map()) :: GenServer.on_start()
   def start_link(%{} = args), do: GenServer.start_link(__MODULE__, args)
 
@@ -255,8 +258,9 @@ defmodule Macaw.Live.Cell do
       ticks: ticks?(args.module)
     }
 
-    # The work comes after init/1 answers, so start_child never waits on the component.
-    {:ok, state, {:continue, {1, args.batch}}}
+    # The work comes after init/1 answers, so start_child never waits on the component:
+    # the first batch is the page's to send, once it monitors this process.
+    {:ok, state}
   end
 
   # A component ticks only with both tick callbacks (macaw_component spec/02 §7.2).
@@ -264,9 +268,6 @@ defmodule Macaw.Live.Cell do
     Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :tick_interval, 1) and
       Macaw.Layers.Callback.exported?(module, :tick, 2)
   end
-
-  @impl true
-  def handle_continue({seq, batch}, state), do: run(state, seq, batch)
 
   @impl true
   def handle_info({:macaw_live, :batch, seq, batch}, state), do: run(state, seq, batch)

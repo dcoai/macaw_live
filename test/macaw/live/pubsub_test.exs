@@ -25,12 +25,16 @@ defmodule Macaw.Live.PubSubTest do
   end
 
   defp distributed do
+    # Names unique on the host, not only in this VM: epmd holds each name once per host,
+    # so two suites at once (ci/stress.exs runs six) sharing a fixed name had all but one
+    # fail to start distribution (macaw_live#37). The OS pid tells this suite's apart.
     unless Node.alive?() do
-      {:ok, _pid} = :net_kernel.start(:macaw_live_test, %{name_domain: :shortnames})
+      {:ok, _pid} =
+        :net_kernel.start(:"macaw_live_test_#{System.pid()}", %{name_domain: :shortnames})
     end
 
     paths = Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
-    name = :"macaw_peer#{System.unique_integer([:positive])}"
+    name = :"macaw_peer_#{System.pid()}_#{System.unique_integer([:positive])}"
     {:ok, peer, node} = :peer.start_link(%{name: name, args: paths})
     {:ok, _apps} = :erpc.call(node, Application, :ensure_all_started, [:phoenix_pubsub])
     _host = :erpc.call(node, Listener, :host, [@pubsub, self()])

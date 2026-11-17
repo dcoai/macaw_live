@@ -29,14 +29,6 @@ defmodule Macaw.Live.SharedTest do
     entry.pid
   end
 
-  defp until(fun, n \\ 100_000) do
-    cond do
-      fun.() -> :ok
-      n == 0 -> flunk("never held")
-      true -> until(fun, n - 1)
-    end
-  end
-
   defp unmount(view, surface) do
     :ok =
       run(view, fn socket ->

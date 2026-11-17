@@ -155,14 +155,16 @@ defmodule Macaw.Live.DataTest do
     page = page(view)
     assert map_size(page.monitors) == 2
     pid = view.pid
-    assert_received {:subscribed, "services", ^pid, _ref}
-    assert_received {:subscribed, "metrics", ^pid, _ref}
 
     # Metrics hangs past the first wait: the services readers are delivered, the metrics
-    # one loading.
+    # one loading. The first wait ends when the held fetch moves the clock, which can be
+    # before services' turn has answered (macaw_live#37), so its delivery is waited for.
     assert_received {:held, "metrics"}
     assert html =~ "Loading"
-    until(view, fn page -> page.surfaces[s].cells["count_services"].assigns.drawn == :live end)
+    until(fn -> page(view).surfaces[s].cells["count_services"].assigns.drawn == :live end)
+    # Each subscribed in its turn, before the turn answered.
+    assert_receive {:subscribed, "services", ^pid, _ref}
+    assert_receive {:subscribed, "metrics", ^pid, _ref}
     assert render(view) =~ "Services: 3 rows"
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     Gate.release(gate)
@@ -325,15 +327,6 @@ defmodule Macaw.Live.DataTest do
     left = Macaw.Live.Test.Model.check(Macaw.Live.Specs.Turn, %{constants: %{flush: false}})
     assert left.status == :violation
     assert ExTLA.Trace.format(left.violation) =~ "never_stale"
-  end
-
-  # Round trips to the view until `ok?` holds of its page, never a sleep.
-  defp until(view, ok?, n \\ 100_000) do
-    cond do
-      ok?.(page(view)) -> :ok
-      n == 0 -> flunk("never held")
-      true -> until(view, ok?, n - 1)
-    end
   end
 
   # A monitor over a source of `n` packed rows ticked: its flat size, the words a turn

@@ -126,11 +126,16 @@ test:
     - mix surfex.status
 
 # A flake shows itself (ci/stress.exs, dco-tek/macaw/macaw#280): the weekly schedule whose
-# variable STRESS is true runs the suite repeatedly, each run with its own seed.
+# variable STRESS is true runs the suite repeatedly, each run with its own seed, the pulse
+# tests among it. First the seeds the pulse tests failed under (macaw_live#37), each run
+# beside the other two so each runs loaded, as it failed; their causes' certain cases are
+# test/macaw/live/flakes_test.exs.
 stress:
   extends: test
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule" && $STRESS == "true"
   script:
+    - epmd -daemon
     - elixir ci/stress.exs --self-test
+    - for seeds in "1 2 3" "992008 343838 312777" "487797 41749 889098" "335098 185778 311766" "407221 745398 354807"; do pids=""; for seed in $seeds; do mix test --seed $seed > "seed-$seed.log" 2>&1 & pids="$pids $!"; done; for pid in $pids; do wait $pid || { tail -n 60 seed-*.log; exit 1; }; done; done
     - elixir ci/stress.exs

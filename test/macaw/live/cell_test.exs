@@ -55,7 +55,8 @@ defmodule Macaw.Live.CellTest do
     {validated, spec, inputs}
   end
 
-  # A cell started straight under the test's Cells, this process its page.
+  # A cell started straight under the test's Cells, this process its page, which sends it
+  # its first batch once started, as the page does once it monitors it (spec/02 §1).
   defp start_cell(context, validated, spec, batch, limit \\ 1_000_000) do
     args = %{
       page: self(),
@@ -64,12 +65,12 @@ defmodule Macaw.Live.CellTest do
       kind: spec.kind,
       settings: validated.cells[spec.name].settings,
       context: spec.assigns.context,
-      batch: batch,
       limit: limit
     }
 
     cells = Macaw.Live.Supervisor.child(context.live, :cells)
     {:ok, pid} = DynamicSupervisor.start_child(cells, {Cell, args})
+    send(pid, {:macaw_live, :batch, 1, batch})
     pid
   end
 

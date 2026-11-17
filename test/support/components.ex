@@ -115,20 +115,35 @@ defmodule Macaw.Live.Test.Reports do
       spawn(fn ->
         gate(instance, step)
         send(parent, {:gated, self()})
-        keep(test)
+        keep(instance, test)
       end)
 
     receive do: ({:gated, ^keeper} -> keeper)
   end
 
-  defp keep(test) do
+  defp keep(gated, test) do
     receive do
       {:waiting, instance, pid} ->
         if cell?(pid), do: send(test, {:waiting, instance, pid}), else: send(pid, :go)
-        keep(test)
+        keep(gated, test)
 
       :stop ->
-        :ok
+        # The gate opened before the keeper ends (macaw_live#37): a registration is
+        # dropped after its process's `:DOWN` reaches the registry, so a transition
+        # looking it up meanwhile waited on a keeper already gone, for good. Unregistered
+        # here, at once, then each transition already waiting let go.
+        Registry.unregister(@registry, gated)
+        let_go()
+    end
+  end
+
+  defp let_go do
+    receive do
+      {:waiting, _instance, pid} ->
+        send(pid, :go)
+        let_go()
+    after
+      0 -> :ok
     end
   end
 
@@ -161,8 +176,15 @@ defmodule Macaw.Live.Test.Reports do
 
   def wait(instance, step) do
     for {pid, {:gate, ^step}} <- Registry.lookup(@registry, instance) do
+      # A gate whose holder ended is open: the lookup can find it after its keeper has
+      # gone, before the registry has dropped it.
+      ref = Process.monitor(pid)
       send(pid, {:waiting, instance, self()})
-      receive do: (:go -> :ok)
+
+      receive do
+        :go -> Process.demonitor(ref, [:flush])
+        {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+      end
     end
 
     :ok

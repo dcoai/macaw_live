@@ -1,0 +1,254 @@
+defmodule Macaw.Live.FlakesTest do
+  # The regression cases of the pulse tests' intermittent failures (macaw_live#37): each
+  # cause held still, so the failure it made is certain under the old code rather than one
+  # run in four. The failing seeds themselves reproduce only under load (the suite at
+  # once with others); the weekly stress schedule runs them so (.gitlab-ci.yml `stress`).
+  # Each wait is a receive with no bound of its own: ExUnit's timeout is the only one.
+  use ExUnit.Case, async: true
+
+  import Phoenix.LiveViewTest
+  import Macaw.Live.Test.Host
+
+  alias Macaw.Live.Clock.Manual
+  alias Macaw.Live.Test.{Fixtures, Gate, Reports}
+  alias Macaw.Live.Turn
+
+  setup :start_live
+
+  # A clock that tells `owner` the tasks running under `tasks` when a timer is armed, the
+  # manual clock beneath it.
+  defmodule Arming do
+    @moduledoc false
+    @behaviour Macaw.Live.Clock
+
+    @impl true
+    def now({clock, _owner, _tasks}), do: Manual.now(clock)
+
+    @impl true
+    def monotonic_ms({clock, _owner, _tasks}), do: Manual.monotonic_ms(clock)
+
+    @impl true
+    def send_after({clock, owner, tasks}, pid, message, ms) do
+      send(owner, {:arming, message, Task.Supervisor.children(tasks)})
+      Manual.send_after(clock, pid, message, ms)
+    end
+
+    @impl true
+    def cancel({clock, _owner, _tasks}, ref), do: Manual.cancel(clock, ref)
+  end
+
+  defp mw(instance, name, value) do
+    %{"mw" => JSON.encode!(%{"instance" => instance, "name" => name, "value" => value})}
+  end
+
+  # Whether `watcher` monitors `pid`, or has ended: one of the two comes, under either
+  # settle, so the loop ends; each look yields the scheduler.
+  defp watching(watcher, pid) do
+    {:monitored_by, by} = Process.info(pid, :monitored_by)
+
+    cond do
+      watcher in by -> :watching
+      not Process.alive?(watcher) -> :ended
+      true -> :erlang.yield() && watching(watcher, pid)
+    end
+  end
+
+  test "settle waits on a held turn by its process, however long it is held, and answers once the turn has: never a count of round trips (the seeds 1, 2 and 3 of the full suite on 2026-11-17, never settled)",
+       context do
+    s = "settle#{System.unique_integer([:positive])}"
+    {:ok, gate} = Gate.start_link(self())
+    {:ok, view, _html} = visit(context, [{{:status, s}, [gate: gate, debounce: 0]}])
+    settle(view)
+
+    Gate.hold(gate)
+    render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "x", "agg" => "max"}))
+    receive do: ({:held, "metrics"} -> :ok)
+    [turn] = Map.values(page(view).turn)
+
+    # The old settle asked 100,000 times, about 2 s, then raised, its task with it, which
+    # ends this test; this one watches the turn's process for as long as it runs.
+    settler = Task.async(fn -> settle(view) end)
+    assert watching(settler.pid, turn.pid) == :watching
+    assert Process.alive?(turn.pid)
+
+    Gate.release(gate)
+    assert Task.await(settler, :infinity) == :ok
+    assert page(view).turn == %{}
+    assert render(view) =~ "<p>x</p>"
+  end
+
+  test "settle waits for a turn's task of the page still ending after the page has its answer, whose exit would cost the idle page reductions later (the perf test's idle page, under load)",
+       context do
+    {:ok, view, _html} = visit(context, [{{:status, "ending"}, [debounce: 0]}])
+    settle(view)
+    tasks = Macaw.Live.Supervisor.child(context.live, :tasks)
+
+    # A task of the page's that no turn holds, as one is once the page has taken its
+    # answer and before it has ended.
+    # Running before settle looks, as an ending task has: a task names the process it was
+    # started for (`$callers`) once it runs.
+    me = self()
+
+    task =
+      run(view, fn socket ->
+        task =
+          Task.Supervisor.async_nolink(tasks, fn ->
+            send(me, :running)
+            receive do: (:go -> :ok)
+          end)
+
+        {task.pid, socket}
+      end)
+
+    receive do: (:running -> :ok)
+
+    # The old settle saw no turn and answered at once, its task ending, so this sees it gone.
+    settler = Task.async(fn -> settle(view) end)
+    assert watching(settler.pid, task) == :watching
+    send(task, :go)
+    assert Task.await(settler, :infinity) == :ok
+    refute Process.alive?(task)
+  end
+
+  test "settle answers once the test client has taken what the view pushed, so a pushed event is in the test's mailbox as settle answers (the ticks test's mw:answer, under load)",
+       context do
+    {:ok, view, _html} = visit(context, [{{:status, "client"}, [debounce: 0]}])
+    settle(view)
+    {_ref, _topic, client} = view.proxy
+
+    # The client held still, as a loaded scheduler holds it: settle waits for it.
+    true = :erlang.suspend_process(client)
+    settler = Task.async(fn -> settle(view) end)
+    assert asked(settler.pid, client) == :asked
+    true = :erlang.resume_process(client)
+    assert Task.await(settler, :infinity) == :ok
+  end
+
+  # Whether `asker` has a system message waiting in `pid`'s mailbox, or has ended.
+  defp asked(asker, pid) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    cond do
+      Enum.any?(messages, &match?({:system, {^asker, _tag}, _request}, &1)) -> :asked
+      not Process.alive?(asker) -> :ended
+      true -> :erlang.yield() && asked(asker, pid)
+    end
+  end
+
+  # The liveness bound of spec/03 §2.1: `timeout:` from the turn's start.
+  @tag verifies: ["spec/03-live-data.md#live-data-turns"]
+  test "a turn's liveness bound is armed before its work begins, so the clock moving while the work runs can't carry the bound later (the drawn test's hanging source, under load)",
+       context do
+    tasks = Macaw.Live.Supervisor.child(context.live, :tasks)
+    clock = {Arming, {context.clock, self(), tasks}}
+    page = %Macaw.Live.Page{monitors: %{key: :value}, config: [clock: clock]}
+    opts = [live: context.live, clock: clock, timeout: 100]
+    me = self()
+
+    work = fn value ->
+      # The work moves the clock first, as a gated source's fetch does.
+      Manual.advance(context.clock, 50)
+      send(me, :worked)
+      value
+    end
+
+    page = Turn.ask(page, :key, work, opts)
+    %{key: %Turn{token: token, started: started}} = page.turn
+
+    # No work running yet when the bound was armed: it is `timeout:` from the start.
+    assert_received {:arming, {:macaw_live, :turn_timeout, :key, ^token}, []}
+    receive do: (:worked -> :ok)
+    assert started == 0
+
+    assert [{100, me, {:macaw_live, :turn_timeout, :key, token}}] ==
+             Manual.pending(context.clock)
+
+    # 100 ms after the start, 50 of them the work's: the bound fires.
+    Manual.advance(context.clock, 50)
+    assert_received {:macaw_live, :turn_timeout, :key, ^token}
+  end
+
+  test "a gatekeeper stopped leaves its gate open at once: no transition waits on a keeper that has gone (the cell test's batches, under load)" do
+    instance = "gated#{System.unique_integer([:positive])}"
+    keeper = Reports.gatekeeper(instance)
+    assert [{^keeper, {:gate, :delivery}}] = Registry.lookup(Reports.registry(), instance)
+
+    Reports.ungate(keeper)
+    assert Registry.lookup(Reports.registry(), instance) == []
+    assert Reports.wait(instance, :delivery) == :ok
+  end
+
+  test "a gate whose holder has ended is open, though the registry still names it" do
+    instance = "gated#{System.unique_integer([:positive])}"
+    me = self()
+
+    {holder, ref} =
+      spawn_monitor(fn ->
+        Reports.gate(instance)
+        send(me, :registered)
+        receive do: (:stop -> :ok)
+      end)
+
+    receive do: (:registered -> :ok)
+    # The registry's process the holder is linked to by registering, its only link, held
+    # so it can't drop the ended holder's entry, as on a loaded host it hasn't yet.
+    {:links, [partition]} = Process.info(holder, :links)
+    :ok = :sys.suspend(partition)
+    on_exit(fn -> :sys.resume(partition) end)
+    send(holder, :stop)
+    assert :normal = receive(do: ({:DOWN, ^ref, :process, ^holder, reason} -> reason))
+    assert [{^holder, _}] = Registry.lookup(Reports.registry(), instance)
+    assert Reports.wait(instance, :delivery) == :ok
+    :ok = :sys.resume(partition)
+  end
+
+  # The process rule of spec/02 §1: the first batch is the page's to send.
+  @tag verifies: ["spec/02-contained-cells.md#live-cells-process"]
+  test "a started cell does nothing until its page sends its first batch, so its page monitors it before any work that could stop it (the stream test's malformed segments, under load)",
+       context do
+    s = "first#{System.unique_integer([:positive])}"
+
+    {:ok, validated} =
+      Macaw.Surface.validate(
+        Fixtures.surface({:contained, s}),
+        Fixtures.registry(),
+        Fixtures.sources()
+      )
+
+    {:ok, state} = Macaw.State.new(validated)
+    env = [sources: Fixtures.sources(), ceiling: 1_000, now: Fixtures.now(), state: state]
+    fetched = Macaw.Surface.fetch(validated, env)
+    renv = [now: Fixtures.now(), state: state, mode: :live, values: %{"tally" => nil}]
+    {:ok, spec} = Macaw.Surface.cell(validated, "tally", fetched, renv)
+    inputs = Macaw.Live.Page.Contained.inputs(validated, state, spec, fetched["tally"])
+    keeper = Reports.gatekeeper(spec.instance, :init)
+
+    args = %{
+      page: self(),
+      instance: spec.instance,
+      module: spec.module,
+      kind: spec.kind,
+      settings: validated.cells["tally"].settings,
+      context: spec.assigns.context,
+      limit: 2_000_000
+    }
+
+    cells = Macaw.Live.Supervisor.child(context.live, :cells)
+    {:ok, pid} = DynamicSupervisor.start_child(cells, {Macaw.Live.Cell, args})
+
+    # Idle, not in the component's init: the old cell ran its first batch at once and sat at
+    # the init gate, where this system message waited behind it.
+    assert %{built: false} = :sys.get_state(pid)
+    ref = Process.monitor(pid)
+    send(pid, {:macaw_live, :batch, 1, Macaw.Live.Page.Contained.first(inputs)})
+    receive do: ({:waiting, _instance, ^pid} -> :ok)
+    Reports.ungate(keeper)
+    send(pid, :go)
+    instance = spec.instance
+
+    assert {:value, _assigns} =
+             receive(do: ({:macaw_live, :proved, ^instance, 1, result} -> result))
+
+    refute_received {:DOWN, ^ref, :process, ^pid, _reason}
+  end
+end

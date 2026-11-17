@@ -78,10 +78,14 @@ defmodule Macaw.Live.Turn do
       {:ok, value} ->
         tasks = Macaw.Live.Supervisor.child(Keyword.fetch!(opts, :live), :tasks)
         owner = self()
-
-        task = Task.Supervisor.async_nolink(tasks, fn -> run(owner, value, work) end)
         clock = Keyword.fetch!(opts, :clock)
         token = make_ref()
+
+        # The bound is armed, and the start read, before the work begins, so the clock
+        # moving while the work runs can't move the bound with it (macaw_live#37): a
+        # bound armed after the task started was `timeout:` from whenever the page got
+        # to arming it, later by every ms the clock moved meanwhile.
+        started = Clock.monotonic_ms(clock)
 
         timer =
           Clock.send_after(
@@ -91,13 +95,15 @@ defmodule Macaw.Live.Turn do
             Keyword.fetch!(opts, :timeout)
           )
 
+        task = Task.Supervisor.async_nolink(tasks, fn -> run(owner, value, work) end)
+
         turn = %__MODULE__{
           key: key,
           ref: task.ref,
           pid: task.pid,
           token: token,
           timer: timer,
-          started: Clock.monotonic_ms(clock)
+          started: started
         }
 
         %{page | turn: Map.put(page.turn, key, turn)}

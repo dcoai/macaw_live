@@ -24,7 +24,7 @@ defmodule Macaw.Live.Test.Moves do
     # A move is measured from its arrival: a data pulse runs at once.
     mounts = [{{fixture, s}, Keyword.merge([board: n, ceiling: 5_000, debounce: 0], overrides)}]
     {:ok, view, _html} = Host.visit(context, mounts)
-    Host.settle(view, 1_000_000)
+    Host.settle(view)
     %{view: view, surface: s, instance: "#{s}-grid", n: n}
   end
 

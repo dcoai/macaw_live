@@ -78,46 +78,127 @@ defmodule Macaw.Live.Test.Host do
   @doc false
   # The view settled: every turn it runs answered, every batch in flight to a contained
   # cell answered, and every update it sent its components applied and pushed, so the
-  # next render(view) shows them. Each step is a round trip to the view's process, never a
-  # sleep: a running turn or a busy cell is asked again until it has answered.
-  def settle(view), do: settle(view, 100_000)
+  # next render(view) shows them.
+  #
+  # Each wait is on a message, never a count of round trips or a sleep (macaw_live#37): the
+  # view is asked what it is busy with, and the test waits for each of those processes to
+  # finish: a turn's `:DOWN`, a busy cell's answer to a system message queued behind its
+  # batch. Then the view is asked again, since a turn's answer can start another. A count
+  # of round trips was a wall-clock budget in disguise (100,000 asks were about 2 s), which
+  # a turn running beside a loaded suite outlasted, and its spinning was half that load. A
+  # process that never finishes is the test's timeout's to report.
+  def settle(view) do
+    case ask(view, &busy(Macaw.Live.Page.get(&1))) do
+      [] ->
+        # Its updates to components are in its mailbox ahead of this round trip, and what
+        # it pushed in the test client's ahead of the next: that client forwards a pushed
+        # event to the test (`assert_push_event`) as it takes it, which a loaded suite had
+        # put past assert_push_event's 100 ms (macaw_live#37).
+        _ = :sys.get_state(view.pid)
+        {_ref, _topic, client} = view.proxy
+        _ = :sys.get_state(client)
+        :ok
 
-  # As settle/1, asking at most `n` times: a 50,000-item value takes longer to build.
-  def settle(view, 0), do: raise("#{inspect(view.pid)} never settled")
+      busy ->
+        Enum.each(busy, &finished/1)
+        settle(view)
+    end
+  end
 
-  def settle(view, n) do
-    if ask(view, &busy?(Macaw.Live.Page.get(&1))) do
-      settle(view, n - 1)
-    else
-      # Its updates to components are in its mailbox ahead of this round trip.
-      _ = :sys.get_state(view.pid)
+  @doc false
+  # Until `holds?` answers true, asked again after each yield, never a sleep: for a state
+  # held in another process (a pool, a shared owner, a cell restarting) that sends the
+  # test nothing to wait on. No count bounds it (macaw_live#37): a count of round trips
+  # is a wall-clock budget a loaded suite outlasts. A state that never comes is the test's
+  # timeout's to report.
+  def until(holds?) do
+    if holds?.() do
       :ok
+    else
+      :erlang.yield()
+      until(holds?)
     end
   end
 
   @doc false
   # The view's turns answered, with its contained cells left as they are.
-  def settle_turns(view), do: settle_turns(view, 100_000)
+  def settle_turns(view) do
+    case ask(view, &turns(Macaw.Live.Page.get(&1))) do
+      [] ->
+        _ = :sys.get_state(view.pid)
+        :ok
 
-  defp settle_turns(view, 0), do: raise("#{inspect(view.pid)} never settled")
+      busy ->
+        Enum.each(busy, &finished/1)
+        settle_turns(view)
+    end
+  end
 
-  defp settle_turns(view, n) do
-    case ask(view, &Macaw.Live.Page.get(&1).turn) do
-      turns when turns == %{} -> _ = :sys.get_state(view.pid)
-      _turns -> settle_turns(view, n - 1)
+  # What the page waits on: each turn running, and each contained cell's process with a
+  # batch in flight.
+  defp busy(page) do
+    cells =
+      for {_name, held} <- page.surfaces,
+          {_cell_name, cell} <- held.cells,
+          is_pid(cell.pid) and match?(%{run: %{inflight: seq}} when seq != nil, cell),
+          do: {:cell, cell.pid}
+
+    turns(page) ++ cells
+  end
+
+  # Each turn running, and each turn's task of this page's still ending after the page took
+  # its answer: its exit signals the page (the task's monitor of it goes), which costs the
+  # page reductions once the test has moved on (the perf test's idle page, macaw_live#37).
+  # Asked in the page's process, so `self()` is the page.
+  defp turns(page) do
+    running = for {_key, turn} <- page.turn, do: {:turn, turn.pid}
+
+    ending =
+      case Keyword.fetch(page.config, :live) do
+        {:ok, live} ->
+          for pid <- Task.Supervisor.children(Macaw.Live.Supervisor.child(live, :tasks)),
+              caller(pid) == self(),
+              do: {:turn, pid}
+
+        :error ->
+          []
+      end
+
+    Enum.uniq(running ++ ending)
+  end
+
+  # The process a task was started for: the first of its `$callers`, which a task names
+  # once it runs, as every task ending has.
+  defp caller(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> dictionary |> Keyword.get(:"$callers", []) |> List.first()
+      nil -> nil
+    end
+  end
+
+  # A turn's task finished: it sends the page its answer, then ends. Its `:DOWN` comes
+  # after that answer was sent, so the view's next round trip finds it taken.
+  defp finished({:turn, pid}) do
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    end
+  end
+
+  # A cell answered the batch in flight: a system message (`:sys`'s get_state, sent by hand
+  # so a cell that dies meanwhile is a `:DOWN`, not an exit) is answered after every
+  # message ahead of it, the batch among them, whose answer the page then holds.
+  defp finished({:cell, pid}) do
+    ref = Process.monitor(pid)
+    send(pid, {:system, {self(), ref}, :get_state})
+
+    receive do
+      {^ref, _state} -> Process.demonitor(ref, [:flush])
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
     end
 
     :ok
-  end
-
-  # A turn running, or a contained cell's process with a batch in flight.
-  defp busy?(page) do
-    page.turn != %{} or
-      Enum.any?(page.surfaces, fn {_name, held} ->
-        Enum.any?(held.cells, fn {_name, cell} ->
-          is_pid(cell.pid) and match?(%{run: %{inflight: seq}} when seq != nil, cell)
-        end)
-      end)
   end
 
   @doc false

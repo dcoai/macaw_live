@@ -66,15 +66,6 @@ defmodule Macaw.Live.PoolTest do
     {key, entry}
   end
 
-  # Round trips to the view until `ok?` holds, never a sleep.
-  defp until(fun, n \\ 100_000) do
-    cond do
-      fun.() -> :ok
-      n == 0 -> flunk("never held")
-      true -> until(fun, n - 1)
-    end
-  end
-
   defp fetched(name) do
     for {:requested, ^name, request} <- flush(:requested), do: request
   end
