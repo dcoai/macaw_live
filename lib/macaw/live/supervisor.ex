@@ -115,7 +115,11 @@ defmodule Macaw.Live.Supervisor do
 
     children =
       [
-        {Registry, keys: :unique, name: child(name, :registry)},
+        # Its meta holds the notification transport, read by name (spec/03 §7).
+        {Registry,
+         keys: :unique,
+         name: child(name, :registry),
+         meta: [notify: Keyword.fetch!(opts, :notify)]},
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},

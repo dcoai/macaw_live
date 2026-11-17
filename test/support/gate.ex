@@ -13,7 +13,9 @@ defmodule Macaw.Live.Test.Gate do
 
   @impl true
   def init({owner, opts}),
-    do: {:ok, %{owner: owner, held?: false, waiting: [], advance: opts[:advance]}}
+    do:
+      {:ok,
+       %{owner: owner, held?: false, waiting: [], advance: opts[:advance], answer: opts[:answer]}}
 
   @impl true
   def handle_call(:hold, _from, state), do: {:reply, :ok, %{state | held?: true}}
@@ -24,6 +26,15 @@ defmodule Macaw.Live.Test.Gate do
   end
 
   @impl true
+  # With `answer: {clock, ms}`, a held fetch answers after `ms` of the manual clock: the
+  # clock moved, then the fetch let go.
+  def handle_info({:fetching, name, pid}, %{held?: true, answer: {clock, ms}} = state) do
+    send(state.owner, {:held, name})
+    Macaw.Live.Clock.Manual.advance(clock, ms)
+    send(pid, :go)
+    {:noreply, %{state | answer: nil}}
+  end
+
   def handle_info({:fetching, name, pid}, %{held?: true} = state) do
     send(state.owner, {:held, name})
 
@@ -38,5 +49,30 @@ defmodule Macaw.Live.Test.Gate do
   def handle_info({:fetching, _name, pid}, state) do
     send(pid, :go)
     {:noreply, state}
+  end
+end
+
+defmodule Macaw.Live.Test.Listener do
+  @moduledoc false
+  # A process on any node that subscribes to a PubSub topic and forwards what it hears, so
+  # a test shows a notification crossing to a second node (spec/03 §7).
+  def start(pubsub, topic, reply_to), do: spawn(__MODULE__, :listen, [pubsub, topic, reply_to])
+
+  # A PubSub started on this node by a process that outlives the call that started it.
+  def host(pubsub, reply_to) do
+    spawn(fn ->
+      {:ok, _pid} = Phoenix.PubSub.Supervisor.start_link(name: pubsub)
+      send(reply_to, {:hosting, node()})
+      receive do: (:stop -> :ok)
+    end)
+  end
+
+  def listen(pubsub, topic, reply_to) do
+    :ok = Phoenix.PubSub.subscribe(pubsub, topic)
+    send(reply_to, {:listening, node()})
+
+    receive do
+      message -> send(reply_to, {:heard, node(), message})
+    end
   end
 end

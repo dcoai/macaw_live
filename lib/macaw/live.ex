@@ -232,6 +232,36 @@ defmodule Macaw.Live do
   end
 
   @doc """
+  Announces that a source's data changed (spec/03 §7), by the name the host maps it under
+  in its `sources:`, the one name a writer and a page share: every page of the supervisor
+  `live` reading that name refetches it, once for a burst within its debounce.
+
+      :ok = Macaw.Live.notify(MyApp.Macaw, "services")
+
+  `:ok`, or `{:error, faults}`: `{[:live], {:not_running, live}}`, `{[:name], {:type,
+  :string}}`, or `{[:notify], {:broadcast, reason}}` for a transport that answered an error.
+  """
+  @spec notify(atom(), String.t()) :: :ok | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def notify(live, name) do
+    faults =
+      if(Macaw.Live.Supervisor.running?(live), do: [], else: [{[:live], {:not_running, live}}]) ++
+        if is_binary(name), do: [], else: [{[:name], {:type, :string}}]
+
+    case faults do
+      [] ->
+        topic = Macaw.Live.Notify.topic(live, :source, name)
+
+        case Macaw.Live.Notify.broadcast(live, topic, {:macaw_live, :changed, name}) do
+          :ok -> :ok
+          {:error, reason} -> {:error, [{[:notify], {:broadcast, reason}}]}
+        end
+
+      faults ->
+        {:error, faults}
+    end
+  end
+
+  @doc """
   The runtime's present state (spec/01 §6): per surface its state values, and per cell its
   drawn state, crash reason, process, restarts and last sequence; the monitors' statuses by
   reader; the turn's state; the edges' sequences.

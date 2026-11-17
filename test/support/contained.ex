@@ -8,7 +8,7 @@ defmodule Macaw.Live.Test.Tally do
   # a delivery, a size or the render raise, with data in the message; its bound `mode`
   # makes a bound transition raise (`"raise"`), grow its heap without end (`"grow"`) or
   # never return (`"hang"`), or the render raise (`"render"`). Its slot's budget is its
-  # `budget` setting.
+  # `budget` setting, or with `per` set, `per` rows a pixel of its width.
   use Macaw.Component, name: "test.tally", kinds: [:content]
 
   alias Macaw.Live.Test.Reports
@@ -19,10 +19,14 @@ defmodule Macaw.Live.Test.Tally do
       "label" => %{type: :text, default: "Tally", bindable: true},
       "mode" => %{type: :text, default: "ok", bindable: true},
       "fail" => %{type: :text, default: "none"},
-      "budget" => %{type: :number, default: 1_000, bindable: true}
+      "budget" => %{type: :number, default: 1_000, bindable: true},
+      "per" => %{type: :number, default: 0}
     }
 
   @impl true
+  def budget(_slot, %{"per" => per}, {width, _height}, _context) when per > 0,
+    do: max(trunc(width * per), 1)
+
   def budget(_slot, settings, _size, _context), do: trunc(settings["budget"])
 
   @impl true

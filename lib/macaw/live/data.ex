@@ -218,15 +218,41 @@ defmodule Macaw.Live.Data do
 
   defp signature(reader), do: reader
 
-  # A reader of the same monitor asks its new request; any other leaves and joins.
+  # A reader of the same monitor asks its new request, but for a narrower budget alone,
+  # which it reduces to from what its monitor holds, fetching nothing (spec/03 §10); any
+  # other leaves and joins.
   defp moved(page, keys, surface, held, before, reader) do
-    if monitored?(held, before) and monitored?(held, reader) and
-         key_of(held, before) == key_of(held, reader) do
-      asked(page, keys, surface, held, reader)
-    else
-      page = drop(page, surface, held, before)
-      put({page, keys}, surface, held, reader)
+    same? =
+      monitored?(held, before) and monitored?(held, reader) and
+        key_of(held, before) == key_of(held, reader)
+
+    cond do
+      same? and narrower?(page, held, reader) -> {page, keys}
+      same? -> asked(page, keys, surface, held, reader)
+      true -> replaced(page, keys, surface, held, before, reader)
     end
+  end
+
+  # Whether a reader's request moved only to a budget its monitor's ask already covers.
+  defp narrower?(page, held, %{reader: {_kind, _name, request}} = reader) do
+    with {:ok, monitor} <- Map.fetch(page.monitors, key_of(held, reader)),
+         %{ask: asked} <- monitor.readers[reader_name(held, reader)] do
+      new = ask(request)
+
+      Map.delete(asked, :budget) == Map.delete(new, :budget) and
+        covers?(asked.budget, new.budget)
+    else
+      _other -> false
+    end
+  end
+
+  defp covers?(nil, _budget), do: true
+  defp covers?(_held, nil), do: false
+  defp covers?(held, budget), do: budget <= held
+
+  defp replaced(page, keys, surface, held, before, reader) do
+    page = drop(page, surface, held, before)
+    put({page, keys}, surface, held, reader)
   end
 
   defp put({page, keys}, surface, held, reader) do
@@ -428,12 +454,56 @@ defmodule Macaw.Live.Data do
       {:ok, monitor} ->
         status = Map.get(Monitor.status(monitor), name, :loading)
         delivery = Map.get(Monitor.deliveries(monitor), name)
-        {status, delivery && clamped(delivery, reader)}
+        {status, delivery && delivery |> budgeted(held, reader) |> clamped(reader)}
 
       :error ->
         {:loading, nil}
     end
   end
+
+  # A delivery its monitor finished at a budget wider than the reader now asks, reduced to
+  # the reader's own (a narrower budget is reduced from what is held, never fetched).
+  defp budgeted(delivery, held, %{reader: {_kind, _name, %Request{budget: budget}}} = reader)
+       when is_integer(budget) do
+    if rows(delivery) > budget do
+      case Finish.reduce(delivery, slot_description(held, reader).schema, budget) do
+        {:ok, reduced} -> reduced
+        {:error, _faults} -> delivery
+      end
+    else
+      delivery
+    end
+  end
+
+  defp budgeted(delivery, _held, _reader), do: delivery
+
+  defp rows(%Delivery{rows: %Table{} = table}), do: Table.size(table)
+  defp rows(%Delivery{rows: rows}) when is_list(rows), do: length(rows)
+  defp rows(_delivery), do: 0
+
+  @doc false
+  # A reader's budget at its cell's measured size (spec/03 §10): the component's budget in
+  # the cell's context at that size, clamped to the ceiling, the clamp marked; a cell not
+  # measured keeps the budget at its declared size.
+  @spec sized(map(), map()) :: map()
+  def sized(held, %{cell: cell, reader: {kind, name, request}} = reader)
+      when kind in [:source, :derived] do
+    with {:ok, size} <- Map.fetch(held.sizes, cell),
+         {:ok, built} <- Map.fetch(held.cells, cell),
+         %{context: context, settings: settings} <- built_assigns(built),
+         {:ok, rows} <-
+           Macaw.Component.budget(built.module, reader.slot, settings, %{context | size: size}),
+         {:ok, {rows, clamped}} <- Finish.ceiling(rows, host: held.env[:ceiling]) do
+      %{reader | reader: {kind, name, %{request | budget: rows}}, clamped: clamped}
+    else
+      _unmeasured -> reader
+    end
+  end
+
+  def sized(_held, reader), do: reader
+
+  defp built_assigns(%{run: %{inputs: %{assigns: assigns}}}), do: assigns
+  defp built_assigns(%{assigns: assigns}), do: assigns
 
   # A slot bound to a state source, delivered from it: one row, `%{name => value}`, and no
   # rows while the value is `nil` (macaw spec/03 §1.4), as `fetch/2` delivers it.

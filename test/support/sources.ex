@@ -5,13 +5,23 @@ defmodule Macaw.Live.Test.Rows do
   # tells the gate it is fetching and waits for `:go`, so a test holds a fetch open without
   # a sleep. It pushes unless `push: false`: a subscription answers a reference and the
   # source never sends of its own, so a live page fetches it once and polls nothing, and a
-  # test pushes to the page itself (spec/03 §2, §4). With `push: false` it is pulled.
+  # test pushes to the page itself (spec/03 §2, §4). With `push: false` it is pulled; with
+  # `budget: false` it honors no budget, so the runtime reduces it; with `switch:`, an Agent
+  # holding `nil`, `:error` or `:raise`, a test makes it fail and recover.
   @behaviour Macaw.Data.Source
 
   alias Macaw.Data.{Delivery, Schema}
   alias Macaw.Data.Source.Description
 
-  defstruct rows: [], params: %{}, notify: nil, gate: nil, name: "rows", push: true, fail: nil
+  defstruct rows: [],
+            params: %{},
+            notify: nil,
+            gate: nil,
+            name: "rows",
+            push: true,
+            fail: nil,
+            budget: true,
+            switch: nil
 
   @schema Schema.new!(%{
             "t" => %{type: :time},
@@ -25,7 +35,8 @@ defmodule Macaw.Live.Test.Rows do
       Description.new(
         schema: @schema,
         params: source.params,
-        supports: if(source.push, do: [:budget, :push], else: [:budget])
+        supports:
+          if(source.budget, do: [:budget], else: []) ++ if(source.push, do: [:push], else: [])
       )
 
   @impl true
@@ -55,7 +66,10 @@ defmodule Macaw.Live.Test.Rows do
       receive do: (:go -> :ok)
     end
 
-    case source.fail do
+    # A switch (an Agent) a test flips makes the source fail and recover.
+    fail = if source.switch, do: Agent.get(source.switch, & &1), else: source.fail
+
+    case fail do
       :raise -> raise ArgumentError, "a fetch that crashes"
       :error -> {:error, :failing}
       nil -> delivered(source, request)
@@ -63,7 +77,10 @@ defmodule Macaw.Live.Test.Rows do
   end
 
   defp delivered(source, request) do
-    rows = if request.budget, do: Enum.take(source.rows, request.budget), else: source.rows
+    rows =
+      if request.budget && source.budget,
+        do: Enum.take(source.rows, request.budget),
+        else: source.rows
 
     Delivery.new(rows,
       types: %{"t" => :time, "v" => :number, "host" => :category},
@@ -76,4 +93,60 @@ defmodule Macaw.Live.Test.Rows do
   def rows(n, at \\ ~U[2026-11-16 12:00:00Z]) do
     for i <- 1..n, do: %{"t" => at, "v" => i * 1.0, "host" => "h#{i}"}
   end
+end
+
+defmodule Macaw.Live.Test.Answer do
+  @moduledoc false
+  # A source answering as it is told, for drawn states (spec/03 §8): `{:rows, n}`, `{:capped,
+  # n}`, `{:stale, n}` (served so), `{:reduced, n}` (`reduced_by: :source`) or `:error`. It
+  # pushes, so a live page fetches it once.
+  @behaviour Macaw.Data.Source
+
+  alias Macaw.Data.{Delivery, Schema}
+  alias Macaw.Data.Source.Description
+
+  defstruct answer: {:rows, 1}, name: "answer"
+
+  @schema Schema.new!(%{
+            "t" => %{type: :time},
+            "v" => %{type: :number},
+            "host" => %{type: :category, identity: true}
+          })
+
+  @impl true
+  def describe(%__MODULE__{}, _context),
+    do:
+      Description.new(
+        schema: @schema,
+        supports: [:push],
+        params: %{"agg" => %{type: :category, values: ["max", "mean"], default: "mean"}}
+      )
+
+  @impl true
+  def fetch(%__MODULE__{answer: :error}, _request), do: {:error, :failing}
+
+  def fetch(%__MODULE__{answer: {kind, n}}, request) do
+    rows = if n == 0, do: [], else: Macaw.Live.Test.Rows.rows(n)
+
+    served =
+      [params: request.params] ++
+        case kind do
+          :rows -> []
+          :capped -> [capped: true]
+          :stale -> [stale: true]
+          :reduced -> [reduced_by: :source]
+        end
+
+    Delivery.new(rows,
+      types: %{"t" => :time, "v" => :number, "host" => :category},
+      schema: Schema.version(@schema),
+      served: served
+    )
+  end
+
+  @impl true
+  def subscribe(%__MODULE__{}, _owner), do: {:ok, make_ref()}
+
+  @impl true
+  def unsubscribe(%__MODULE__{}, _ref), do: :ok
 end

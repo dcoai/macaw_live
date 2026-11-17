@@ -252,7 +252,7 @@ defmodule Macaw.Live.Pulse do
 
     case Macaw.Surface.readers(validated, env) do
       {:ok, readers} ->
-        fresh = Data.by_cell(readers)
+        fresh = readers |> Enum.map(&Data.sized(held, &1)) |> Data.by_cell()
 
         {page, keys} =
           Enum.reduce(names, {page, MapSet.new()}, fn cell, {page, keys} ->
@@ -637,6 +637,36 @@ defmodule Macaw.Live.Pulse do
   end
 
   @doc false
+  # A notification of a source's change by its host name (spec/03 §7): each monitor of that
+  # name marks a pulse that refetches every pool of it, so a burst within the debounce
+  # costs one refetch.
+  @spec notified(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def notified(socket, name) do
+    page = Page.get(socket)
+    keys = for {{^name, _digest} = key, _monitor} <- page.monitors, do: key
+    Enum.reduce(keys, socket, &mark(&2, {:refetch, &1}))
+  end
+
+  @doc false
+  # The page subscribed to the change notifications of each source name its monitors read,
+  # and unsubscribed from those no monitor reads any more (spec/03 §7).
+  @spec topics(Page.t()) :: Page.t()
+  def topics(%Page{config: []} = page), do: page
+
+  def topics(page) do
+    live = Keyword.fetch!(page.config, :live)
+    wanted = for {{name, _digest}, _monitor} <- page.monitors, into: MapSet.new(), do: name
+
+    for name <- MapSet.difference(wanted, page.topics),
+        do: Macaw.Live.Notify.subscribe(live, Macaw.Live.Notify.topic(live, :source, name))
+
+    for name <- MapSet.difference(page.topics, wanted),
+        do: Macaw.Live.Notify.unsubscribe(live, Macaw.Live.Notify.topic(live, :source, name))
+
+    %{page | topics: wanted}
+  end
+
+  @doc false
   # The pushes kept while a turn ran, handed to the monitors that now hold their
   # subscriptions; kept still while another turn runs, dropped once none does.
   @spec early(Page.t()) :: Page.t()
@@ -792,7 +822,7 @@ defmodule Macaw.Live.Pulse do
         end)
 
       page = %{page | surfaces: Map.put(page.surfaces, surface, new_held)}
-      page = unscheduled(page)
+      page = page |> unscheduled() |> topics()
       Page.put(socket, Enum.reduce(keys, page, &tick(&2, &1)))
     else
       Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, new_held)})

@@ -17,6 +17,7 @@ defmodule Macaw.Live.Page do
   | `waiting` | the cells whose slots were asked, rendered once their monitors' turns answer (spec/03 §3) |
   | `due` | each monitor's next due tick, its monotonic ms and timer (spec/03 §2) |
   | `early` | the pushes of a subscription a running turn made, kept until it answers (spec/03 §4) |
+  | `topics` | the source names whose change notifications the page hears (spec/03 §7) |
   | `instances` | each mounted cell's instance id to its surface and cell |
   | `processes` | each contained cell process's monitor to its instance (spec/02 §5) |
   | `now` | the instant of the last pulse (spec/01 §7) |
@@ -37,6 +38,7 @@ defmodule Macaw.Live.Page do
             waiting: %{},
             due: %{},
             early: [],
+            topics: MapSet.new(),
             instances: %{},
             processes: %{},
             now: nil,
@@ -77,7 +79,8 @@ defmodule Macaw.Live.Page do
           order: [String.t()],
           cells: %{String.t() => cell()},
           positions: %{String.t() => non_neg_integer()},
-          derived: MapSet.t()
+          derived: MapSet.t(),
+          sizes: %{String.t() => {number(), number()}}
         }
 
   @type t :: %__MODULE__{
@@ -91,6 +94,7 @@ defmodule Macaw.Live.Page do
           waiting: %{{String.t(), String.t()} => true},
           due: %{term() => {integer(), reference(), reference()}},
           early: [tuple()],
+          topics: MapSet.t(),
           instances: %{String.t() => {String.t(), String.t()}},
           processes: %{reference() => String.t()},
           now: DateTime.t() | nil,
@@ -146,6 +150,7 @@ defmodule Macaw.Live.Page do
     Enum.each(held.cells, fn {_name, cell} -> Contained.stop(cell, held) end)
     page = page |> Data.leave(name, held, held.order) |> Data.leave_engine(name, held)
     page = Pulse.unscheduled(%{page | derived: Map.delete(page.derived, name)})
+    page = Pulse.topics(page)
     waiting = for {{s, _c} = at, true} <- page.waiting, s != name, into: %{}, do: {at, true}
     page = %{page | waiting: waiting}
     instances = for {i, {s, _c} = at} <- page.instances, s != name, into: %{}, do: {i, at}
@@ -188,7 +193,8 @@ defmodule Macaw.Live.Page do
         positions: validated.order |> Enum.with_index() |> Map.new(),
         cells: %{},
         now: now,
-        derived: Macaw.Live.Env.derived(env)
+        derived: Macaw.Live.Env.derived(env),
+        sizes: %{}
       }
 
       {page, fetched} =
@@ -216,7 +222,7 @@ defmodule Macaw.Live.Page do
     page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
     page = Turn.await(page, MapSet.to_list(keys), deadline)
     page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
-    page = Pulse.shown_engine(Pulse.early(page), name)
+    page = page |> Pulse.early() |> Pulse.shown_engine(name) |> Pulse.topics()
     {page, Data.entries(page, held, held.order)}
   end
 
@@ -521,6 +527,15 @@ defmodule Macaw.Live.Page do
     end
   end
 
+  # A writer's notification that a source's data changed (spec/03 §7): every pool of it
+  # refetched in a data pulse.
+  def handle_info({:macaw_live, :changed, name}, socket) when is_binary(name) do
+    case get(socket) do
+      %__MODULE__{} -> {:halt, Pulse.notified(socket, name)}
+      nil -> {:cont, socket}
+    end
+  end
+
   # The first wait's bound, passed after the mount stopped waiting.
   def handle_info({:macaw_live, :first_wait, _token}, socket), do: {:halt, socket}
 
@@ -618,6 +633,32 @@ defmodule Macaw.Live.Page do
       end)
     )
   end
+
+  @doc false
+  # A cell's measured size from the client (spec/03 §10, spec/05 §7): its readers'
+  # budgets recomputed at it, each moved one asked of its monitor (a budget-honoring source
+  # fetching again, another finished from its holding, a narrower one reduced without a
+  # fetch), clamped to the ceiling, and a contained cell's heap limit raised at once. An
+  # instance the page doesn't hold, or a size that isn't two positive numbers, changes
+  # nothing.
+  @spec measured(Phoenix.LiveView.Socket.t(), String.t(), term()) :: Phoenix.LiveView.Socket.t()
+  def measured(socket, instance, {width, height} = size)
+      when is_number(width) and width > 0 and is_number(height) and height > 0 do
+    page = get(socket)
+
+    case Map.fetch(page.instances, instance) do
+      {:ok, {surface, cell}} ->
+        held = Map.fetch!(page.surfaces, surface)
+        held = %{held | sizes: Map.put(held.sizes, cell, size)}
+        socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+        Pulse.ask(socket, surface, [cell])
+
+      :error ->
+        socket
+    end
+  end
+
+  def measured(socket, _instance, _size), do: socket
 
   @doc false
   # Each contained cell's heap limit derived again from the surface's readers (spec/02 §6),

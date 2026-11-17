@@ -43,6 +43,15 @@ defmodule Macaw.Live.Test.Fixtures do
         {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
       "events" =>
         {%Rows{rows: Rows.rows(2), notify: opts[:notify], name: "events", push: push}, nil},
+      "plain" =>
+        {%Rows{
+           rows: Rows.rows(2_000),
+           notify: opts[:notify],
+           name: "plain",
+           push: push,
+           budget: false,
+           switch: opts[:switch]
+         }, nil},
       "metrics" =>
         {%Rows{
            rows: Rows.rows(Keyword.get(opts, :metrics, 4)),
@@ -51,12 +60,20 @@ defmodule Macaw.Live.Test.Fixtures do
            gate: opts[:gate],
            name: "metrics",
            push: push,
-           fail: opts[:fail]
+           fail: opts[:fail],
+           switch: opts[:switch]
          }, nil}
     }
   end
 
-  @source_options [:notify, :gate, :push, :fail, :metrics]
+  @source_options [:notify, :gate, :push, :fail, :metrics, :switch]
+
+  # The fixtures' sources answering as told (`Macaw.Live.Test.Answer`), by name.
+  def answers(answers) do
+    for {name, answer} <- answers,
+        into: %{},
+        do: {name, {%Macaw.Live.Test.Answer{answer: answer, name: name}, nil}}
+  end
 
   # The surface each fixture names, by its name.
   def name({fixture, name}) when is_atom(fixture), do: name
@@ -140,6 +157,19 @@ defmodule Macaw.Live.Test.Fixtures do
         {"test.label",
          name: "picker",
          actions: [%{on: "pick", set: "window", value: {:event, [:value, "window"]}}]}
+      ]
+    )
+  end
+
+  # Two contained tallies whose budgets follow their width, one over a source honoring a
+  # budget (metrics, its `metrics:` rows) and one over one that doesn't (plain), and a count
+  # over plain.
+  def surface(:sized, name) do
+    Surface.build!(name,
+      cells: [
+        {"test.tally", name: "honors", source: "metrics", settings: %{"per" => 0.5}},
+        {"test.tally", name: "finishes", source: "plain", settings: %{"per" => 0.5}},
+        {"test.count", name: "count", source: "plain", settings: %{"label" => "Plain"}}
       ]
     )
   end
@@ -308,14 +338,15 @@ defmodule Macaw.Live.Test.Fixtures do
   def mount(fixture, live, _params, overrides) do
     # A board of `n` items is named in the session, which a cookie carries, and built here.
     sources =
-      case Keyword.fetch(overrides, :board) do
-        {:ok, n} -> board_sources(n)
-        :error -> sources(Keyword.take(overrides, @source_options))
+      case {Keyword.fetch(overrides, :board), Keyword.fetch(overrides, :answers)} do
+        {{:ok, n}, _answers} -> board_sources(n)
+        {:error, {:ok, answers}} -> answers(answers)
+        {:error, :error} -> sources(Keyword.take(overrides, @source_options))
       end
 
     env =
       [live: live, sources: sources, registry: registry(), ceiling: 1_000]
-      |> Keyword.merge(Keyword.drop(overrides, [:board | @source_options]))
+      |> Keyword.merge(Keyword.drop(overrides, [:board, :answers | @source_options]))
       |> persistence()
 
     # An engine is built here: a session carries the overrides as data.
