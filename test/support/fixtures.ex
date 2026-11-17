@@ -12,7 +12,13 @@ defmodule Macaw.Live.Test.Fixtures do
 
   def now, do: @now
 
-  def registry, do: Macaw.Registry.new!([Macaw.Builtin, Macaw.Live.Test.Package])
+  def registry,
+    do:
+      Macaw.Registry.new!([
+        Macaw.Builtin,
+        Macaw.Live.Test.Package,
+        Macaw.Live.Test.ContainedPackage
+      ])
 
   def rows,
     do:
@@ -103,6 +109,54 @@ defmodule Macaw.Live.Test.Fixtures do
            actions: [%{on: "pick", set: "label", value: {:event, [:value, "label"]}}]}
         ] ++
           for(i <- 1..9, do: {"test.label", name: "c#{i}", settings: %{"label" => "cell #{i}"}})
+    )
+  end
+
+  # Two contained cells, one bound to two states and one bound to none, beside a pure cell
+  # whose pick sets them.
+  def surface(:contained, name) do
+    Surface.build!(name,
+      state: %{
+        "label" => %{type: :text, initial: "Hello"},
+        "mode" => %{type: :text, initial: "ok"}
+      },
+      cells: [
+        {"test.tally",
+         name: "tally",
+         source: "services",
+         settings: %{"label" => {:state, "label"}, "mode" => {:state, "mode"}}},
+        {"test.tally", name: "other", source: "metrics", settings: %{"label" => "Other"}},
+        {"test.label",
+         name: "picker",
+         settings: %{"label" => {:state, "label"}},
+         actions: [
+           %{on: "pick", set: "label", value: {:event, [:value, "label"]}},
+           %{on: "pick", set: "mode", value: {:event, [:value, "mode"]}}
+         ]}
+      ]
+    )
+  end
+
+  # A contained component keeping its drawing as binaries, their size bound to a state.
+  def surface(:pieces, name) do
+    Surface.build!(name,
+      state: %{"bytes" => %{type: :number, initial: 100}},
+      cells: [
+        {"test.pieces",
+         name: "pieces", source: "services", settings: %{"bytes" => {:state, "bytes"}}}
+      ]
+    )
+  end
+
+  # Contained components raising in init, a delivery, a size and the render, beside one
+  # that draws.
+  def surface(:contained_crash, name) do
+    Surface.build!(name,
+      cells:
+        for(
+          fail <- ~w(init delivery size render),
+          do: {"test.tally", name: fail, source: "services", settings: %{"fail" => fail}}
+        ) ++ [{"test.tally", name: "draws", source: "services", settings: %{"label" => "Still"}}]
     )
   end
 

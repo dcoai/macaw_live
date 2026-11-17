@@ -66,23 +66,63 @@ defmodule Macaw.Live.Test.Host do
   end
 
   @doc false
-  # The view settled: every turn it runs answered and every update it sent its components
-  # applied and pushed, so the next render(view) shows them. Each step is a round trip to
-  # the view's process, never a sleep: a running turn is asked again until it has answered.
-  def settle(view), do: settle(view, 10_000)
+  # The view settled: every turn it runs answered, every batch in flight to a contained
+  # cell answered, and every update it sent its components applied and pushed, so the
+  # next render(view) shows them. Each step is a round trip to the view's process, never a
+  # sleep: a running turn or a busy cell is asked again until it has answered.
+  def settle(view), do: settle(view, 100_000)
 
   defp settle(view, 0), do: raise("#{inspect(view.pid)} never settled")
 
   defp settle(view, n) do
-    case ask(view, &Macaw.Live.Page.get(&1).turn) do
-      nil ->
-        # Its updates to components are in its mailbox ahead of this round trip.
-        _ = :sys.get_state(view.pid)
-        :ok
-
-      _turn ->
-        settle(view, n - 1)
+    if ask(view, &busy?(Macaw.Live.Page.get(&1))) do
+      settle(view, n - 1)
+    else
+      # Its updates to components are in its mailbox ahead of this round trip.
+      _ = :sys.get_state(view.pid)
+      :ok
     end
+  end
+
+  @doc false
+  # The view's turns answered, with its contained cells left as they are.
+  def settle_turns(view), do: settle_turns(view, 100_000)
+
+  defp settle_turns(view, 0), do: raise("#{inspect(view.pid)} never settled")
+
+  defp settle_turns(view, n) do
+    case ask(view, &Macaw.Live.Page.get(&1).turn) do
+      nil -> _ = :sys.get_state(view.pid)
+      _turn -> settle_turns(view, n - 1)
+    end
+
+    :ok
+  end
+
+  # A turn running, or a contained cell's process with a batch in flight.
+  defp busy?(page) do
+    page.turn != nil or
+      Enum.any?(page.surfaces, fn {_name, held} ->
+        Enum.any?(held.cells, fn {_name, cell} ->
+          is_pid(cell.pid) and match?(%{run: %{inflight: seq}} when seq != nil, cell)
+        end)
+      end)
+  end
+
+  @doc false
+  # The cell process of `instance` the view's page holds.
+  def cell_pid(view, instance) do
+    page = page(view)
+    {surface, name} = Map.fetch!(page.instances, instance)
+    page.surfaces[surface].cells[name].pid
+  end
+
+  @doc false
+  # The page's cell of `instance`.
+  def cell(view, instance) do
+    page = page(view)
+    {surface, name} = Map.fetch!(page.instances, instance)
+    page.surfaces[surface].cells[name]
   end
 
   @doc false

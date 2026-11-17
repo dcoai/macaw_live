@@ -14,6 +14,7 @@ defmodule Macaw.Live.Page do
   | `turn` | the running turn, its waiting marks, or `nil` (spec/03 §2.1) |
   | `pulse` | the marks waiting for the next pulse and its timer (spec/03 §3) |
   | `instances` | each mounted cell's instance id to its surface and cell |
+  | `processes` | each contained cell process's monitor to its instance (spec/02 §5) |
   | `now` | the instant of the last pulse (spec/01 §7) |
 
   **It holds no copy of a value another place holds:** a state's values are its
@@ -27,6 +28,7 @@ defmodule Macaw.Live.Page do
             turn: nil,
             pulse: nil,
             instances: %{},
+            processes: %{},
             now: nil,
             params: %{},
             params_done: false,
@@ -34,8 +36,10 @@ defmodule Macaw.Live.Page do
 
   @typedoc """
   A cell as the page holds it: its name, instance, module, kind and classes, the assigns it
-  last rendered (proved, or tried and failed), the outcome of that proof, the sequence its
-  component last took, and for a contained cell its process and restarts.
+  last rendered (proved, or tried and failed), the outcome of that proof (`:loading` for a
+  contained cell whose process has not answered yet), the sequence its component last took,
+  and for a contained cell its pending inputs, its process, its restarts and its `run`, the
+  page's side of the process (spec/02 §3).
   """
   @type cell :: %{
           name: String.t(),
@@ -44,11 +48,12 @@ defmodule Macaw.Live.Page do
           kind: atom(),
           classes: String.t(),
           assigns: map(),
-          drawn: :ok | {:crashed, term()},
+          drawn: :ok | :loading | {:crashed, term()},
           seq: non_neg_integer(),
           pending: term(),
           pid: pid() | nil,
-          restarts: non_neg_integer()
+          restarts: non_neg_integer(),
+          run: map() | nil
         }
 
   @typedoc "One mounted surface as the page holds it."
@@ -58,7 +63,8 @@ defmodule Macaw.Live.Page do
           env: keyword(),
           readers: [map()],
           order: [String.t()],
-          cells: %{String.t() => cell()}
+          cells: %{String.t() => cell()},
+          positions: %{String.t() => non_neg_integer()}
         }
 
   @type t :: %__MODULE__{
@@ -69,6 +75,7 @@ defmodule Macaw.Live.Page do
           turn: term(),
           pulse: term(),
           instances: %{String.t() => {String.t(), String.t()}},
+          processes: %{reference() => String.t()},
           now: DateTime.t() | nil,
           params: map(),
           params_done: boolean(),
@@ -76,6 +83,8 @@ defmodule Macaw.Live.Page do
         }
 
   @key :macaw_live
+
+  alias Macaw.Live.Page.Contained
 
   @doc false
   # The page a socket holds, or `nil` for one the runtime never mounted.
@@ -95,20 +104,48 @@ defmodule Macaw.Live.Page do
           into: page.instances,
           do: {instance, {name, cell}}
 
-    %{page | surfaces: Map.put(page.surfaces, name, surface), instances: instances}
+    processes =
+      for {_cell, %{run: %{ref: ref}, instance: instance}} <- surface.cells,
+          is_reference(ref),
+          into: page.processes,
+          do: {ref, instance}
+
+    %{
+      page
+      | surfaces: Map.put(page.surfaces, name, surface),
+        instances: instances,
+        processes: processes
+    }
   end
 
   @doc false
-  # A surface removed, with its instances.
+  # A surface removed, with its instances, its contained cells' processes stopped.
   @spec drop_surface(t(), String.t()) :: t()
   def drop_surface(%__MODULE__{} = page, name) do
+    held = Map.fetch!(page.surfaces, name)
+    Enum.each(held.cells, fn {_name, cell} -> Contained.stop(cell, held) end)
     instances = for {i, {s, _c} = at} <- page.instances, s != name, into: %{}, do: {i, at}
-    %{page | surfaces: Map.delete(page.surfaces, name), instances: instances}
+
+    processes =
+      for {ref, instance} <- page.processes,
+          Map.has_key?(instances, instance),
+          into: %{},
+          do: {ref, instance}
+
+    %{
+      page
+      | surfaces: Map.delete(page.surfaces, name),
+        instances: instances,
+        processes: processes
+    }
   end
 
   @doc false
   # A surface fetched once with `Macaw.Surface.fetch/2` at `now`, its readers and chrome,
-  # and every cell built and proved (spec/01 §2 step 4, §3.3): `{:ok, surface, chrome}`.
+  # and every cell built (spec/01 §2 step 4, §3.3): `{:ok, surface, chrome}`. Before the
+  # socket connects every cell is proved; connected, each contained cell's process is
+  # started with its inputs as its first batch and drawn `loading` until it answers
+  # (spec/02 §1, spec/03 §9).
   @spec build(Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
           {:ok, map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def build(validated, state, env, now) do
@@ -124,13 +161,66 @@ defmodule Macaw.Live.Page do
         env: env,
         readers: readers,
         order: validated.order,
+        positions: validated.order |> Enum.with_index() |> Map.new(),
         cells: %{},
         now: now
       }
 
-      with {:ok, cells} <- proved(held, fetched, validated.order, now) do
-        {:ok, %{held | cells: Map.new(cells, &{&1.name, &1})}, chrome}
+      {processes, rest} =
+        if env[:mode] == :live,
+          do: Enum.split_with(validated.order, &contained?(validated, &1)),
+          else: {[], validated.order}
+
+      with {:ok, proved} <- proved(held, fetched, rest, now),
+           {:ok, started} <- started(held, fetched, processes, now) do
+        cells = Map.new(proved ++ started, &{&1.name, &1})
+        {:ok, %{held | cells: cells}, chrome}
       end
+    end
+  end
+
+  # The named contained cells of a connected mount, each with its process started on its
+  # inputs and drawn `loading` until its first proved value (spec/02 §1).
+  defp started(_held, _fetched, [], _now), do: {:ok, []}
+
+  defp started(held, fetched, names, now) do
+    with {:ok, specs} <- specs(held, fetched, names, now, true) do
+      {:ok,
+       Enum.map(specs, fn spec ->
+         inputs =
+           Contained.inputs(held.validated, values(held), spec, Map.fetch!(fetched, spec.name))
+
+         cell = %{
+           outcome(held, spec, {:ok, spec.assigns})
+           | drawn: :loading,
+             run: Contained.run(inputs)
+         }
+
+         Contained.start(cell, held, limit(held, spec.name))
+       end)}
+    end
+  end
+
+  defp values(held), do: Macaw.State.values(held.state)
+
+  # Each named cell as `Macaw.Surface.cell/4` builds it, one cell's input at that cell's
+  # cost (spec/07 §6): `{:ok, [spec]}` in the order named. A contained cell is built without
+  # its value (`values:`), which its proof or its process builds.
+  defp specs(held, fetched, names, now, contained) do
+    renv = render_env(held.env, held.state, now)
+    validated = held.validated
+
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, specs} ->
+      env = if contained, do: Keyword.put(renv, :values, %{name => nil}), else: renv
+
+      case Macaw.Surface.cell(validated, name, fetched, env) do
+        {:ok, spec} -> {:cont, {:ok, [spec | specs]}}
+        {:error, faults} -> {:halt, {:error, faults}}
+      end
+    end)
+    |> case do
+      {:ok, specs} -> {:ok, Enum.reverse(specs)}
+      {:error, faults} -> {:error, faults}
     end
   end
 
@@ -161,47 +251,53 @@ defmodule Macaw.Live.Page do
   # The named cells of a held surface built from `fetched` at `now` and proved, each in a
   # process of its own and several at once (spec/01 §3.3): `{:ok, [cell]}` in the order
   # named, each with its proved assigns or its crash. The page's process builds only what
-  # runs no component code: a contained cell's value is built in its proof, as render/3
-  # builds it, by its transitions over `fetched` (spec/02 builds it in the cell's process).
-  # A cell whose assigns equal the ones it last tried keeps its outcome and is not proved
-  # again (spec/01 §3.3: the same assigns would fail the same way).
+  # runs no component code: a contained cell's value is built in its proof by
+  # `Macaw.Live.Proof.contained/4`'s path, as render/3 builds it. A pure cell whose assigns
+  # equal the ones it last tried keeps its outcome and is not proved again (spec/01 §3.3:
+  # the same assigns would fail the same way).
   @spec proved(map(), map(), [String.t()], DateTime.t()) ::
           {:ok, [cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def proved(_held, _fetched, [], _now), do: {:ok, []}
+
   def proved(held, fetched, names, now) do
-    renv = render_env(held.env, held.state, now)
     validated = held.validated
-    contained = for name <- names, contained?(validated, name), into: %{}, do: {name, nil}
+    {contained, pure} = Enum.split_with(names, &contained?(validated, &1))
 
-    with {:ok, specs} <-
-           Macaw.Surface.cells(validated, fetched, Keyword.put(renv, :values, contained)) do
-      wanted = MapSet.new(names)
-      specs = Enum.filter(specs, &MapSet.member?(wanted, &1.name))
-
+    with {:ok, pure_specs} <- specs(held, fetched, pure, now, false),
+         {:ok, contained_specs} <- specs(held, fetched, contained, now, true) do
       {tried, untried} =
-        Enum.split_with(specs, fn spec ->
+        Enum.split_with(pure_specs, fn spec ->
           case Map.fetch(held.cells, spec.name) do
-            {:ok, cell} -> cell.assigns == spec.assigns and not Map.has_key?(contained, spec.name)
+            {:ok, cell} -> cell.assigns == spec.assigns
             :error -> false
           end
         end)
 
-      outcomes =
-        untried
-        |> Enum.map(fn spec ->
-          {spec.name, thunk(spec, Map.has_key?(contained, spec.name), validated, fetched, renv),
-           proof_opts(held, spec.name)}
-        end)
-        |> Macaw.Live.Proof.many(tasks(held.env))
-        |> Map.new()
+      values = values(held)
 
-      cells =
-        Enum.map(specs, fn spec ->
-          if spec in tried,
-            do: Map.fetch!(held.cells, spec.name),
-            else: outcome(held, spec, Map.fetch!(outcomes, spec.name))
-        end)
+      proofs =
+        Enum.map(untried, &{&1.name, thunk(&1), proof_opts(held, &1.name)}) ++
+          Enum.map(contained_specs, fn spec ->
+            inputs = Contained.inputs(validated, values, spec, Map.fetch!(fetched, spec.name))
+            {spec.name, contained_thunk(held, spec, inputs), proof_opts(held, spec.name)}
+          end)
 
-      {:ok, cells}
+      outcomes = proofs |> Macaw.Live.Proof.many(tasks(held.env)) |> Map.new()
+
+      built =
+        Map.new(tried, &{&1.name, Map.fetch!(held.cells, &1.name)})
+        |> Map.merge(
+          Map.new(untried, &{&1.name, outcome(held, &1, Map.fetch!(outcomes, &1.name))})
+        )
+        |> Map.merge(
+          Map.new(contained_specs, fn spec ->
+            inputs = Contained.inputs(validated, values, spec, Map.fetch!(fetched, spec.name))
+            cell = outcome(held, spec, Map.fetch!(outcomes, spec.name))
+            {spec.name, %{cell | run: Contained.run(inputs)}}
+          end)
+        )
+
+      {:ok, Enum.map(names, &Map.fetch!(built, &1))}
     end
   end
 
@@ -210,19 +306,27 @@ defmodule Macaw.Live.Page do
 
   # A pure cell's proof renders its assigns; a contained cell's builds its value by
   # render/3's path and renders it, answering the assigns it rendered.
-  defp thunk(spec, false, _validated, _fetched, _renv) do
+  defp thunk(spec) do
     fn ->
       spec.module.render(spec.kind, spec.assigns) |> Phoenix.HTML.Safe.to_iodata()
       spec.assigns
     end
   end
 
-  defp thunk(spec, true, validated, fetched, renv) do
+  defp contained_thunk(held, spec, inputs) do
+    work =
+      Macaw.Live.Proof.contained_thunk(spec.module, spec.kind, %{
+        settings: Map.fetch!(held.validated.cells, spec.name).settings,
+        context: spec.assigns.context,
+        deliveries: inputs.deliveries,
+        bound: Contained.first(inputs).bound,
+        size: inputs.size,
+        assigns: inputs.assigns
+      })
+
     fn ->
-      {:ok, specs} = Macaw.Surface.cells(validated, fetched, renv)
-      built = Enum.find(specs, &(&1.name == spec.name))
-      built.module.render(built.kind, built.assigns) |> Phoenix.HTML.Safe.to_iodata()
-      built.assigns
+      {value, _iodata} = work.()
+      Map.put(spec.assigns, :value, value)
     end
   end
 
@@ -246,7 +350,8 @@ defmodule Macaw.Live.Page do
       seq: if(previous, do: previous.seq, else: 0),
       pending: nil,
       pid: nil,
-      restarts: 0
+      restarts: 0,
+      run: nil
     }
   end
 
@@ -256,13 +361,19 @@ defmodule Macaw.Live.Page do
   # (spec/02 §6).
   defp proof_opts(held, name) do
     env = held.env
-    budgets = for %{cell: ^name} = reader <- held.readers, do: budget(reader)
 
     [
       timeout: env[:render_timeout],
       reductions: env[:render_reductions],
-      heap: Macaw.Live.Proof.limit(budgets, env[:ceiling], env[:max_heap])
+      heap: limit(held, name)
     ]
+  end
+
+  # A cell's heap limit, derived from its slots' budgets (spec/02 §6).
+  defp limit(held, name) do
+    env = held.env
+    budgets = for %{cell: ^name} = reader <- held.readers, do: budget(reader)
+    Macaw.Live.Proof.limit(budgets, env[:ceiling], env[:max_heap])
   end
 
   defp budget(%{reader: {kind, _name, request}}) when kind in [:source, :derived],
@@ -311,18 +422,52 @@ defmodule Macaw.Live.Page do
     end
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, socket) do
+  def handle_info({:DOWN, ref, :process, _pid, reason}, socket) do
     case get(socket) do
       # A turn that crashed: the cells keep what they drew, and what waited is asked next.
       %__MODULE__{turn: %{ref: ^ref}} = page ->
         {:halt, next_turn(put(socket, %{page | turn: nil}), page.turn.waiting)}
+
+      # A contained cell's process ended (spec/02 §5).
+      %__MODULE__{processes: %{^ref => instance}} = page ->
+        page = %{page | processes: Map.delete(page.processes, ref)}
+        {:halt, put(socket, with_cell(page, instance, &Contained.down(&1, reason, &2)))}
 
       _other ->
         {:cont, socket}
     end
   end
 
+  # A contained cell's answer to a batch (spec/02 §3).
+  def handle_info({:macaw_live, :proved, instance, seq, result}, socket) do
+    page = get(socket)
+    {:halt, put(socket, with_cell(page, instance, &Contained.answered(&1, seq, result, &2)))}
+  end
+
   def handle_info(_message, socket), do: {:cont, socket}
+
+  # The page with one instance's cell changed by `fun.(cell, held)`, and its process's
+  # monitor indexed; an instance it no longer holds changes nothing.
+  defp with_cell(page, instance, fun) do
+    case Map.fetch(page.instances, instance) do
+      {:ok, {surface, name}} ->
+        held = Map.fetch!(page.surfaces, surface)
+        cell = fun.(Map.fetch!(held.cells, name), held)
+        held = %{held | cells: Map.put(held.cells, name, cell)}
+        page = %{page | surfaces: Map.put(page.surfaces, surface, held)}
+
+        case cell do
+          %{run: %{ref: ref}} when is_reference(ref) ->
+            %{page | processes: Map.put(page.processes, ref, instance)}
+
+          _other ->
+            page
+        end
+
+      :error ->
+        page
+    end
+  end
 
   @doc false
   # The runtime's `:handle_params` hook, attached when a surface persists in the URL: the
@@ -461,29 +606,49 @@ defmodule Macaw.Live.Page do
   def rendered(socket, surface, names, fetched) do
     page = get(socket)
     held = Map.fetch!(page.surfaces, surface)
-    names = Enum.filter(held.order, &(&1 in names))
+    names = names |> Enum.uniq() |> Enum.sort_by(&Map.fetch!(held.positions, &1))
 
+    # Only the named cells' entries are read: the rest of the surface costs nothing here
+    # (spec/07 §6).
     fetched =
-      held.cells
-      |> Map.new(fn {name, cell} ->
-        {name, %{deliveries: cell.assigns.deliveries, drawn: cell.assigns.drawn}}
+      Map.new(names, fn name ->
+        {name, Map.get_lazy(fetched, name, fn -> held_entry(Map.fetch!(held.cells, name)) end)}
       end)
-      |> Map.merge(fetched)
 
-    case proved(held, fetched, names, page.now) do
-      {:ok, cells} ->
-        connected? = live?(socket)
+    {processes, rest} =
+      if Phoenix.LiveView.connected?(socket),
+        do: Enum.split_with(names, &contained?(held.validated, &1)),
+        else: {[], names}
 
-        {cells, socket} =
-          Enum.map_reduce(cells, socket, &updated(&1, &2, held, surface, connected?))
+    with {:ok, cells} <- proved(held, fetched, rest, page.now),
+         {:ok, specs} <- specs(held, fetched, processes, page.now, true) do
+      connected? = live?(socket)
 
-        held = %{held | cells: Map.merge(held.cells, Map.new(cells, &{&1.name, &1}))}
-        put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+      {cells, socket} =
+        Enum.map_reduce(cells, socket, &updated(&1, &2, held, surface, connected?))
 
-      {:error, _faults} ->
-        socket
+      # A connected contained cell takes its new inputs as a batch (spec/02 §3).
+      batched =
+        Enum.map(specs, fn spec ->
+          inputs =
+            Contained.inputs(held.validated, values(held), spec, Map.fetch!(fetched, spec.name))
+
+          Contained.put(Map.fetch!(held.cells, spec.name), inputs, held)
+        end)
+
+      held = %{held | cells: Map.merge(held.cells, Map.new(cells ++ batched, &{&1.name, &1}))}
+      put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+    else
+      {:error, _faults} -> socket
     end
   end
+
+  # What a cell holds of its last fetch: a pure cell's deliveries are its assigns', a
+  # contained cell's its latest inputs'.
+  defp held_entry(%{run: %{inputs: inputs}}),
+    do: %{deliveries: inputs.deliveries, drawn: inputs.assigns.drawn}
+
+  defp held_entry(cell), do: %{deliveries: cell.assigns.deliveries, drawn: cell.assigns.drawn}
 
   # A cell's new outcome reaches its component only when it moved: connected, by
   # send_update/3 with the next sequence; before the socket connects, as the mounted
@@ -664,10 +829,11 @@ defmodule Macaw.Live.Page do
   end
 
   defp drawn(%{drawn: {:crashed, _reason}}), do: :crashed
+  defp drawn(%{drawn: :loading}), do: :loading
   defp drawn(%{assigns: %{drawn: drawn}}), do: drawn
 
   defp reason({:crashed, reason}), do: reason
-  defp reason(:ok), do: nil
+  defp reason(_drawn), do: nil
 
   defp turn(nil), do: :idle
   defp turn(%{cells: cells, waiting: waiting}), do: %{running: cells, waiting: waiting}

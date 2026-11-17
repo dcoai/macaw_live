@@ -481,6 +481,7 @@ defmodule Macaw.Live.EventsTest do
                :pending,
                :pid,
                :restarts,
+               :run,
                :seq
              ]
     end
@@ -534,8 +535,42 @@ defmodule Macaw.Live.EventsTest do
       assert values(view, "status") == expected.values
     end
 
-    # Contained cells hold their values in their own processes with step 2
-    # (dco-tek/macaw/macaw_live#2); this step's surfaces are of pure cells.
+    contained_equivalence(context)
+  end
+
+  # Each contained cell's value, held in its own process (spec/02), equals the component's
+  # transitions folded over the same inputs in the same order: its first value as render/3
+  # builds it, then each changed bound value through bound/3.
+  defp contained_equivalence(context) do
+    {:ok, validated} =
+      Macaw.Surface.validate(
+        Fixtures.surface(:contained),
+        Fixtures.registry(),
+        Fixtures.sources()
+      )
+
+    {:ok, initial} = Macaw.State.new(validated)
+    env = [sources: Fixtures.sources(), ceiling: 1_000, now: Fixtures.now(), state: initial]
+    fetched = Macaw.Surface.fetch(validated, env)
+    renv = [now: Fixtures.now(), state: initial, mode: :live]
+    {:ok, built} = Macaw.Surface.cell(validated, "tally", fetched, renv)
+
+    check all(labels <- list_of(member_of(~w(a b Hello)), max_length: 6), max_runs: 6) do
+      {:ok, view, _html} = visit(context, [{:contained, []}])
+      settle(view)
+
+      for label <- labels,
+          do: event(view, mw("contained-picker", "pick", %{"label" => label, "mode" => "ok"}))
+
+      {expected, _label} =
+        Enum.reduce(labels, {built.assigns.value, "Hello"}, fn label, {value, held} ->
+          if label == held,
+            do: {value, held},
+            else: {Macaw.Live.Test.Tally.bound(value, "label", label), label}
+        end)
+
+      assert page(view).surfaces["contained"].cells["tally"].assigns.value == expected
+    end
   end
 
   test "a reload of a path holding no state for the surface keeps its initial values", context do

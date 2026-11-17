@@ -11,7 +11,8 @@ defmodule Macaw.Live.RenderTest do
 
   setup :start_live
 
-  @pure [:status, :keyed, :wide]
+  # Every fixture surface, of pure cells and of contained ones.
+  @fixtures [:status, :keyed, :wide, :contained, :pieces]
 
   defp validated(fixture) do
     {:ok, validated} =
@@ -76,7 +77,7 @@ defmodule Macaw.Live.RenderTest do
   end
 
   defp hint_ffe5f22c(context) do
-    for fixture <- @pure do
+    for fixture <- @fixtures do
       html = static(context, [{fixture, []}])
       name = Atom.to_string(fixture)
       assert Pages.wrapped?(html, name)
@@ -101,7 +102,7 @@ defmodule Macaw.Live.RenderTest do
   end
 
   defp hint_323fe45f(context) do
-    for fixture <- @pure do
+    for fixture <- @fixtures do
       assert Pages.surface(static(context, [{fixture, []}]), Atom.to_string(fixture)) ==
                rendered(fixture)
     end
@@ -191,6 +192,35 @@ defmodule Macaw.Live.RenderTest do
 
   defp changed_entries(_leaf), do: 0
 
+  # A contained cell crashing leaves the page, its sibling and the pure cell running; the
+  # page ending stops each cell within the one :DOWN it sends.
+  defp contained_crash_scope(context) do
+    capture_log(fn ->
+      {:ok, view, _html} = visit(context, [{{:contained, "scope"}, []}])
+      settle(view)
+      tally = cell_pid(view, "scope-tally")
+      other = cell_pid(view, "scope-other")
+      ref = Process.monitor(tally)
+      payload = %{"label" => "Hello", "mode" => "raise"}
+      mw = JSON.encode!(%{"instance" => "scope-picker", "name" => "pick", "value" => payload})
+      render_hook(view, "mw-event", %{"mw" => mw})
+      assert_receive {:DOWN, ^ref, :process, ^tally, {%ArgumentError{}, _stack}}
+      settle(view)
+
+      assert Process.alive?(view.pid) and Process.alive?(other)
+      cells = page(view).surfaces["scope"].cells
+      assert cells["tally"].drawn == {:crashed, {:raised, ArgumentError}}
+      assert cells["other"].drawn == :ok and cells["picker"].drawn == :ok
+      assert render(view) =~ "Other: 4 rows"
+      refute other in elem(Process.info(view.pid, :links), 1)
+
+      ref = Process.monitor(other)
+      Process.flag(:trap_exit, true)
+      Process.exit(view.pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^other, :normal}, 5_000
+    end)
+  end
+
   # live-proc-crash-scope
   @tag verifies: ["spec/01-processes.md#live-proc-crash-scope"]
   test "a contained cell, a turn and a proof each crashing leave the page and every other cell running, the crashed cell drawn crashed; the page ending stops its cells and turn within one message each; the page traps no exits and no runtime process is linked to it",
@@ -199,8 +229,10 @@ defmodule Macaw.Live.RenderTest do
   end
 
   defp hint_4cf26505(context) do
-    # The proof's part (spec/01 §3.3); the contained cell's and the turn's land with them
-    # (dco-tek/macaw/macaw_live#2, #3).
+    # The proof's part (spec/01 §3.3) and the contained cell's (spec/02 §5); the turn's
+    # lands with it (dco-tek/macaw/macaw_live#3).
+    contained_crash_scope(context)
+
     capture_log(fn ->
       {:ok, view, html} = visit(context, [{:crash, crash_overrides()}])
       assert Process.alive?(view.pid)

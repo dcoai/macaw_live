@@ -6,7 +6,7 @@ defmodule Macaw.Live.MixProject do
 
   # The extla models (spec/00 §3): the contained cell's batch protocol, the turn's replay
   # and the edge protocol, each added by the step that builds its process (#2, #3, #6).
-  @models []
+  @models [Macaw.Live.Specs.Batch]
 
   def project do
     [
@@ -52,10 +52,17 @@ defmodule Macaw.Live.MixProject do
   # its Elixir path here. macaw brings macaw_component, macaw_data and macaw_layers.
   defp deps do
     [
-      # git until macaw releases readers/2 and cells/3; Hex `~>` then.
+      # git until macaw releases readers/2, cells/3, cell/4, affected/2 indexed, the
+      # selection and its move onto macaw_data 0.18 and macaw_component 0.12 (macaw !142);
+      # Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "703ab919dc2939e65a6ca0d6a778b0d377159cbe"},
+       ref: "cbafa55c6a3ac6ef92e11b1dd3ecf221a627beff"},
+      # The contained-value callbacks the cell drives (init/4 with the replaced value,
+      # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
+      # and reducer/4 taking the context, spec/02).
+      {:macaw_component, "~> 0.12.0"},
+      {:macaw_data, "~> 0.18.0"},
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},
       {:stream_data, "~> 1.1", only: :test},

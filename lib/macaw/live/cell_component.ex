@@ -18,7 +18,8 @@ defmodule Macaw.Live.CellComponent do
     parent passes `init` again, and the component ignores it.
   - **A cell whose markup couldn't be proved** renders
     `Macaw.Component.Drawn.render(:crashed, context)` in its root in place of the
-    component's render.
+    component's render, and a contained cell whose process hasn't answered yet
+    `Macaw.Component.Drawn.render(:loading, context)` (spec/02 §1, spec/03 §9).
   """
 
   use Phoenix.LiveComponent
@@ -42,17 +43,22 @@ defmodule Macaw.Live.CellComponent do
     end
   end
 
+  defp notice(:ok), do: nil
+  defp notice(:loading), do: :loading
+  defp notice({:crashed, _reason}), do: :crashed
+
   defp newer?(_seq, nil), do: true
   defp newer?(seq, held), do: seq > held
 
-  # The cell's render: its module, kind and sequence, whether it was proved, and the six.
+  # The cell's render: its module, kind and sequence, the notice it draws in place of the
+  # component's render when it has none proved, and the six.
   defp take(socket, cell) do
     socket
     |> assign(
       module: cell.module,
       kind: cell.kind,
       seq: cell.seq,
-      crashed: cell.drawn != :ok
+      notice: notice(cell.drawn)
     )
     |> assign(Map.take(cell.assigns, @six))
   end
@@ -60,18 +66,19 @@ defmodule Macaw.Live.CellComponent do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} crashed={@crashed} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /></div>
+    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} notice={@notice} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /></div>
     """
   end
 
   # The component's render called as a function component: the six assigns and LiveView's
-  # change tracking (`__changed__`) passed through; the crashed notice for an unproved cell.
-  # A HEEx render is returned as it is, its own diff tracked; a safe value is placed whole.
-  defp cell(%{crashed: true} = assigns),
-    do: safe(Macaw.Component.Drawn.render(:crashed, assigns.context))
+  # change tracking (`__changed__`) passed through; the notice for a cell with no proved
+  # render. A HEEx render is returned as it is, its own diff tracked; a safe value is placed
+  # whole.
+  defp cell(%{notice: notice} = assigns) when notice != nil,
+    do: safe(Macaw.Component.Drawn.render(notice, assigns.context))
 
   defp cell(%{module: module, kind: kind} = assigns) do
-    case module.render(kind, Map.drop(assigns, [:module, :kind, :crashed])) do
+    case module.render(kind, Map.drop(assigns, [:module, :kind, :notice])) do
       %Phoenix.LiveView.Rendered{} = rendered -> rendered
       html -> safe(html)
     end

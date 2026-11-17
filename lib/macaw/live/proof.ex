@@ -40,6 +40,46 @@ defmodule Macaw.Live.Proof do
       when is_atom(module) and is_atom(kind) and is_map(assigns),
       do: run(fn -> module.render(kind, assigns) |> Phoenix.HTML.Safe.to_iodata() end, opts)
 
+  @doc """
+  A contained cell's value built and its render proved before the socket connects (spec/01
+  §3.3), where no cell process exists: `{:ok, value, iodata}`, or `{:crashed, reason}`.
+  One bounded process runs the value's whole path as `Macaw.Surface.render/3` builds it,
+  `init/2`, every delivery in slot order, every bound value in name order (the handed
+  selection last), then `size/2`, and renders it with the six assigns. It never ticks.
+
+  `inputs`: `settings:` (the cell's validated settings, each bound parameter at its
+  default), `context:`, `deliveries:` (`%{slot => delivery}`), `bound:` (`%{name =>
+  value}`, `:selection` for the handed selection), `size:` and `assigns:` (the render
+  assigns `context`, `settings`, `declarations` and `drawn`). `opts` are `pure/4`'s.
+  """
+  @spec contained(module(), atom(), map(), keyword()) ::
+          {:ok, term(), iodata()} | {:crashed, reason()}
+  def contained(module, kind, inputs, opts \\ [])
+      when is_atom(module) and is_atom(kind) and is_map(inputs) do
+    case run(contained_thunk(module, kind, inputs), opts) do
+      {:ok, {value, iodata}} -> {:ok, value, iodata}
+      {:crashed, reason} -> {:crashed, reason}
+    end
+  end
+
+  @doc false
+  # `contained/4`'s work as a thunk, `{value, iodata}`, for `many/2`.
+  @spec contained_thunk(module(), atom(), map()) :: (-> {term(), iodata()})
+  def contained_thunk(module, kind, inputs) do
+    fn ->
+      value = Macaw.Component.init(module, inputs.settings, inputs.context)
+      batch = %{deliveries: inputs.deliveries, bound: inputs.bound, size: inputs.size}
+      {value, _held} = Macaw.Live.Cell.fold(module, value, Macaw.Live.Cell.empty(), batch)
+
+      assigns =
+        inputs.assigns
+        |> Map.put(:deliveries, %{})
+        |> Map.put(:value, value)
+
+      {value, module.render(kind, assigns) |> Phoenix.HTML.Safe.to_iodata()}
+    end
+  end
+
   @doc false
   # A thunk proved as `pure/4` proves a render: `{:ok, value}` or `{:crashed, reason}`.
   @spec run((-> term()), keyword()) :: {:ok, term()} | {:crashed, reason()}

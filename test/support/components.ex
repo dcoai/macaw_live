@@ -100,9 +100,70 @@ defmodule Macaw.Live.Test.Reports do
 
   def listen(instance), do: Registry.register(@registry, instance, nil)
 
+  # A gate on one step of an instance's transitions (`:init` or `:delivery`): each waits,
+  # telling the test, until it sends :go.
+  def gate(instance, step \\ :delivery), do: Registry.register(@registry, instance, {:gate, step})
+
+  # A gate held for `test` by a process of its own: a socketless proof waiting at it goes
+  # on at once, and a contained cell's process waiting at it is told to `test` as
+  # `{:waiting, instance, pid}`, held until the test sends it `:go`. Stopping the keeper
+  # opens the gate for every later transition.
+  def gatekeeper(instance, step \\ :delivery, test \\ self()) do
+    parent = self()
+
+    keeper =
+      spawn(fn ->
+        gate(instance, step)
+        send(parent, {:gated, self()})
+        keep(test)
+      end)
+
+    receive do: ({:gated, ^keeper} -> keeper)
+  end
+
+  defp keep(test) do
+    receive do
+      {:waiting, instance, pid} ->
+        if cell?(pid), do: send(test, {:waiting, instance, pid}), else: send(pid, :go)
+        keep(test)
+
+      :stop ->
+        :ok
+    end
+  end
+
+  def ungate(keeper) do
+    ref = Process.monitor(keeper)
+    send(keeper, :stop)
+    receive do: ({:DOWN, ^ref, :process, ^keeper, _reason} -> :ok)
+  end
+
+  defp cell?(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> dictionary[:"$initial_call"] == {Macaw.Live.Cell, :init, 1}
+      nil -> false
+    end
+  end
+
   def rendered(instance, settings) do
     for {pid, _} <- Registry.lookup(@registry, instance),
         do: send(pid, {:rendered, instance, settings, self()})
+
+    :ok
+  end
+
+  def transitioned(instance, what) do
+    for {pid, nil} <- Registry.lookup(@registry, instance),
+        do: send(pid, {:transitioned, instance, what, self()})
+
+    :ok
+  end
+
+  def wait(instance, step) do
+    for {pid, {:gate, ^step}} <- Registry.lookup(@registry, instance) do
+      send(pid, {:waiting, instance, self()})
+      receive do: (:go -> :ok)
+    end
 
     :ok
   end
