@@ -269,6 +269,23 @@ defmodule Macaw.Live do
   @spec info(Phoenix.LiveView.Socket.t()) :: map()
   def info(%Phoenix.LiveView.Socket{} = socket), do: Page.info(Page.get(socket) || %Page{})
 
+  @doc """
+  Asks the page's announcer to speak for a mounted instance (spec/05 §4): the request is
+  built by `Macaw.Component.Announcement.new/2` against the instance's declarations and
+  pushed as `"mw:announce"`. `Macaw.Live.Client.announce/3`, whose faults it answers.
+  """
+  @spec announce(Phoenix.LiveView.Socket.t(), String.t(), keyword() | map()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  defdelegate announce(socket, instance, attrs), to: Macaw.Live.Client
+
+  @doc """
+  Moves the viewer's focus to the element of an id (spec/05 §5), pushed as `"mw:focus"`.
+  `Macaw.Live.Client.focus/2`, whose faults it answers.
+  """
+  @spec focus(Phoenix.LiveView.Socket.t(), String.t()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  defdelegate focus(socket, id), to: Macaw.Live.Client
+
   defp mounted(socket, surface) do
     case Map.fetch((Page.get(socket) || %Page{}).surfaces, surface) do
       {:ok, held} -> {:ok, held}

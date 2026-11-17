@@ -10,7 +10,7 @@
 //     import { hooks as macaw, dom } from "/macaw/hooks.js";
 //     const liveSocket = new LiveSocket("/live", Socket, { hooks: { ...macaw, ...myHooks }, dom, params });
 
-import { bus, findAnnouncer } from "/macaw_component/client.js";
+import { announce, bus, findAnnouncer } from "/macaw_component/client.js";
 
 // The runtime's event names (spec/05 §7): what the client sends, then what the server pushes.
 export const names = Object.freeze({
@@ -45,15 +45,108 @@ function liveElement() {
 bus();
 findAnnouncer();
 liveElement();
+watchNavigation();
+
+// The element of a mounted instance: the nearest to its component's root, the one
+// carrying its data-mw-instance, else its cell's wrapper, whose id is the instance.
+function instanceElement(root, instance) {
+  for (const el of root.querySelectorAll("[data-mw-instance]")) {
+    if (el.getAttribute("data-mw-instance") === instance) return el;
+  }
+  const cell = document.getElementById(instance);
+  return cell !== null && root.contains(cell) ? cell : null;
+}
+
+// The mounted surfaces' hooks, in the order they mounted. LiveView hands a pushed event to
+// every hook handling it, so a push about one instance is taken by the surface holding
+// it, and a push about the page (the runtime's own element, a focus move) by the first.
+const surfaces = [];
+
+function first(hook) {
+  return surfaces[0] === hook;
+}
+
+// A server announcement (spec/05 §4), dispatched as the announce event on the instance's
+// element, so the client module checks the declaration again at the nearest
+// data-mw-announces and queues it.
+function announced(hook, pushed) {
+  if (pushed === null || typeof pushed !== "object" || typeof pushed.instance !== "string") return;
+  const request = { name: pushed.name, text: pushed.text, politeness: pushed.politeness };
+  if (pushed.instance === LIVE_ID) {
+    if (first(hook)) announce(liveElement(), request);
+    return;
+  }
+  const el = instanceElement(hook.el, pushed.instance);
+  if (el !== null) announce(el, request);
+}
+
+// A server focus move (spec/05 §5): the element of the id, when there is one.
+function focused(hook, pushed) {
+  if (!first(hook) || pushed === null || typeof pushed !== "object") return;
+  const el = typeof pushed.id === "string" ? document.getElementById(pushed.id) : null;
+  if (el !== null) el.focus();
+}
 
 // The hook on each mounted surface's wrapper (spec/01 §3.1): it measures the surface's
-// cells (spec/05 §7) and records focus (§5).
+// cells (spec/05 §7) and takes the server's announcements and focus moves (§4, §5).
 const MacawSurface = {
-  mounted() {},
-  destroyed() {}
+  mounted() {
+    surfaces.push(this);
+    this.handleEvent(names.announce, (pushed) => announced(this, pushed));
+    this.handleEvent(names.focus, (pushed) => focused(this, pushed));
+  },
+
+  destroyed() {
+    const at = surfaces.indexOf(this);
+    if (at >= 0) surfaces.splice(at, 1);
+  }
 };
 
 export const hooks = Object.freeze({ MacawSurface });
 
+// Focus across patches (spec/05 §5): ids are stable, so LiveView patches a focused element
+// in place and it keeps focus. Where a patch replaces it, focus falls to the body: the id
+// recorded before the patch is focused again after it. A focus that moved elsewhere on
+// purpose is never taken back.
+let focusedId = null;
+
+function onPatchStart() {
+  const active = document.activeElement;
+  focusedId = active && active !== document.body && active.id ? active.id : null;
+}
+
+function onPatchEnd() {
+  const id = focusedId;
+  focusedId = null;
+  const active = document.activeElement;
+  if (id === null || (active && active !== document.body)) return;
+  const el = document.getElementById(id);
+  if (el !== null) el.focus();
+}
+
 // The callbacks a host passes as its LiveSocket's dom: option (spec/05 §5).
-export const dom = Object.freeze({});
+export const dom = Object.freeze({ onPatchStart, onPatchEnd });
+
+// Live navigation (spec/05 §5): when a navigation's page has loaded, focus moves to its
+// <h1> (made focusable when it isn't), unless focus is inside a persistent region, where
+// it stays; the page's title is announced, polite, on the runtime's own element.
+const PERSISTENT = "[data-mw-persistent]";
+
+function navigated(event) {
+  const detail = event && event.detail;
+  if (!detail || detail.kind !== "redirect") return;
+  const active = document.activeElement;
+  const kept = active && active.closest && active.closest(PERSISTENT) !== null;
+  if (!kept) {
+    const heading = document.querySelector("h1");
+    if (heading !== null) {
+      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+      heading.focus();
+    }
+  }
+  if (document.title) announce(liveElement(), { name: "page", text: document.title, politeness: "polite" });
+}
+
+function watchNavigation() {
+  window.addEventListener("phx:page-loading-stop", navigated);
+}

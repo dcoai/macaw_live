@@ -7,7 +7,7 @@ defmodule Macaw.Live.ClientTest do
   import Macaw.Live.Test.Host
 
   alias Macaw.Live.Hooks
-  alias Macaw.Live.Test.{Fixtures, JsText, Total}
+  alias Macaw.Live.Test.{Fixtures, JsText, Moves, Total}
 
   setup :start_live
 
@@ -50,7 +50,7 @@ defmodule Macaw.Live.ClientTest do
 
     # At load, at the module's top level, before any hook can mount: the bus, the
     # announcer's regions, then the runtime's own announcing element.
-    assert JsText.top_calls(source) == ["bus", "findAnnouncer", "liveElement"]
+    assert Enum.take(JsText.top_calls(source), 3) == ["bus", "findAnnouncer", "liveElement"]
     assert source =~ ~s(const LIVE_ID = "mw-live";)
     assert source =~ ~s(const LIVE_ANNOUNCES = '["page","error"]';)
     assert source =~ "el.hidden = true;"
@@ -167,5 +167,187 @@ defmodule Macaw.Live.ClientTest do
     end
 
     assert client =~ "return () => subscribers.get(key).delete(entry);"
+  end
+
+  # A host's call run in the view: its answer, the socket it answers kept.
+  defp call(view, fun) do
+    run(view, fn socket ->
+      case fun.(socket) do
+        {:ok, socket} -> {:ok, socket}
+        {:error, faults} -> {{:error, faults}, socket}
+      end
+    end)
+  end
+
+  # live-client-announcer-rule
+  @tag verifies: ["spec/05-client.md#live-client-announcer-rule"]
+  test "a page with two surfaces and a standalone chart has exactly one region of each politeness; a server announcement of a declared name is queued and written, an undeclared one refused on the server with a fault; requests of one name waiting merge; a region is written at most once per 500 ms",
+       context do
+    announcer(context)
+  end
+
+  defp announcer(context) do
+    live = JsText.code(JsText.live())
+    client = JsText.code(JsText.client())
+
+    # Two surfaces render no region: the live module makes the page's two at load, through
+    # the client module, which a standalone chart's hook finds rather than makes again.
+    {:ok, view, _html} = visit(context, [{{:hooked, "one"}, []}, {{:hooked, "two"}, []}])
+    refute render(view) =~ "mw-announcer"
+    assert Enum.count(JsText.top_calls(live), &(&1 == "findAnnouncer")) == 1
+    refute live =~ ~r/createElement\("div"\)[^}]*aria-live/
+
+    assert client =~
+             ~r/export function findAnnouncer\(\) \{\s*const found = regions\(\);\s*if \(found !== null\) return found;/
+
+    assert client =~ ~s(polite: 'mw-announcer-polite')
+    assert client =~ ~s(assertive: 'mw-announcer-assertive')
+
+    # A declared name is pushed for the live module to dispatch on the instance's element;
+    # an undeclared one is refused here, with nothing pushed.
+    assert call(view, &Macaw.Live.announce(&1, "one-cards", name: "count", text: "3 cards")) ==
+             :ok
+
+    assert_push_event(view, "mw:announce", %{
+      instance: "one-cards",
+      name: "count",
+      text: "3 cards",
+      politeness: :polite
+    })
+
+    assert call(view, &Macaw.Live.announce(&1, "one-cards", name: "hover", text: "x")) ==
+             {:error, [{[:name], {:undeclared, "hover"}}]}
+
+    assert call(view, &Macaw.Live.announce(&1, "one-atlas", %{name: "count", text: " "})) ==
+             {:error, [{[:name], {:undeclared, "count"}}, {[:text], :empty}]}
+
+    assert call(view, &Macaw.Live.announce(&1, "nowhere", name: "count", text: "x")) ==
+             {:error, [{[:instance], {:unknown, "nowhere"}}]}
+
+    # The runtime's own element declares page and error.
+    assert Macaw.Live.Client.live_id() == "mw-live"
+
+    assert call(
+             view,
+             &Macaw.Live.announce(&1, "mw-live",
+               name: "error",
+               text: "2 errors",
+               politeness: :assertive
+             )
+           ) ==
+             :ok
+
+    assert_push_event(view, "mw:announce", %{
+      instance: "mw-live",
+      name: "error",
+      politeness: :assertive
+    })
+
+    refute_push_event(view, "mw:announce", %{name: "hover"})
+
+    for {instance, attrs, fault} <- [
+          {"one-cards", "count", {[:attrs], {:type, :keyword}}},
+          {:one, [name: "count"], {[:instance], {:type, :string}}}
+        ],
+        do: assert(call(view, &Macaw.Live.announce(&1, instance, attrs)) == {:error, [fault]})
+
+    unmounted = %Phoenix.LiveView.Socket{}
+
+    assert Macaw.Live.announce(unmounted, "one-cards", []) ==
+             {:error, [{[:socket], {:type, :socket}}]}
+
+    assert Macaw.Live.announce(nil, "one-cards", []) == {:error, [{[:socket], {:type, :socket}}]}
+
+    # The live module dispatches through the client module's announce, so the queue is
+    # that module's one: a waiting request of one name takes the newer text in its place,
+    # and each region is written at most once per 500 ms.
+    assert live =~ ~r/announce\(el, request\)/
+    refute live =~ "setTimeout"
+    assert client =~ "const INTERVAL_MS = 500;"
+
+    assert client =~
+             ~r/const waiting = queue\.find\(\(r\) => r\.name === request\.name\);\s*if \(waiting\) waiting\.text = request\.text;/
+
+    assert client =~ ~r/if \(timers\[politeness\] !== null\) return;/
+
+    assert client =~
+             ~r/timers\[politeness\] = setTimeout\(\(\) => \{\s*timers\[politeness\] = null;\s*pump\(politeness\);\s*\}, INTERVAL_MS\);/
+
+    # Neutral and print have no live regions: the runtime is not there.
+    {:ok, neutral} =
+      Macaw.Surface.show(Fixtures.surface(:hooked),
+        registry: Fixtures.registry(),
+        mode: :neutral,
+        ceiling: 1_000,
+        sources: Fixtures.sources(),
+        now: Fixtures.now()
+      )
+
+    refute Phoenix.HTML.safe_to_string(neutral) =~ "mw-announcer"
+  end
+
+  # live-client-focus-rule
+  @tag verifies: ["spec/05-client.md#live-client-focus-rule"]
+  test "a data pulse that re-keys a focused item's entry leaves focus on the element of the same id; a live navigation focuses the new h1 and announces the title, except with focus inside a persistent region, where it stays; focus/2 moves focus to the element named and a missing id moves nothing; a system update never moves focus",
+       context do
+    focus(context)
+  end
+
+  defp focus(context) do
+    live = JsText.code(JsText.live())
+
+    # Across a patch: the focused element's id is recorded before it and focused again
+    # after it only when focus fell to the body, so a deliberate move is never undone.
+    assert live =~ "export const dom = Object.freeze({ onPatchStart, onPatchEnd });"
+
+    assert live =~
+             ~r/function onPatchStart\(\) \{\s*const active = document\.activeElement;\s*focusedId = active && active !== document\.body && active\.id \? active\.id : null;/
+
+    assert live =~
+             ~r/if \(id === null \|\| \(active && active !== document\.body\)\) return;\s*const el = document\.getElementById\(id\);\s*if \(el !== null\) el\.focus\(\);/
+
+    # A data pulse that re-keys the grid's entries keeps every item's id, and pushes no focus.
+    board = Moves.mount(context, :grid, 480)
+    before = render(board.view)
+    _ = Moves.snapshot(board, %{}, [-1 | Enum.to_list(0..479)])
+    after_move = render(board.view)
+
+    for id <- ["g5", "g200", board.instance],
+        do: assert(before =~ ~s(id="#{id}") and after_move =~ ~s(id="#{id}"))
+
+    refute_push_event(board.view, "mw:focus", %{})
+
+    # A live navigation: the new page's h1, focusable, unless focus is inside a persistent
+    # region; the title announced on the runtime's own element.
+    assert live =~ ~S|window.addEventListener("phx:page-loading-stop", navigated);|
+    assert "watchNavigation" in JsText.top_calls(live)
+    assert live =~ ~S{if (!detail || detail.kind !== "redirect") return;}
+    assert live =~ ~s(const PERSISTENT = "[data-mw-persistent]";)
+    assert live =~ ~r/if \(!kept\) \{\s*const heading = document\.querySelector\("h1"\);/
+
+    assert live =~
+             ~S|if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");|
+
+    assert live =~
+             ~s|announce(liveElement(), { name: "page", text: document.title, politeness: "polite" })|
+
+    # focus/2 pushes the id; the live module focuses its element, and nothing for a missing one.
+    {:ok, view, _html} = visit(context, [{:hooked, []}])
+    assert call(view, &Macaw.Live.focus(&1, "hooked-cards-hook")) == :ok
+    assert_push_event(view, "mw:focus", %{id: "hooked-cards-hook"})
+
+    assert live =~
+             ~s|const el = typeof pushed.id === "string" ? document.getElementById(pushed.id) : null;\n  if (el !== null) el.focus();|
+
+    for bad <- ["", nil, :id],
+        do:
+          assert(call(view, &Macaw.Live.focus(&1, bad)) == {:error, [{[:id], {:type, :string}}]})
+
+    assert Macaw.Live.focus(%Phoenix.LiveView.Socket{}, "x") ==
+             {:error, [{[:socket], {:type, :socket}}]}
+
+    # A system update moves nothing: the only focus the server pushes is focus/2's.
+    assert Regex.scan(~r/push_event\(socket, "mw:focus"/, File.read!("lib/macaw/live/client.ex"))
+           |> length() == 1
   end
 end
