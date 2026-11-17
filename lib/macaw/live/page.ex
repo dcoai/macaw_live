@@ -373,7 +373,7 @@ defmodule Macaw.Live.Page do
   defp limit(held, name) do
     env = held.env
     budgets = for %{cell: ^name} = reader <- held.readers, do: budget(reader)
-    Macaw.Live.Proof.limit(budgets, env[:ceiling], env[:max_heap])
+    Macaw.Live.Cell.limit(budgets, env[:ceiling], env[:max_heap])
   end
 
   defp budget(%{reader: {kind, _name, request}}) when kind in [:source, :derived],
@@ -444,7 +444,39 @@ defmodule Macaw.Live.Page do
     {:halt, put(socket, with_cell(page, instance, &Contained.answered(&1, seq, result, &2)))}
   end
 
+  # A contained cell's backoff passed: it starts again (spec/02 §5).
+  def handle_info({:macaw_live, :restart, instance, token}, socket) do
+    page = get(socket)
+    {:halt, put(socket, with_cell(page, instance, &Contained.restart(&1, token, &2)))}
+  end
+
+  # A batch's liveness bound passed: the cell is killed (spec/02 §7).
+  def handle_info({:macaw_live, :timeout, instance, token}, socket) do
+    page = get(socket)
+    {:halt, put(socket, with_cell(page, instance, &Contained.timeout(&1, token, &2)))}
+  end
+
   def handle_info(_message, socket), do: {:cont, socket}
+
+  @doc false
+  # Each contained cell's heap limit derived again from the surface's readers (spec/02 §6),
+  # after its budgets moved: a raised limit set at once, a lowered one at the next start.
+  @spec limits(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def limits(socket, surface) do
+    page = get(socket)
+    held = Map.fetch!(page.surfaces, surface)
+
+    cells =
+      Map.new(held.cells, fn
+        {name, %{run: %{limit: limit}} = cell} when is_integer(limit) ->
+          {name, Contained.limit(cell, limit(held, name))}
+
+        {name, cell} ->
+          {name, cell}
+      end)
+
+    put(socket, %{page | surfaces: Map.put(page.surfaces, surface, %{held | cells: cells})})
+  end
 
   # The page with one instance's cell changed by `fun.(cell, held)`, and its process's
   # monitor indexed; an instance it no longer holds changes nothing.

@@ -135,6 +135,30 @@ defmodule Macaw.Live.Cell do
 
   def same_delivery?({:ok, held}, delivery), do: held === delivery
 
+  # The heap limit's derivation (spec/02 §6): a floor for a value's fixed parts and 4,096
+  # words a row, twice visualize's measured 1,800 words an item rounded up (D-216).
+  @floor 1_000_000
+  @per_row 4_096
+
+  @doc """
+  The heap limit of a cell whose slots ask `budgets` rows (spec/02 §6), in words:
+  `min(max_heap, 1,000,000 + 4,096 × rows)`, `rows` the sum of the budgets, each clamped
+  to `ceiling` and a `nil` budget (every row) read at the ceiling. A pure cell's proof is
+  limited by the same derivation over its slots (spec/01 §3.3).
+
+      iex> Macaw.Live.Cell.limit([2_500], 5_000, 25_000_000)
+      11_240_000
+      iex> Macaw.Live.Cell.limit([nil, nil], 5_000, 25_000_000)
+      25_000_000
+  """
+  @spec limit([non_neg_integer() | nil], pos_integer(), pos_integer()) :: pos_integer()
+  def limit(budgets, ceiling, max_heap)
+      when is_list(budgets) and is_integer(ceiling) and ceiling > 0 and is_integer(max_heap) and
+             max_heap > 0 do
+    rows = budgets |> Enum.map(&min(&1 || ceiling, ceiling)) |> Enum.sum()
+    min(max_heap, @floor + @per_row * rows)
+  end
+
   @doc false
   # The heap limit as `Process.flag(:max_heap_size, …)` takes it (spec/02 §6): the VM kills
   # the process past it and logs why, shared binaries not counted.

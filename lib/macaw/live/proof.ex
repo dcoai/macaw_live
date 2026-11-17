@@ -26,10 +26,6 @@ defmodule Macaw.Live.Proof do
   @type reason ::
           {:raised, module() | :throw | :exit} | :killed | :hung | {:reductions, pos_integer()}
 
-  # A cell's heap limit (spec/02 §6): a floor for a value's fixed parts and 4,096 words a row.
-  @floor 1_000_000
-  @per_row 4_096
-
   @doc """
   A pure cell's render proved (spec/01 §3.3): `{:ok, iodata}`, the markup it rendered, or
   `{:crashed, reason}`. `opts`: `timeout:` (ms, `1_000`), `reductions:` (`50_000_000`) and
@@ -122,17 +118,7 @@ defmodule Macaw.Live.Proof do
     end)
   end
 
-  @doc false
-  # The heap limit of a cell whose slots ask `budgets` rows (spec/02 §6): the floor and
-  # 4,096 words a row, a `nil` budget read at the ceiling, at most `max_heap`.
-  @spec limit([non_neg_integer() | nil], pos_integer(), pos_integer()) :: pos_integer()
-  def limit(budgets, ceiling, max_heap) do
-    rows = budgets |> Enum.map(&(&1 || ceiling)) |> Enum.map(&min(&1, ceiling)) |> Enum.sum()
-    min(max_heap, @floor + @per_row * rows)
-  end
-
-  defp heap(words),
-    do: %{size: words, kill: true, error_logger: true, include_shared_binaries: false}
+  defp heap(words), do: Macaw.Live.Cell.heap(words)
 
   defp reason(:killed), do: :killed
   defp reason({%{__exception__: true, __struct__: module}, _stack}), do: {:raised, module}

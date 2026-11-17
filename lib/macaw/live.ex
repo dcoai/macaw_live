@@ -183,7 +183,7 @@ defmodule Macaw.Live do
 
       held = %{held | env: env, readers: readers}
       socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-      {:ok, Page.ask(socket, surface, cells)}
+      {:ok, socket |> Page.limits(surface) |> Page.ask(surface, cells)}
     end
   end
 

@@ -340,8 +340,8 @@ defmodule Macaw.Live.RenderTest do
                {:crashed, :killed}
     end)
 
-    assert Proof.limit([nil, 10], 100, 25_000_000) == 1_000_000 + 4_096 * 110
-    assert Proof.limit([100_000], 5_000, 25_000_000) == 1_000_000 + 4_096 * 5_000
-    assert Proof.limit([5_000, 5_000], 5_000, 25_000_000) == 25_000_000
+    assert Macaw.Live.Cell.limit([nil, 10], 100, 25_000_000) == 1_000_000 + 4_096 * 110
+    assert Macaw.Live.Cell.limit([100_000], 5_000, 25_000_000) == 1_000_000 + 4_096 * 5_000
+    assert Macaw.Live.Cell.limit([5_000, 5_000], 5_000, 25_000_000) == 25_000_000
   end
 end

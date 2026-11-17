@@ -137,6 +137,20 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # A contained cell whose slot's budget is bound to a state a pure cell's pick sets.
+  def surface(:budgeted, name) do
+    Surface.build!(name,
+      state: %{"budget" => %{type: :number, initial: 10}},
+      cells: [
+        {"test.tally",
+         name: "tally", source: "services", settings: %{"budget" => {:state, "budget"}}},
+        {"test.label",
+         name: "picker",
+         actions: [%{on: "pick", set: "budget", value: {:event, [:value, "budget"]}}]}
+      ]
+    )
+  end
+
   # A contained component keeping its drawing as binaries, their size bound to a state.
   def surface(:pieces, name) do
     Surface.build!(name,

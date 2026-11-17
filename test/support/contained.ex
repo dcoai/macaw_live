@@ -6,7 +6,9 @@ defmodule Macaw.Live.Test.Tally do
   # instance's listeners (`Macaw.Live.Test.Reports`) with the process it ran in, and waits
   # while a test holds the instance's gate. Its `fail` setting (not bindable) makes `init`,
   # a delivery, a size or the render raise, with data in the message; its bound `mode`
-  # makes a bound transition or the render raise once set to `"raise"` or `"render"`.
+  # makes a bound transition raise (`"raise"`), grow its heap without end (`"grow"`) or
+  # never return (`"hang"`), or the render raise (`"render"`). Its slot's budget is its
+  # `budget` setting.
   use Macaw.Component, name: "test.tally", kinds: [:content]
 
   alias Macaw.Live.Test.Reports
@@ -16,8 +18,12 @@ defmodule Macaw.Live.Test.Tally do
     do: %{
       "label" => %{type: :text, default: "Tally", bindable: true},
       "mode" => %{type: :text, default: "ok", bindable: true},
-      "fail" => %{type: :text, default: "none"}
+      "fail" => %{type: :text, default: "none"},
+      "budget" => %{type: :number, default: 1_000, bindable: true}
     }
+
+  @impl true
+  def budget(_slot, settings, _size, _context), do: trunc(settings["budget"])
 
   @impl true
   def declarations(_settings),
@@ -51,6 +57,8 @@ defmodule Macaw.Live.Test.Tally do
   @impl true
   def bound(value, name, new) do
     if name == "mode" and new == "raise", do: raise(ArgumentError, "secret row data")
+    if name == "mode" and new == "grow", do: grow([])
+    if name == "mode" and new == "hang", do: receive(do: (:never -> :ok))
     Reports.transitioned(value.instance, {:bound, name})
     %{value | bound: Map.put(value.bound, name, new), log: value.log ++ [{:bound, name, new}]}
   end
@@ -85,6 +93,8 @@ defmodule Macaw.Live.Test.Tally do
   end
 
   defp escape(text), do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+
+  defp grow(list), do: grow([:crypto.strong_rand_bytes(8) | list])
 end
 
 defmodule Macaw.Live.Test.Pieces do

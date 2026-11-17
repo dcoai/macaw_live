@@ -14,7 +14,11 @@ defmodule Macaw.Live.Page.Contained do
   #   inflight  the sequence of the batch in flight, or nil
   #   batch     the last sequence sent to this process, from 1 after each start
   #   timers    the page's timers for the cell, by kind, each `{timer, token}`
-  #   limit     the heap limit the process runs under
+  #   limit     the heap limit the process runs under, and `wanted` a lowered one its next
+  #             start takes (spec/02 §6)
+  #   hung      whether the page killed it for its liveness bound (spec/02 §7)
+  #   since     the page's monotonic ms when the process started, and `backoff` its
+  #             restart schedule (spec/02 §5)
   #
   # Every function takes and answers a cell; the page keeps its index of monitors.
 
@@ -55,11 +59,23 @@ defmodule Macaw.Live.Page.Contained do
   # A contained cell's run before any process: its inputs, nothing in flight.
   @spec run(map()) :: map()
   def run(inputs),
-    do: %{inputs: inputs, ref: nil, inflight: nil, batch: 0, timers: %{}, limit: nil}
+    do: %{
+      inputs: inputs,
+      ref: nil,
+      inflight: nil,
+      batch: 0,
+      timers: %{},
+      limit: nil,
+      wanted: nil,
+      hung: false,
+      since: nil,
+      backoff: Cell.Backoff.new()
+    }
 
   @doc false
   # The cell's process started under `<live>.Cells` with every latest input as its first
-  # batch (spec/02 §1, §3): monitored by the page, its batch 1 in flight.
+  # batch (spec/02 §1, §3), under `limit`: monitored by the page, its batch 1 in flight
+  # under the liveness bound (spec/02 §7), the time it started kept for its backoff.
   @spec start(map(), map(), pos_integer()) :: map()
   def start(cell, held, limit) do
     run = cell.run
@@ -79,10 +95,70 @@ defmodule Macaw.Live.Page.Contained do
     cells = Macaw.Live.Supervisor.child(Keyword.fetch!(held.env, :live), :cells)
     {:ok, pid} = DynamicSupervisor.start_child(cells, {Cell, args})
     ref = Process.monitor(pid)
-    run = %{run | ref: ref, inflight: 1, batch: 1, limit: limit}
+    clock = held.env[:clock]
 
-    %{cell | pid: pid, pending: nil, run: run}
+    run = %{
+      run
+      | ref: ref,
+        inflight: 1,
+        batch: 1,
+        limit: limit,
+        wanted: nil,
+        hung: false,
+        since: Clock.monotonic_ms(clock)
+    }
+
+    %{
+      cell
+      | pid: pid,
+        pending: nil,
+        run: arm(run, :timeout, :timeout, held.env[:cell_timeout], cell, held)
+    }
   end
+
+  @doc false
+  # The backoff's timer fired (spec/02 §5): the cell started again from init with the
+  # latest inputs, under the limit it now wants, its restarts counted. A timer this cell no
+  # longer holds starts nothing.
+  @spec restart(map(), reference(), map()) :: map()
+  def restart(%{pid: nil, run: %{timers: %{restart: {_timer, token}}} = run} = cell, token, held) do
+    cell = %{
+      cell
+      | restarts: cell.restarts + 1,
+        run: %{run | timers: Map.delete(run.timers, :restart)}
+    }
+
+    start(cell, held, run.wanted || run.limit)
+  end
+
+  def restart(cell, _token, _held), do: cell
+
+  @doc false
+  # A batch's liveness bound passed (spec/02 §7): the cell is killed, and its `:DOWN`
+  # recorded as `:hung`. A timer for another batch, or one already answered, does nothing.
+  @spec timeout(map(), reference(), map()) :: map()
+  def timeout(%{pid: pid, run: %{timers: %{timeout: {_timer, token}}} = run} = cell, token, _held)
+      when is_pid(pid) do
+    Process.exit(pid, :kill)
+    %{cell | run: %{run | hung: true, timers: Map.delete(run.timers, :timeout)}}
+  end
+
+  def timeout(cell, _token, _held), do: cell
+
+  @doc false
+  # The heap limit a moved budget asks for (spec/02 §6): a raised one sent to the cell and
+  # set at once, a lowered one kept for the cell's next start.
+  @spec limit(map(), pos_integer()) :: map()
+  def limit(%{run: %{limit: limit} = run, pid: pid} = cell, words)
+      when is_pid(pid) and words > limit do
+    send(pid, {:macaw_live, :limit, words})
+    %{cell | run: %{run | limit: words, wanted: nil}}
+  end
+
+  def limit(%{run: %{limit: limit} = run} = cell, words) when words == limit,
+    do: %{cell | run: %{run | wanted: nil}}
+
+  def limit(%{run: %{} = run} = cell, words), do: %{cell | run: %{run | wanted: words}}
 
   @doc false
   # The first batch of a process: every slot's latest delivery, every bound value (a handed
@@ -140,9 +216,9 @@ defmodule Macaw.Live.Page.Contained do
 
   @doc false
   # What waits sent as the next batch, when the cell's process runs, nothing is in flight
-  # and something waits (spec/02 §3).
+  # and something waits (spec/02 §3), under the liveness bound (spec/02 §7).
   @spec dispatch(map(), map()) :: map()
-  def dispatch(%{pid: pid, run: %{inflight: nil} = run, pending: pending} = cell, _held)
+  def dispatch(%{pid: pid, run: %{inflight: nil} = run, pending: pending} = cell, held)
       when is_pid(pid) do
     if empty?(pending) do
       %{cell | pending: nil}
@@ -157,19 +233,31 @@ defmodule Macaw.Live.Page.Contained do
       }
 
       send(pid, {:macaw_live, :batch, seq, batch})
-      %{cell | pending: nil, run: %{run | inflight: seq, batch: seq}}
+
+      run =
+        arm(
+          %{run | inflight: seq, batch: seq},
+          :timeout,
+          :timeout,
+          held.env[:cell_timeout],
+          cell,
+          held
+        )
+
+      %{cell | pending: nil, run: run}
     end
   end
 
   def dispatch(cell, _held), do: cell
 
   @doc false
-  # A cell's answer to the batch in flight (spec/02 §3): its proved assigns taken, the
-  # cell's component updated when they moved, and what waited sent next. An answer for any
-  # other sequence is ignored.
+  # A cell's answer to the batch in flight (spec/02 §3): its liveness timer canceled, its
+  # proved assigns taken, the cell's component updated when they moved, and what waited
+  # sent next. An answer for any other sequence is ignored.
   @spec answered(map(), pos_integer(), Cell.result(), map()) :: map()
-  def answered(%{run: %{inflight: seq} = run} = cell, seq, result, held) do
-    cell = %{cell | run: %{run | inflight: nil}}
+  def answered(%{pid: pid, run: %{inflight: seq, hung: false} = run} = cell, seq, result, held)
+      when is_pid(pid) do
+    cell = %{cell | run: disarm(%{run | inflight: nil}, :timeout, held)}
 
     cell =
       case result do
@@ -190,16 +278,23 @@ defmodule Macaw.Live.Page.Contained do
 
   @doc false
   # The cell's process ended (spec/02 §5): stopped on purpose, it is gone; any other reason
-  # is a crash, recorded as a value and drawn `crashed` at once.
+  # is a crash, recorded as a value, drawn `crashed` at once, and its restart armed after
+  # its backoff on the page's clock.
   @spec down(map(), term(), map()) :: map()
-  def down(cell, reason, _held)
-      when reason in [:normal, :shutdown] or (is_tuple(reason) and elem(reason, 0) == :shutdown),
-      do: %{cell | pid: nil, run: %{cell.run | ref: nil, inflight: nil}}
+  def down(cell, reason, held)
+      when reason in [:normal, :shutdown] or (is_tuple(reason) and elem(reason, 0) == :shutdown) do
+    run = cancel(cell.run, held)
+    %{cell | pid: nil, run: %{run | ref: nil, inflight: nil}}
+  end
 
   def down(cell, reason, held) do
-    cancel(cell.run, held)
-    run = %{cell.run | ref: nil, inflight: nil, timers: %{}}
-    update(%{cell | pid: nil, pending: nil, run: run, drawn: {:crashed, reason(reason)}})
+    run = cancel(cell.run, held)
+    reason = if run.hung, do: :hung, else: reason(reason)
+    alive = Clock.monotonic_ms(held.env[:clock]) - run.since
+    {delay, backoff} = Cell.Backoff.crashed(run.backoff, alive)
+    run = %{run | ref: nil, inflight: nil, hung: false, backoff: backoff}
+    run = arm(run, :restart, :restart, delay, cell, held)
+    update(%{cell | pid: nil, pending: nil, run: run, drawn: {:crashed, reason}})
   end
 
   @doc false
@@ -219,22 +314,39 @@ defmodule Macaw.Live.Page.Contained do
   @spec stop(map(), map()) :: map()
   def stop(%{pid: pid, run: run} = cell, held) when is_pid(pid) do
     Process.demonitor(run.ref, [:flush])
-    cancel(run, held)
+    run = cancel(run, held)
     cells = Macaw.Live.Supervisor.child(Keyword.fetch!(held.env, :live), :cells)
     _ = DynamicSupervisor.terminate_child(cells, pid)
-    %{cell | pid: nil, pending: nil, run: %{run | ref: nil, inflight: nil, timers: %{}}}
+    %{cell | pid: nil, pending: nil, run: %{run | ref: nil, inflight: nil}}
   end
 
-  def stop(%{run: %{} = run} = cell, held) do
-    cancel(run, held)
-    %{cell | run: %{run | timers: %{}}}
-  end
-
+  def stop(%{run: %{} = run} = cell, held), do: %{cell | run: cancel(run, held)}
   def stop(cell, _held), do: cell
+
+  # A timer of `kind` on the page's clock, sent to the page as `{:macaw_live, tag,
+  # instance, token}` after `ms`, replacing the one of that kind the cell held.
+  defp arm(run, kind, tag, ms, cell, held) do
+    run = disarm(run, kind, held)
+    token = make_ref()
+    message = {:macaw_live, tag, cell.instance, token}
+    timer = Clock.send_after(held.env[:clock], self(), message, ms)
+    %{run | timers: Map.put(run.timers, kind, {timer, token})}
+  end
+
+  defp disarm(run, kind, held) do
+    case Map.pop(run.timers, kind) do
+      {{timer, _token}, timers} ->
+        Clock.cancel(held.env[:clock], timer)
+        %{run | timers: timers}
+
+      {nil, _timers} ->
+        run
+    end
+  end
 
   defp cancel(run, held) do
     for {_kind, {timer, _token}} <- run.timers, do: Clock.cancel(held.env[:clock], timer)
-    :ok
+    %{run | timers: %{}}
   end
 
   # The cell's component given what the cell now draws, with the next sequence.
