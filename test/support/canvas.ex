@@ -7,7 +7,7 @@ defmodule Macaw.Live.Test.Canvas do
   # of the move that last changed it. Connected (`:live`), its render holds no segment: the
   # runtime renders the stream and decides each segment's carrier. Before the socket
   # connects (`:socketless`) it renders its own stream, every segment base64, as the first
-  # render always has.
+  # render always has. Neutral and print carry no stream and no token.
   use Macaw.Component, name: "test.canvas", kinds: [:content]
   use Phoenix.Component
 
@@ -113,16 +113,10 @@ defmodule Macaw.Live.Test.Canvas do
     {Integer.to_string(value.drawing), segments}
   end
 
+  # Socketless, the first render of a live page: its own stream element, every segment
+  # base64, since the runtime may not be there.
   @impl true
-  def render(:content, %{drawn: :live, context: %{mode: :live}} = assigns) do
-    assigns = Map.put_new(assigns, :__changed__, nil)
-
-    ~H"""
-    <canvas id={@context.instance <> "-canvas"} data-mw-instance={@context.instance} width="50" height="50"></canvas>
-    """
-  end
-
-  def render(:content, %{drawn: :live} = assigns) do
+  def render(:content, %{drawn: :live, context: %{mode: :socketless}} = assigns) do
     {token, segments} = segments(assigns.value)
 
     assigns =
@@ -134,6 +128,17 @@ defmodule Macaw.Live.Test.Canvas do
 
     ~H"""
     <canvas id={@context.instance <> "-canvas"} data-mw-instance={@context.instance} width="50" height="50"></canvas><div data-mw-stream={@context.instance} data-mw-token={@token} hidden><i :for={{k, t, c} <- @entries} data-k={k} data-t={t} data-c={c}></i></div>
+    """
+  end
+
+  # Live, the runtime renders the stream after the render. Neutral and print are static
+  # renders carrying no runtime state, so neither the stream element nor a drawing token
+  # (spec/05 §9.1, macaw_component 02 §3).
+  def render(:content, %{drawn: :live} = assigns) do
+    assigns = Map.put_new(assigns, :__changed__, nil)
+
+    ~H"""
+    <canvas id={@context.instance <> "-canvas"} data-mw-instance={@context.instance} width="50" height="50"></canvas>
     """
   end
 

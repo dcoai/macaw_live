@@ -5,7 +5,9 @@ defmodule Macaw.Live.Stream do
   segments as binary frames (`Macaw.Live.Stream.Frame`), so a live update sends its bytes
   raw and its markup only each segment's key and token. The first render, and every render
   while no channel is joined, carries the segments as base64 in markup, so a page without
-  a socket, or whose channel is refused, is complete and never fails (spec/00 §2).
+  a socket, or whose channel is refused, is complete and never fails (spec/00 §2). A
+  neutral or print render carries no stream and no drawing token: it is static (spec/05
+  §9.1).
 
   **The host declares it** in the socket its `LiveSocket` connects to, beside LiveView's
   own channels:

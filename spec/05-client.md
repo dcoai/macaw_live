@@ -169,12 +169,17 @@ over a session of hovering, brushing and resizing, the only messages to the serv
 - **The drawing:** its token (the drawing token of macaw_data 01 §8.1, a string) and its segments in drawing order, each `{key, token, iodata}`: the segment's key, the token of the drawing it last changed in, and its bytes, raw.
 - **An unchanged segment keeps its token,** so a key and token the page already carries are the same bytes, and nothing of it is sent again. A component never reuses a token for other bytes of one key.
 - **The cell reads it** after every batch that moved the value, in its own process, and hands it to the page beside the six assigns ([02 §3](02-contained-cells.md#live-cells-batches)); its binaries cross by reference ([07 §5](07-performance.md#live-perf-boundary)). `Macaw.Live.Stream.segments(module, value)` reads it: `{:ok, drawing}`, `:none` for a component without it, or `{:error, {:segments, faults}}` for a token or key that is no string of 1 to 255 bytes, a key twice, bytes that are no iodata or an answer of another shape, which stops the cell with that reason, as a request answered in no allowed shape does ([02 §5](02-contained-cells.md#live-cells-restart)).
-- **The runtime decides each segment's carrier** (§9.3), markup base64 or a frame. In `:live` mode the component's render holds no segment: the runtime renders the cell's stream element after it, inside the cell's root. In `:socketless`, `:neutral` and `:print` the component renders the same element itself, every segment base64, as its first render always has, since the runtime may not be there.
+- **The runtime decides each segment's carrier** (§9.3), markup base64 or a frame. In `:live` mode the component's render holds no segment: the runtime renders the cell's stream element after it, inside the cell's root. In `:socketless`, the first render, the component renders the same element itself, every segment base64, since the runtime may not be there.
+- **Neutral and print renders carry neither the stream element nor a drawing token:** they are static and carry no runtime state (macaw_component [02 §3](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#web-modes), §7.6), so only the socketless and live renders carry a drawing in markup.
 - **The stream element:** `<div data-mw-stream="<instance>" data-mw-token="<token>" hidden>`, holding one `<i data-k="<key>" data-t="<token>">` per segment, in drawing order, as a keyed comprehension under the key, with `data-c="<base64>"` (padded standard base64) only where markup carries the segment's bytes.
 - **A component's hook draws what the runtime hands it:** `macaw:stream`, `{instance, token, segments: [{key, bytes}], bytes}`, each `bytes` a `Uint8Array`, the last the segments concatenated, dispatched on the instance's element (the nearest `data-mw-instance`) once a drawing is complete (§9.4). It decodes nothing.
 
 ```test:live-client-stream-seam-rule
 a contained value's segments/1 reaches the page as {key, token, iodata}; the first drawing after a mount carries every segment as base64 and a later one with the channel joined carries each changed segment as a frame, its entry only its key and token; an unchanged segment sends nothing; a malformed answer stops the cell naming its faults; a value without segments/1 renders no stream
+```
+
+```test:live-client-stream-seam-modes
+a socketless render and a live render of a contained cell with segments/1 carry its stream element and drawing tokens; a neutral render and a print render carry neither
 ```
 
 ### 9.2 The frame {#live-client-stream-frame}

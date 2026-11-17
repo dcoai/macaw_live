@@ -109,6 +109,48 @@ defmodule Macaw.Live.StreamTest do
     assert cell(grid.view, grid.instance).run.stream == nil
   end
 
+  # live-client-stream-seam-modes
+  @tag verifies: ["spec/05-client.md#live-client-stream-seam-modes"]
+  test "a socketless render and a live render of a contained cell with segments/1 carry its stream element and drawing tokens; a neutral render and a print render carry neither",
+       context do
+    s = "m#{System.unique_integer([:positive])}"
+    mounts = [{{:canvas, s}, [board: 50, ceiling: 5_000, debounce: 0]}]
+    instance = "#{s}-grid"
+
+    # Socketless, the first render: the component's own stream element, every segment
+    # base64.
+    socketless = static(context, mounts)
+    assert socketless =~ ~s(data-mw-stream="#{instance}")
+    assert socketless =~ "data-mw-token="
+    assert socketless =~ "data-c="
+
+    # Live: the runtime's stream element after the component's render.
+    {:ok, view, _html} = visit(context, mounts)
+    settle(view)
+    live = render(view)
+    assert live =~ ~s(data-mw-stream="#{instance}")
+    assert live =~ "data-mw-token="
+
+    # Neutral and print: static renders, carrying no runtime state (macaw_component 02 §3).
+    for mode <- [:neutral, :print] do
+      {:ok, html} =
+        Macaw.Surface.show(Macaw.Live.Test.Fixtures.surface(:canvas, s),
+          registry: Macaw.Live.Test.Fixtures.registry(),
+          mode: mode,
+          ceiling: 5_000,
+          sources: Macaw.Live.Test.Fixtures.board_sources(50),
+          now: Macaw.Live.Test.Fixtures.now()
+        )
+
+      html = Phoenix.HTML.safe_to_string(html)
+      assert html =~ ~s(data-mw-instance="#{instance}")
+      refute html =~ "data-mw-stream"
+      refute html =~ "data-mw-token"
+      refute html =~ "data-t="
+      refute html =~ "data-c="
+    end
+  end
+
   # -- 9.2 the frame --------------------------------------------------------------------
 
   defp name, do: StreamData.string(:alphanumeric, min_length: 1, max_length: 255)
