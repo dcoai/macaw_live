@@ -30,6 +30,14 @@ defmodule Macaw.Live.Cell do
   or `:unchanged`. A transition or render that raises answers nothing: the cell dies, and
   the page reads its `:DOWN` (spec/02 §5).
 
+  **Ticks** (spec/02 §2.1): a component with `tick_interval/1` and `tick/2` answers each
+  result with its interval beside it (`{:value, assigns, interval}`, `{:same, assigns,
+  interval}`, `{:unchanged, interval}`), and a batch's `tick: ms` steps it after the batch's
+  other inputs. Such a value is also given the easing clock, `clock/2` at the batch's `ms`,
+  before the batch's inputs (macaw_component spec/02 §7.4). A hook's requests (`request:`)
+  are answered after the size and before the tick, their answers sent to the page as
+  `{:macaw_live, :answers, instance, seq, [{name, answer}]}` before the result.
+
   **The proof** (spec/02 §4): after each batch that changed anything the cell renders
   `module.render(kind, assigns)` with the six assigns and writes it out to iodata, so the
   page renders only assigns that rendered whole.
@@ -56,8 +64,17 @@ defmodule Macaw.Live.Cell do
           optional(:ms) => integer() | nil
         }
 
-  @typedoc "What a cell answers a batch with (spec/02 §3)."
-  @type result :: {:value, map()} | {:same, map()} | :unchanged
+  @typedoc """
+  What a cell answers a batch with (spec/02 §3), and for a value that ticks the same with
+  its tick interval beside it (§2.1).
+  """
+  @type result ::
+          {:value, map()}
+          | {:same, map()}
+          | :unchanged
+          | {:value, map(), pos_integer() | nil}
+          | {:same, map(), pos_integer() | nil}
+          | {:unchanged, pos_integer() | nil}
 
   @typedoc "The inputs a cell holds, the last of each it applied."
   @type held :: %{
@@ -112,6 +129,51 @@ defmodule Macaw.Live.Cell do
       end
 
     {value, %{deliveries: deliveries, bound: bound, size: size}}
+  end
+
+  @doc false
+  # A connected batch's own steps around `fold/4` (spec/02 §2, §2.1; macaw_component
+  # spec/02 §7.3, §7.4): the easing clock at the batch's `ms` before its inputs, for a value
+  # that ticks; then the inputs; then a hook's requests in the order they came; then the
+  # tick. `{:ok, value, held, answers}`, `answers` each request's `{name, answer}`, or
+  # `{:error, reason}` for a request answered with no `{answer, value}` pair.
+  @spec step(module(), term(), held(), batch()) ::
+          {:ok, term(), held(), [{String.t(), term()}]} | {:error, term()}
+  def step(module, value, held, batch) do
+    value =
+      case batch[:ms] do
+        ms when is_integer(ms) -> Component.clock(module, value, ms)
+        nil -> value
+      end
+
+    {value, held} = fold(module, value, held, batch)
+
+    with {:ok, value, answers} <- requests(module, value, Map.get(batch, :request, [])) do
+      value =
+        case batch[:tick] do
+          ms when is_integer(ms) -> Component.tick(module, value, ms)
+          nil -> value
+        end
+
+      {:ok, value, held, answers}
+    end
+  end
+
+  # Each request answered by the value in turn; a component without request/2 answers
+  # none, and drops them (macaw_component spec/02 §7.3).
+  defp requests(module, value, requests) do
+    Enum.reduce_while(requests, {:ok, value, []}, fn {name, _payload} = request,
+                                                     {:ok, value, answers} ->
+      case Component.request(module, value, request) do
+        {:ok, {answer, value}} -> {:cont, {:ok, value, [{name, answer} | answers]}}
+        {:error, :no_request} -> {:cont, {:ok, value, answers}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, value, answers} -> {:ok, value, Enum.reverse(answers)}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # Bound parameters in name order, then the selection handed to the cell, as render/3
@@ -184,19 +246,25 @@ defmodule Macaw.Live.Cell do
       built: false,
       value: nil,
       held: empty(),
-      assigns: nil
+      assigns: nil,
+      ticks: ticks?(args.module)
     }
 
     # The work comes after init/1 answers, so start_child never waits on the component.
     {:ok, state, {:continue, {1, args.batch}}}
   end
 
-  @impl true
-  def handle_continue({seq, batch}, state), do: {:noreply, run(state, seq, batch)}
+  # A component ticks only with both tick callbacks (macaw_component spec/02 §7.2).
+  defp ticks?(module) do
+    Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :tick_interval, 1) and
+      Macaw.Layers.Callback.exported?(module, :tick, 2)
+  end
 
   @impl true
-  def handle_info({:macaw_live, :batch, seq, batch}, state),
-    do: {:noreply, run(state, seq, batch)}
+  def handle_continue({seq, batch}, state), do: run(state, seq, batch)
+
+  @impl true
+  def handle_info({:macaw_live, :batch, seq, batch}, state), do: run(state, seq, batch)
 
   # A raised heap limit, set at once (spec/02 §6).
   def handle_info({:macaw_live, :limit, words}, state) do
@@ -210,15 +278,28 @@ defmodule Macaw.Live.Cell do
   def handle_info(_other, state), do: {:noreply, state}
 
   # One batch: the value built on the first, its inputs folded in order, the render proved
-  # when anything moved, and the answer sent (spec/02 §2–§4). A raise anywhere here ends
-  # the process before it answers.
+  # when anything moved, and the answer sent (spec/02 §2–§4), with the value's tick
+  # interval beside it when it ticks (§2.1) and its requests' answers before it. A raise
+  # anywhere here ends the process before it answers; a request or an interval of no
+  # shape the contract allows stops it with that reason.
   defp run(state, seq, batch) do
     value =
       if state.built,
         do: state.value,
         else: Component.init(state.module, state.settings, state.context)
 
-    {value, held} = fold(state.module, value, state.held, batch)
+    with {:ok, value, held, answers} <- step(state.module, value, state.held, batch),
+         {:ok, interval} <- Component.tick_interval(state.module, value) do
+      if answers != [],
+        do: send(state.page, {:macaw_live, :answers, state.instance, seq, answers})
+
+      {:noreply, answer(state, seq, batch, value, held, interval)}
+    else
+      {:error, reason} -> {:stop, reason, state}
+    end
+  end
+
+  defp answer(state, seq, batch, value, held, interval) do
     assigns = Map.put(batch.assigns, :deliveries, %{})
 
     result =
@@ -236,9 +317,14 @@ defmodule Macaw.Live.Cell do
           :unchanged
       end
 
-    send(state.page, {:macaw_live, :proved, state.instance, seq, result})
+    send(state.page, {:macaw_live, :proved, state.instance, seq, paced(result, state, interval)})
     %{state | built: true, value: value, held: held, assigns: assigns}
   end
+
+  # A value that ticks answers its interval beside its result (spec/02 §2.1).
+  defp paced(result, %{ticks: false}, _interval), do: result
+  defp paced(:unchanged, %{ticks: true}, interval), do: {:unchanged, interval}
+  defp paced({kind, assigns}, %{ticks: true}, interval), do: {kind, assigns, interval}
 
   # The render written out whole: a raise kills the cell, as a raise in a transition does.
   defp prove(state, assigns) do

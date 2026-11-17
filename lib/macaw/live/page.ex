@@ -450,6 +450,41 @@ defmodule Macaw.Live.Page do
     {:halt, put(socket, with_cell(page, instance, &Contained.restart(&1, token, &2)))}
   end
 
+  # A ticking value's tick came due: it rides the cell's next batch (spec/02 §2.1).
+  def handle_info({:macaw_live, :tick, instance, token}, socket) do
+    page = get(socket)
+    {:halt, put(socket, with_cell(page, instance, &Contained.tick(&1, token, &2)))}
+  end
+
+  # A hook's requests answered by the value: each pushed to the hook's element as
+  # `"mw:answer"` (spec/05 §7), when they answer the batch in flight.
+  def handle_info({:macaw_live, :answers, instance, seq, answers}, socket) do
+    page = get(socket)
+
+    current? =
+      case Map.fetch(page.instances, instance) do
+        {:ok, {surface, name}} ->
+          Contained.current?(Map.fetch!(page.surfaces, surface).cells[name], seq)
+
+        :error ->
+          false
+      end
+
+    socket =
+      if current?,
+        do:
+          Enum.reduce(answers, socket, fn {name, answer}, socket ->
+            Phoenix.LiveView.push_event(socket, "mw:answer", %{
+              instance: instance,
+              name: name,
+              answer: answer
+            })
+          end),
+        else: socket
+
+    {:halt, socket}
+  end
+
   # A batch's liveness bound passed: the cell is killed (spec/02 §7).
   def handle_info({:macaw_live, :timeout, instance, token}, socket) do
     page = get(socket)
@@ -457,6 +492,25 @@ defmodule Macaw.Live.Page do
   end
 
   def handle_info(_message, socket), do: {:cont, socket}
+
+  @doc false
+  # A hook's request to an instance's contained value (spec/05 §7): passed to its cell in
+  # its next batch, after the batch's other inputs and before its tick. The page reads the
+  # wire (`"mw-request"`, dco-tek/macaw/macaw_live#4) and calls this with what it took; an
+  # instance it doesn't hold, or a pure one, takes nothing.
+  @spec request(Phoenix.LiveView.Socket.t(), String.t(), String.t(), term()) ::
+          Phoenix.LiveView.Socket.t()
+  def request(socket, instance, name, payload) do
+    page = get(socket)
+
+    put(
+      socket,
+      with_cell(page, instance, fn
+        %{run: %{}} = cell, held -> Contained.request(cell, name, payload, held)
+        cell, _held -> cell
+      end)
+    )
+  end
 
   @doc false
   # Each contained cell's heap limit derived again from the surface's readers (spec/02 §6),

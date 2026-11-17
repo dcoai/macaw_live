@@ -19,6 +19,9 @@ defmodule Macaw.Live.Page.Contained do
   #   hung      whether the page killed it for its liveness bound (spec/02 §7)
   #   since     the page's monotonic ms when the process started, and `backoff` its
   #             restart schedule (spec/02 §5)
+  #   ticks     whether the component has the tick callbacks: its batches carry the
+  #             page's ms for the easing clock, and its answers its interval (spec/02 §2.1)
+  #   due       the page's monotonic ms its armed tick is due at, the tick's `ms`
   #
   # Every function takes and answers a cell; the page keeps its index of monitors.
 
@@ -69,7 +72,9 @@ defmodule Macaw.Live.Page.Contained do
       wanted: nil,
       hung: false,
       since: nil,
-      backoff: Cell.Backoff.new()
+      backoff: Cell.Backoff.new(),
+      ticks: false,
+      due: nil
     }
 
   @doc false
@@ -80,6 +85,10 @@ defmodule Macaw.Live.Page.Contained do
   def start(cell, held, limit) do
     run = cell.run
     inputs = run.inputs
+    ticks = ticks?(cell.module)
+    clock = held.env[:clock]
+    batch = first(inputs)
+    batch = if ticks, do: Map.put(batch, :ms, Clock.monotonic_ms(clock)), else: batch
 
     args = %{
       page: self(),
@@ -88,14 +97,13 @@ defmodule Macaw.Live.Page.Contained do
       kind: cell.kind,
       settings: Map.fetch!(held.validated.cells, cell.name).settings,
       context: inputs.assigns.context,
-      batch: first(inputs),
+      batch: batch,
       limit: limit
     }
 
     cells = Macaw.Live.Supervisor.child(Keyword.fetch!(held.env, :live), :cells)
     {:ok, pid} = DynamicSupervisor.start_child(cells, {Cell, args})
     ref = Process.monitor(pid)
-    clock = held.env[:clock]
 
     run = %{
       run
@@ -105,7 +113,8 @@ defmodule Macaw.Live.Page.Contained do
         limit: limit,
         wanted: nil,
         hung: false,
-        since: Clock.monotonic_ms(clock)
+        since: Clock.monotonic_ms(clock),
+        ticks: ticks
     }
 
     %{
@@ -114,6 +123,39 @@ defmodule Macaw.Live.Page.Contained do
         pending: nil,
         run: arm(run, :timeout, :timeout, held.env[:cell_timeout], cell, held)
     }
+  end
+
+  defp ticks?(module) do
+    Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :tick_interval, 1) and
+      Macaw.Layers.Callback.exported?(module, :tick, 2)
+  end
+
+  @doc false
+  # The value's tick came due (spec/02 §2.1): it waits as pending, an input like any other,
+  # at the page's monotonic ms it was due at, and two due ticks are one. A timer this cell
+  # no longer holds ticks nothing.
+  @spec tick(map(), reference(), map()) :: map()
+  def tick(%{run: %{timers: %{tick: {_timer, token}}} = run} = cell, token, held) do
+    pending = cell.pending || empty()
+    run = %{run | timers: Map.delete(run.timers, :tick), due: nil}
+    dispatch(%{cell | run: run, pending: %{pending | tick: cell.run.due}}, held)
+  end
+
+  def tick(cell, _token, _held), do: cell
+
+  @doc false
+  # A hook's request to the value (spec/05 §7): it waits as pending, the latest of each
+  # name kept in the order the names first came, and rides the next batch.
+  @spec request(map(), String.t(), term(), map()) :: map()
+  def request(%{run: %{}} = cell, name, payload, held) do
+    pending = cell.pending || empty()
+
+    request =
+      if List.keymember?(pending.request, name, 0),
+        do: List.keyreplace(pending.request, name, 0, {name, payload}),
+        else: pending.request ++ [{name, payload}]
+
+    dispatch(%{cell | pending: %{pending | request: request}}, held)
   end
 
   @doc false
@@ -205,14 +247,15 @@ defmodule Macaw.Live.Page.Contained do
     dispatch(%{cell | pending: pending, run: %{cell.run | inputs: inputs}}, held)
   end
 
-  defp empty, do: %{deliveries: %{}, bound: %{}, size: nil, assigns: false}
+  defp empty,
+    do: %{deliveries: %{}, bound: %{}, size: nil, assigns: false, tick: nil, request: []}
 
   defp empty?(nil), do: true
 
   defp empty?(pending),
     do:
       pending.deliveries == %{} and pending.bound == %{} and pending.size == nil and
-        not pending.assigns
+        not pending.assigns and pending.tick == nil and pending.request == []
 
   @doc false
   # What waits sent as the next batch, when the cell's process runs, nothing is in flight
@@ -229,8 +272,15 @@ defmodule Macaw.Live.Page.Contained do
         deliveries: pending.deliveries,
         bound: pending.bound,
         size: pending.size,
-        assigns: run.inputs.assigns
+        assigns: run.inputs.assigns,
+        tick: pending.tick,
+        request: pending.request
       }
+
+      batch =
+        if run.ticks,
+          do: Map.put(batch, :ms, Clock.monotonic_ms(held.env[:clock])),
+          else: batch
 
       send(pid, {:macaw_live, :batch, seq, batch})
 
@@ -252,12 +302,14 @@ defmodule Macaw.Live.Page.Contained do
 
   @doc false
   # A cell's answer to the batch in flight (spec/02 §3): its liveness timer canceled, its
-  # proved assigns taken, the cell's component updated when they moved, and what waited
-  # sent next. An answer for any other sequence is ignored.
+  # proved assigns taken, the cell's component updated when they moved, its next tick armed
+  # when it declared one (§2.1), and what waited sent next. An answer for any other
+  # sequence is ignored.
   @spec answered(map(), pos_integer(), Cell.result(), map()) :: map()
   def answered(%{pid: pid, run: %{inflight: seq, hung: false} = run} = cell, seq, result, held)
       when is_pid(pid) do
-    cell = %{cell | run: disarm(%{run | inflight: nil}, :timeout, held)}
+    {result, run} = paced(result, disarm(%{run | inflight: nil}, :timeout, held), cell, held)
+    cell = %{cell | run: run}
 
     cell =
       case result do
@@ -275,6 +327,32 @@ defmodule Macaw.Live.Page.Contained do
   end
 
   def answered(cell, _seq, _result, _held), do: cell
+
+  @doc false
+  # Whether `seq` is the batch in flight to the cell's running process.
+  @spec current?(map(), pos_integer()) :: boolean()
+  def current?(%{pid: pid, run: %{inflight: seq, hung: false}}, seq) when is_pid(pid), do: true
+  def current?(_cell, _seq), do: false
+
+  # The interval a ticking value answers beside its result: its next tick armed on the
+  # page's clock, never under 16 ms, replacing the one it had; `nil` arms none.
+  @floor 16
+
+  defp paced({:unchanged, interval}, run, cell, held),
+    do: {:unchanged, next_tick(run, interval, cell, held)}
+
+  defp paced({kind, assigns, interval}, run, cell, held),
+    do: {{kind, assigns}, next_tick(run, interval, cell, held)}
+
+  defp paced(result, run, _cell, _held), do: {result, run}
+
+  defp next_tick(run, nil, _cell, held), do: %{disarm(run, :tick, held) | due: nil}
+
+  defp next_tick(run, interval, cell, held) do
+    delay = max(interval, @floor)
+    due = Clock.monotonic_ms(held.env[:clock]) + delay
+    %{arm(run, :tick, :tick, delay, cell, held) | due: due}
+  end
 
   @doc false
   # The cell's process ended (spec/02 §5): stopped on purpose, it is gone; any other reason

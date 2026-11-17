@@ -151,6 +151,36 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # A value that ticks, its interval bound to a state, beside one that doesn't, and a
+  # pure cell whose pick sets the interval.
+  def surface(:ticking, name) do
+    Surface.build!(name,
+      state: %{"interval" => %{type: :number, initial: 50}},
+      cells: [
+        {"test.ticker",
+         name: "ticker", source: "services", settings: %{"interval" => {:state, "interval"}}},
+        {"test.tally", name: "tally", source: "metrics"},
+        {"test.label",
+         name: "picker",
+         actions: [%{on: "pick", set: "interval", value: {:event, [:value, "interval"]}}]}
+      ]
+    )
+  end
+
+  # A value whose deliveries are server work, beside a pure cell with an event.
+  def surface(:warm, name) do
+    Surface.build!(name,
+      state: %{"label" => %{type: :text, initial: "Hello"}},
+      cells: [
+        {"test.warm", name: "warm", source: "services"},
+        {"test.label",
+         name: "picker",
+         settings: %{"label" => {:state, "label"}},
+         actions: [%{on: "pick", set: "label", value: {:event, [:value, "label"]}}]}
+      ]
+    )
+  end
+
   # A contained component keeping its drawing as binaries, their size bound to a state.
   def surface(:pieces, name) do
     Surface.build!(name,
