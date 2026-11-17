@@ -47,6 +47,15 @@ defmodule Macaw.Live.Test.Fixtures do
         {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
       "events" =>
         {%Rows{rows: Rows.rows(2), notify: opts[:notify], name: "events", push: push}, nil},
+      "shared" =>
+        {%Rows{
+           rows: Rows.rows(5),
+           notify: opts[:notify],
+           gate: opts[:shared_gate],
+           name: "shared",
+           push: push,
+           independent: true
+         }, nil},
       "plain" =>
         {%Rows{
            rows: Rows.rows(2_000),
@@ -70,7 +79,7 @@ defmodule Macaw.Live.Test.Fixtures do
     }
   end
 
-  @source_options [:notify, :gate, :push, :fail, :metrics, :switch]
+  @source_options [:notify, :gate, :shared_gate, :push, :fail, :metrics, :switch]
 
   # The fixtures' sources answering as told (`Macaw.Live.Test.Answer`), by name.
   def answers(answers) do
@@ -148,6 +157,26 @@ defmodule Macaw.Live.Test.Fixtures do
         {"test.count", name: "both", source: "both"},
         {"test.count", name: "total", source: "total"},
         {"test.count", name: "services", source: "services"}
+      ]
+    )
+  end
+
+  # A contained tally over a viewer-independent source (spec/03 §6), its budget bound to a
+  # state, a count over a viewer-dependent one, and a picker setting the budget and the
+  # standard window.
+  def surface(:independent, name) do
+    Surface.build!(name,
+      state: %{"budget" => %{type: :number, initial: 2}},
+      cells: [
+        {"test.tally",
+         name: "tally", source: "shared", settings: %{"budget" => {:state, "budget"}}},
+        {"test.count", name: "own", source: "services"},
+        {"test.label",
+         name: "picker",
+         actions: [
+           %{on: "pick", set: "budget", value: {:event, [:value, "budget"]}},
+           %{on: "pick", set: "window", value: {:event, [:value, "window"]}}
+         ]}
       ]
     )
   end

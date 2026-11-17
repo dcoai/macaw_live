@@ -17,13 +17,14 @@
 - **A mirror joins** with `Macaw.Live.Edge.join(owner, key, pid)`, answering `{:ok, seq, values}`, every current value. The owner monitors the joiner when it sends to it directly.
 - **A mirror applies a publication** whose `seq` is the next it expects: its values merge over the held ones, and the names that changed are **marks at rank 0** of the reader's next pulse, run at once as an event's are ([03 §3](03-live-data.md#live-data-pulses)). A publication at or below the held `seq` is a repeat and ignored. **One past the next is a gap**: the mirror joins again and takes the answer whole, so no change is applied twice or lost (the handoff of [macaw_data 01 §4.1](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-push-numbering), one level up).
 - **An owner that ends** is a `:DOWN` the mirror reads. The mirror keeps its values, joins the restarted or next owner when one is registered, and takes its answer whole; until then its readers draw what they held.
+- **A restarted owner's sequence starts past every sequence its predecessor published:** an owner starts it at the system's microseconds. A late publication of the old owner is then a repeat, and the new owner's first a gap the mirror rejoins at, so a mirror never applies one owner's change over another's values, whatever order the two owners' messages arrive in.
 - **Values are judged where they land.** A state value carried by a mirror is put into the reader's `Macaw.State` by `Macaw.State.put/2` (an amendment, [00 §5](00-overview.md#live-overview-amendments)), judged by the reader's own declaration as `restore/3` judges a stored value; a value it refuses is dropped and reported in `info/1`, the reader's value unchanged.
 
 **Two transports,** one message shape:
 - **Within one browser page** (a page and its regions), every process shares the LiveView transport, so they find each other in the supervisor's local `Registry` by the transport's pid and send directly. These edges never leave the node.
 - **Across viewers** (`:shared` owners and pools), the owner is found through the supervisor's `owners:` and publishes through the notification behavior on its topic ([03 §7](03-live-data.md#live-data-notify)), reaching every node the host's PubSub reaches.
 
-```test:live-edges-protocol
+```test:live-edges-protocol-rule
 over generated interleavings of publications, losses, repeats, joins and owner restarts, a mirror's values equal the owner's after each publication it applies, no change is applied twice or lost, a gap rejoins, and an unchanged owner publishes nothing; a value the reader's declaration refuses is dropped and reported; the protocol is checked against its extla model
 ```
 
@@ -40,7 +41,7 @@ over generated interleavings of publications, losses, repeats, joins and owner r
 
 **The runtime creates no edge the validated page doesn't declare.** Each edge is a binding of the page's DAG whose two ends the runtime placed in different processes; which bindings those are follows from the page document and the scopes, never from a component.
 
-```test:live-edges-where
+```test:live-edges-where-rule
 for a page with a persistent region reading page state and an export, and the page reading the region's export, each crossing binding has exactly one edge and each in-process binding none
 ```
 
@@ -54,7 +55,7 @@ for a page with a persistent region reading page state and an export, and the pa
 - **When a layer fills the region differently,** the region unmounts the surfaces no longer in it and mounts the new ones; the old content's state follows its scope ([macaw 03 §2](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-scopes)): `:region` state goes with it, `:session` state stays with the visit.
 - **A crashed region** is LiveView's to rejoin; it mounts again and joins the page's edges, its `:region` state starting from its initial values.
 
-```test:live-edges-regions
+```test:live-edges-regions-rule
 a persistent region's contained cell keeps its process and value across a live navigation, its mirrors rejoining the new page and taking its page state; a region refilled differently loses its region state and keeps session state; a region and its page find each other by transport and nothing else
 ```
 
@@ -71,7 +72,7 @@ a persistent region's contained cell keeps its process and value across a live n
 - **A crashed owner** is restarted by `Owners` at its initial values (or its persisted ones); its viewers' mirrors rejoin and take them whole.
 - **Its fetching** is its viewers': each viewer's page fetches for its own surface, and a viewer-independent request is pooled across them ([03 §6](03-live-data.md#live-data-pool-pages)), so a shared surface watched by many costs one fetch per pulse.
 
-```test:live-edges-shared
+```test:live-edges-shared-rule
 two viewers of a shared surface see one selection; events from both are applied in the owner's arrival order and every viewer's state equals the owner's after each publication; a viewer's other writes stay its own; a second version of the surface gets its own owner; the owner lingers after the last viewer and a crashed owner is rejoined at its initial values
 ```
 
@@ -89,7 +90,7 @@ two viewers of a shared surface see one selection; events from both are applied 
 
 **A process applies an event to the scopes it holds** and forwards a write of another's to its owner: `:shared` to its owner (§4), `:session` to the visit, `:page` from a region to the page. The owner's publication returns the change to every reader, the sender among them. `:page`, `:region`, `:session` and `:viewer` wait for the core's scopes (macaw#164) and pages (macaw#165); this table is where each will live.
 
-```test:live-edges-scopes
+```test:live-edges-scopes-rule
 a session state written on one page is read on the next page of the same visit after a live navigation; a page state written in a region reaches the page through its owner; a viewer state is restored at mount through the host's persistence; local state never reaches the server
 ```
 
@@ -97,7 +98,7 @@ a session state written on one page is read on the next page of the same visit a
 
 **Others bind only to exports, never to internals** ([macaw 03 §5](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-exports)). An export read in the process that holds it is read directly. One read in another process is a node of the owner's edge: the owner publishes the export's value when it changes, under the export's name, and the reader binds to its mirror as to any source. Rearranging a surface inside changes no edge, since only the export crosses.
 
-```test:live-edges-exports
+```test:live-edges-exports-rule
 a region's surface reading a page surface's export updates when the export changes and not when an internal state does; renaming the internal state behind the export changes no edge
 ```
 
@@ -107,7 +108,7 @@ a region's surface reading a page surface's export updates when the export chang
 - **State changes only at events.** A mirror's change is an event's change carried; no stage of a pulse writes state, here or at an owner, so a publication can never cause another publication of the same node.
 - **Each publication is one owner's, in its order.** Two owners never publish one node.
 
-```test:live-edges-acyclic
+```test:live-edges-acyclic-rule
 a page whose bindings would form a cycle through a persistent region is refused at mount naming the cycle; for generated event sequences across a page, a region and a shared owner, every publication is caused by an event or a fetch and none by another publication of the same node
 ```
 

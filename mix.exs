@@ -6,7 +6,7 @@ defmodule Macaw.Live.MixProject do
 
   # The extla models (spec/00 §3): the contained cell's batch protocol, the turn's replay
   # and the edge protocol, each added by the step that builds its process (#2, #3, #6).
-  @models [Macaw.Live.Specs.Batch, Macaw.Live.Specs.Turn]
+  @models [Macaw.Live.Specs.Batch, Macaw.Live.Specs.Turn, Macaw.Live.Specs.Edge]
 
   # The bench's scenarios are the suite's support's (spec/07 §8): it runs in the test env.
   def cli, do: [preferred_envs: ["macaw_live.bench": :test]]
@@ -60,7 +60,7 @@ defmodule Macaw.Live.MixProject do
       # Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "cbafa55c6a3ac6ef92e11b1dd3ecf221a627beff"},
+       ref: "327377723749aeff6a4c7f06c5fe625565500084"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).

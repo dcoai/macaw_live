@@ -7,7 +7,9 @@ defmodule Macaw.Live.Test.Rows do
   # source never sends of its own, so a live page fetches it once and polls nothing, and a
   # test pushes to the page itself (spec/03 §2, §4). With `push: false` it is pulled; with
   # `budget: false` it honors no budget, so the runtime reduces it; with `switch:`, an Agent
-  # holding `nil`, `:error` or `:raise`, a test makes it fail and recover.
+  # holding `nil`, `:error` or `:raise`, a test makes it fail and recover; with
+  # `independent: true` it declares itself viewer-independent, pooled across pages
+  # (spec/03 §6).
   @behaviour Macaw.Data.Source
 
   alias Macaw.Data.{Delivery, Schema}
@@ -21,7 +23,8 @@ defmodule Macaw.Live.Test.Rows do
             push: true,
             fail: nil,
             budget: true,
-            switch: nil
+            switch: nil,
+            independent: false
 
   @schema Schema.new!(%{
             "t" => %{type: :time},
@@ -35,6 +38,7 @@ defmodule Macaw.Live.Test.Rows do
       Description.new(
         schema: @schema,
         params: source.params,
+        viewer_independent: source.independent,
         supports:
           if(source.budget, do: [:budget], else: []) ++ if(source.push, do: [:push], else: [])
       )

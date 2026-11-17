@@ -25,6 +25,7 @@ defmodule Macaw.Live.Data do
   alias Macaw.Data.{Delivery, Monitor, Table}
   alias Macaw.Data.Derived.Engine
   alias Macaw.Data.Source.{Finish, Request}
+  alias Macaw.Live.Page.Pools
 
   # The request fields a reader asks its monitor; `now` and `subscription` are the
   # monitor's (macaw_data spec/01 §6.3).
@@ -77,7 +78,16 @@ defmodule Macaw.Live.Data do
   def monitored?(held, %{reader: {:derived, name, _request}}),
     do: not MapSet.member?(Map.get(held, :derived, MapSet.new()), name)
 
-  def monitored?(_held, reader), do: fetched?(reader)
+  def monitored?(held, reader), do: fetched?(reader) and not Pools.pooled?(held, reader)
+
+  @doc false
+  # Whether a reader reads a derived source the surface's engine runs, delivered from the
+  # engine's outputs (spec/03 §3 stage 4).
+  @spec engined?(map(), map()) :: boolean()
+  def engined?(held, %{reader: {:derived, name, _request}}),
+    do: MapSet.member?(Map.get(held, :derived, MapSet.new()), name)
+
+  def engined?(_held, _reader), do: false
 
   @doc false
   # The source name a fetched reader reads.
@@ -226,7 +236,13 @@ defmodule Macaw.Live.Data do
       monitored?(held, before) and monitored?(held, reader) and
         key_of(held, before) == key_of(held, reader)
 
+    pooled? =
+      Pools.pooled?(held, before) and Pools.pooled?(held, reader) and
+        Pools.key(held, before) == Pools.key(held, reader)
+
     cond do
+      # One pool, its budget moved: joined again at it (spec/03 §6).
+      pooled? -> {Pools.join(page, held, reader), keys}
       same? and narrower?(page, held, reader) -> {page, keys}
       same? -> asked(page, keys, surface, held, reader)
       true -> replaced(page, keys, surface, held, before, reader)
@@ -256,6 +272,12 @@ defmodule Macaw.Live.Data do
   end
 
   defp put({page, keys}, surface, held, reader) do
+    if Pools.pooled?(held, reader),
+      do: {Pools.join(page, held, reader), keys},
+      else: put_monitored({page, keys}, surface, held, reader)
+  end
+
+  defp put_monitored({page, keys}, surface, held, reader) do
     if monitored?(held, reader) do
       key = key_of(held, reader)
       name = reader_name(held, reader)
@@ -306,7 +328,13 @@ defmodule Macaw.Live.Data do
     end
   end
 
-  defp drop(page, _surface, held, reader) do
+  defp drop(page, surface, held, reader) do
+    if Pools.pooled?(held, reader),
+      do: Pools.leave(page, held, reader),
+      else: drop_monitored(page, surface, held, reader)
+  end
+
+  defp drop_monitored(page, _surface, held, reader) do
     if monitored?(held, reader) do
       key = key_of(held, reader)
       name = reader_name(held, reader)
@@ -409,7 +437,18 @@ defmodule Macaw.Live.Data do
       else: derived(page, held, reader, name, request)
   end
 
-  defp outcome(page, held, reader), do: monitored(page, held, reader)
+  defp outcome(page, held, reader) do
+    if Pools.pooled?(held, reader),
+      do: pooled(page, held, reader),
+      else: monitored(page, held, reader)
+  end
+
+  # A pooled reader's delivery: the pool's, at the largest budget among its pages, reduced
+  # to this reader's own (spec/03 §6).
+  defp pooled(page, held, reader) do
+    {status, delivery} = Pools.outcome(page, held, reader)
+    {status, delivery && delivery |> budgeted(held, reader) |> clamped(reader)}
+  end
 
   # A derived source's output the surface's engine holds, finished for the reader's request
   # and reduced to its budget, as fetch/2 finishes a source that honors nothing; its status
@@ -463,10 +502,14 @@ defmodule Macaw.Live.Data do
 
   # A delivery its monitor finished at a budget wider than the reader now asks, reduced to
   # the reader's own (a narrower budget is reduced from what is held, never fetched).
-  defp budgeted(delivery, held, %{reader: {_kind, _name, %Request{budget: budget}}} = reader)
+  defp budgeted(
+         delivery,
+         held,
+         %{reader: {_kind, _name, %Request{budget: budget} = request}} = reader
+       )
        when is_integer(budget) do
     if rows(delivery) > budget do
-      case Finish.reduce(delivery, slot_description(held, reader).schema, budget) do
+      case Finish.reduce(delivery, slot_description(held, reader).schema, request) do
         {:ok, reduced} -> reduced
         {:error, _faults} -> delivery
       end

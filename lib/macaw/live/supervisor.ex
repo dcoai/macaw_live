@@ -119,12 +119,14 @@ defmodule Macaw.Live.Supervisor do
 
     children =
       [
-        # Its meta holds the notification transport, read by name (spec/03 §7).
+        # Its meta holds the notification transport (spec/03 §7) and where owners register
+        # (spec/04 §1), read by name.
         {Registry,
          keys: :unique,
          name: child(name, :registry),
          meta: [
            notify: Keyword.fetch!(opts, :notify),
+           owners: Keyword.fetch!(opts, :owners),
            assets: store_arg(name, :assets, opts[:assets]),
            proxy_cache: store_arg(name, :proxy_cache, opts[:proxy_cache])
          ]},

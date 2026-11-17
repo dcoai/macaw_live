@@ -47,9 +47,10 @@ defmodule Macaw.Live.Pulse do
 
   @typedoc """
   A data mark: a monitor to tick (`{:tick, key}`), its sliding readers to move
-  (`{:slide, key}`), its pools to fetch again (`{:refetch, key}`).
+  (`{:slide, key}`), its pools to fetch again (`{:refetch, key}`), a cross-page pool's
+  delivery to hand its readers' cells (`{:pool, key}`, spec/03 §6).
   """
-  @type mark :: {:tick | :slide | :refetch, Data.key()}
+  @type mark :: {:tick | :slide | :refetch, Data.key()} | {:pool, Macaw.Live.Pool.key()}
 
   @type t :: %__MODULE__{
           marks: %{mark() => true},
@@ -167,11 +168,26 @@ defmodule Macaw.Live.Pulse do
         {:slide, key}, socket -> slid(socket, key)
         {:refetch, key}, socket -> refetched(socket, key)
         {:tick, _key}, socket -> socket
+        {:pool, key}, socket -> pool_delivered(socket, key)
       end)
 
     page = Page.get(socket)
     keys = for {kind, key} <- marks, kind in [:tick, :refetch], uniq: true, do: key
-    Page.put(socket, Enum.reduce(keys, page, &tick_due(&2, &1)))
+    socket = Page.put(socket, Enum.reduce(keys, page, &tick_due(&2, &1)))
+    if Enum.any?(marks, &match?({:pool, _key}, &1)), do: ready(socket), else: socket
+  end
+
+  # A cross-page pool's delivery (spec/03 §6): each cell reading it marked, handed its
+  # entry in stage 6 when it moved.
+  defp pool_delivered(socket, key) do
+    page = Page.get(socket)
+
+    waiting =
+      Enum.reduce(Macaw.Live.Page.Pools.cells(page, key), page.waiting, fn at, waiting ->
+        Map.put_new(waiting, at, :delivered)
+      end)
+
+    Page.put(socket, %{page | waiting: waiting})
   end
 
   defp tick_due(page, key) do
@@ -448,7 +464,7 @@ defmodule Macaw.Live.Pulse do
     readers = Map.get(held.readers, cell, [])
 
     engine =
-      if Enum.any?(readers, &(Data.fetched?(&1) and not Data.monitored?(held, &1))),
+      if Enum.any?(readers, &Data.engined?(held, &1)),
         do: [{:derived, surface}],
         else: []
 

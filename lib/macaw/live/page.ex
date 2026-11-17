@@ -12,6 +12,7 @@ defmodule Macaw.Live.Page do
   | `readers` | each reader's name in its monitor to its surface, cell, slot and monitor (spec/03 §1) |
   | `derived` | by surface, its `Macaw.Data.Derived.Engine`, when it declares derived sources (spec/03 §3) |
   | `mirrors` | the values of other processes' nodes this page reads, each with its sequence (spec/04 §1) |
+  | `pools` | by key, each cross-page pool its readers join: the pool's process, the mirror of its delivery and its readers' budgets (spec/03 §6) |
   | `turn` | the running turns by monitor key, each a `Macaw.Live.Turn` (spec/03 §2.1) |
   | `pulse` | the marks waiting for the next pulse and its timer, a `Macaw.Live.Pulse` (spec/03 §3) |
   | `waiting` | the cells whose slots were asked, rendered once their monitors' turns answer (spec/03 §3) |
@@ -34,6 +35,7 @@ defmodule Macaw.Live.Page do
             readers: %{},
             derived: %{},
             mirrors: %{},
+            pools: %{},
             turn: %{},
             pulse: nil,
             waiting: %{},
@@ -93,6 +95,7 @@ defmodule Macaw.Live.Page do
           readers: %{String.t() => {String.t(), String.t(), String.t(), Macaw.Live.Data.key()}},
           derived: map(),
           mirrors: map(),
+          pools: map(),
           turn: %{term() => Macaw.Live.Turn.t()},
           pulse: term(),
           waiting: %{{String.t(), String.t()} => true},
@@ -117,7 +120,7 @@ defmodule Macaw.Live.Page do
   @key :macaw_live
 
   alias Macaw.Live.{Data, Pulse, Turn}
-  alias Macaw.Live.Page.Contained
+  alias Macaw.Live.Page.{Contained, Pools}
 
   @doc false
   # The page a socket holds, or `nil` for one the runtime never mounted.
@@ -509,10 +512,10 @@ defmodule Macaw.Live.Page do
     page = get(socket)
 
     with {:ok, instance} <- Macaw.State.instance(params),
-         {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
+         {:ok, {surface, _cell}} <- Map.fetch(page.instances, instance),
          held = Map.fetch!(page.surfaces, surface),
          now = Macaw.Live.Clock.now(held.env[:clock]),
-         {:ok, event} <- Macaw.State.event(routed(held.validated, cell), params, now),
+         {:ok, event} <- Macaw.State.event(held.validated, params, now),
          {:ok, socket} <- apply_event(socket, surface, event, now) do
       {:halt, socket}
     else
@@ -559,11 +562,6 @@ defmodule Macaw.Live.Page do
   end
 
   def handle_event(_event, _params, socket), do: {:cont, socket}
-
-  # The surface as `Macaw.State.event/3` reads an event of one cell: that cell alone, so
-  # reading an event costs its cell and never the surface's others (spec/07 §6). The
-  # payload names the instance, which the page routed to the cell already.
-  defp routed(validated, cell), do: %{validated | cells: Map.take(validated.cells, [cell])}
 
   @doc false
   # The runtime's `:handle_info` hook: a turn's answer and its end are the runtime's and
@@ -622,17 +620,21 @@ defmodule Macaw.Live.Page do
         {:halt, socket}
 
       _not_a_turn ->
-        case page do
-          # A contained cell's process ended (spec/02 §5).
-          %__MODULE__{processes: %{^ref => instance}} ->
-            page = %{page | processes: Map.delete(page.processes, ref)}
-            {:halt, put(socket, with_cell(page, instance, &Contained.down(&1, reason, &2)))}
-
-          _other ->
-            {:cont, socket}
-        end
+        down(socket, page, ref, reason)
     end
   end
+
+  # A cross-page pool's broadcast (spec/03 §6).
+  def handle_info({:macaw_live, :pool, key, seq, delivery}, socket) when is_integer(seq) do
+    case get(socket) do
+      %__MODULE__{} -> {:halt, Pools.received(socket, key, seq, delivery)}
+      nil -> {:cont, socket}
+    end
+  end
+
+  # An owner's answer to a call that passed its deadline (`Macaw.Live.Edge`).
+  def handle_info({:macaw_live, :reply, ref, _answer}, socket) when is_reference(ref),
+    do: {:halt, socket}
 
   # A contained cell's answer to a batch (spec/02 §3).
   def handle_info({:macaw_live, :proved, instance, seq, result}, socket) do
@@ -688,6 +690,26 @@ defmodule Macaw.Live.Page do
   end
 
   def handle_info(_message, socket), do: {:cont, socket}
+
+  # A pool that ended: its readers rejoin the restarted one (spec/03 §6); else a contained
+  # cell's process.
+  defp down(socket, page, ref, reason) do
+    case page && Pools.down(socket, ref) do
+      {:ok, socket} ->
+        {:halt, socket}
+
+      _not_a_pool ->
+        case page do
+          # A contained cell's process ended (spec/02 §5).
+          %__MODULE__{processes: %{^ref => instance}} ->
+            page = %{page | processes: Map.delete(page.processes, ref)}
+            {:halt, put(socket, with_cell(page, instance, &Contained.down(&1, reason, &2)))}
+
+          _other ->
+            {:cont, socket}
+        end
+    end
+  end
 
   @doc false
   # A hook's request to an instance's contained value (spec/05 §7): passed to its cell in
@@ -1070,7 +1092,10 @@ defmodule Macaw.Live.Page do
         end),
       monitors: Data.info(page),
       turn: turn(page),
-      edges: Map.new(page.mirrors, fn {node, %{seq: seq}} -> {node, seq} end)
+      edges:
+        page.mirrors
+        |> Map.new(fn {node, %{seq: seq}} -> {node, seq} end)
+        |> Map.merge(Pools.info(page))
     }
   end
 
