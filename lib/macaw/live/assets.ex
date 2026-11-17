@@ -99,6 +99,158 @@ defmodule Macaw.Live.Assets do
     """
   end
 
+  @doc """
+  The static URL of a file a component declares (spec/06 §3), by any module of its package
+  and its path relative to the package's application directory:
+  `{:ok, "/macaw/static/<app>/<path>?v=<hex>"}`, `hex` the first 16 hex digits of the file's
+  SHA-256, so a changed file is a new URL and the old one stays cacheable forever.
+
+  The file is the application directory's, or, for a package not built into one (a
+  project's own components, run from its checkout), its source root's: the nearest
+  directory above the module's source holding a `mix.exs`, where macaw_component checked
+  it at compile time.
+
+  Faults: `{[], {:no_application, module}}` for a module in no application, `{[],
+  {:unreadable, path}}` for a file neither directory holds, `{[:module], {:type, :atom}}`
+  and `{[:path], {:type, :string}}`.
+  """
+  @spec url(module(), String.t()) :: {:ok, String.t()} | {:error, [Fault.t(), ...]}
+  def url(module, path) when is_atom(module) and is_binary(path) do
+    with {:ok, file} <- file(module, path),
+         do: {:ok, "/macaw/static/#{file.app}/#{path}?v=#{file.version}"}
+  end
+
+  def url(module, path) do
+    faults =
+      if(is_atom(module), do: [], else: [{[:module], {:type, :atom}}]) ++
+        if is_binary(path), do: [], else: [{[:path], {:type, :string}}]
+
+    {:error, faults}
+  end
+
+  @types %{
+    ".js" => "text/javascript",
+    ".css" => "text/css",
+    ".svg" => "image/svg+xml",
+    ".png" => "image/png",
+    ".webp" => "image/webp",
+    ".woff2" => "font/woff2",
+    ".json" => "application/json"
+  }
+
+  @typedoc "A declared file as the assets plug serves it."
+  @type file :: %{
+          app: String.t(),
+          path: String.t(),
+          version: String.t(),
+          type: String.t(),
+          bytes: binary()
+        }
+
+  @doc """
+  The index of static files the assets plug serves (spec/06 §3): every `hooks:` and
+  `assets:` path each component of the registry's enabled packages declares, each read
+  once and digested, by `{app, path}`. `{:ok, index}`, or every fault at once: a
+  package's own at `[package]`, and `url/2`'s for a file at `[:files, component, path]`.
+  Nothing outside a declaration is in it, and macaw_component refused `..` in a declared
+  path at compile time.
+  """
+  @spec index(Macaw.Registry.t()) ::
+          {:ok, %{{String.t(), String.t()} => file()}} | {:error, [Fault.t(), ...]}
+  def index(%Macaw.Registry{} = registry) do
+    {files, faults} =
+      registry
+      |> Macaw.Registry.packages()
+      |> Enum.reduce({[], []}, fn package, {files, faults} ->
+        case Macaw.Component.Package.components(package) do
+          {:ok, components} ->
+            {more, wrong} = declared(components)
+            {files ++ more, faults ++ wrong}
+
+          {:error, own} ->
+            {files, faults ++ for({path, reason} <- own, do: {[package | path], reason})}
+        end
+      end)
+
+    case faults do
+      [] -> {:ok, Map.new(files, &{{&1.app, &1.path}, &1})}
+      faults -> {:error, faults}
+    end
+  end
+
+  def index(_other), do: {:error, [{[], {:type, :registry}}]}
+
+  defp declared(components) do
+    for component <- components,
+        path <- Enum.uniq(Map.values(component.hooks) ++ component.assets),
+        reduce: {[], []} do
+      {files, faults} ->
+        case file(component.module, path) do
+          {:ok, file} ->
+            {[file | files], faults}
+
+          {:error, own} ->
+            {files,
+             faults ++ for({at, reason} <- own, do: {[:files, component.name, path | at], reason})}
+        end
+    end
+    |> then(fn {files, faults} -> {Enum.reverse(files), faults} end)
+  end
+
+  # A declared file read and digested.
+  defp file(module, path) do
+    case Application.get_application(module) do
+      nil ->
+        {:error, [{[], {:no_application, module}}]}
+
+      app ->
+        with {:ok, bytes} <- read(module, app, path) do
+          hex = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower) |> binary_part(0, 16)
+
+          {:ok,
+           %{
+             app: Atom.to_string(app),
+             path: path,
+             version: hex,
+             type: Map.get(@types, Path.extname(path), "application/octet-stream"),
+             bytes: bytes
+           }}
+        end
+    end
+  end
+
+  defp read(module, app, path) do
+    candidates =
+      Enum.reject(
+        [Path.join(Application.app_dir(app), path), source_root(module, path)],
+        &is_nil/1
+      )
+
+    Enum.find_value(candidates, {:error, [{[], {:unreadable, path}}]}, fn file ->
+      case File.read(file) do
+        {:ok, bytes} -> {:ok, bytes}
+        {:error, _reason} -> nil
+      end
+    end)
+  end
+
+  defp source_root(module, path) do
+    with source when is_list(source) <- module.module_info(:compile)[:source],
+         dir when is_binary(dir) <- root(Path.dirname(List.to_string(source))) do
+      Path.join(dir, path)
+    else
+      _none -> nil
+    end
+  end
+
+  defp root(dir) do
+    cond do
+      File.regular?(Path.join(dir, "mix.exs")) -> dir
+      Path.dirname(dir) == dir -> nil
+      true -> root(Path.dirname(dir))
+    end
+  end
+
   @doc false
   # Every stylesheet a validated surface's page needs registered, before its first render
   # (spec/06 §2.1, §2.3): its layout's (`Macaw.Surface.stylesheet/1`), its theme's

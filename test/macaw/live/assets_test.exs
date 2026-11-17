@@ -180,4 +180,133 @@ defmodule Macaw.Live.AssetsTest do
                Macaw.Builtin.Table.stylesheet_path()
              ]
   end
+
+  # live-assets-static-rule
+  @tag verifies: ["spec/06-assets.md#live-assets-static-rule"]
+  test "every declared hook and asset of the enabled packages is served at its url with its type and an immutable cache, its version its digest; a path no component declares, a disabled package's file and a traversal are 404; the live module, the hooks module and the client module are served",
+       context do
+    static_files(context)
+  end
+
+  defp static_files(context) do
+    registry = Fixtures.registry()
+    {:ok, index} = Assets.index(registry)
+
+    # Every declared hook and asset of the enabled packages, and nothing else.
+    declared =
+      for package <- Macaw.Registry.packages(registry),
+          {:ok, components} = Macaw.Component.Package.components(package),
+          c <- components,
+          path <- Enum.uniq(Map.values(c.hooks) ++ c.assets),
+          uniq: true,
+          do: {"macaw_live", path}
+
+    assert Enum.sort(Map.keys(index)) == Enum.sort(declared)
+    assert {"macaw_live", "test/support/assets/pin.svg"} in declared
+    assert {"macaw_live", "test/support/hooks/cards.js"} in declared
+
+    types = %{
+      ".svg" => "image/svg+xml",
+      ".json" => "application/json",
+      ".js" => "text/javascript"
+    }
+
+    for {"macaw_live", path} <- declared do
+      bytes = File.read!(path)
+      hex = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower) |> binary_part(0, 16)
+      {:ok, url} = Assets.url(Macaw.Live.Test.Styled, path)
+      assert url == "/macaw/static/macaw_live/#{path}?v=#{hex}"
+
+      conn = get(context.live, url)
+      assert conn.halted and conn.status == 200 and conn.resp_body == bytes, path
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [types[Path.extname(path)]]
+
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == [
+               "public, max-age=31536000, immutable"
+             ]
+    end
+
+    # The hooks module names each hook by the same URL.
+    {:ok, hooks} = Macaw.Live.Hooks.module(registry)
+    {:ok, cards} = Assets.url(Macaw.Live.Test.Cards, "test/support/hooks/cards.js")
+    assert hooks =~ ~s(import Cards from "#{cards}";)
+
+    # Undeclared, disabled and traversing paths are 404, whatever exists on disk.
+    for bad <- [
+          "/macaw/static/macaw_live/mix.exs",
+          "/macaw/static/macaw_live/test/support/assets/secret.svg",
+          "/macaw/static/macaw_live/test/support/assets/../../../mix.exs",
+          "/macaw/static/macaw_live/test/support/assets/%2e%2e/%2e%2e/%2e%2e/mix.exs",
+          "/macaw/static/macaw_live/../macaw_live/test/support/assets/pin.svg",
+          "/macaw/static/macaw_component/test/support/assets/pin.svg",
+          "/macaw/static/macaw_live",
+          "/macaw/static"
+        ] do
+      conn = get(context.live, bad)
+      assert conn.halted and conn.status == 404 and conn.resp_body == "", bad
+    end
+
+    {:ok, unlisted} = Assets.url(Macaw.Live.Test.Unlisted, "test/support/assets/secret.svg")
+    assert get(context.live, unlisted).status == 404
+
+    # The runtime's modules: the live module, the generated hooks module, macaw_component's
+    # client module and drawn-state sheet.
+    for {url, body, type} <- [
+          {"/macaw_live/live.js", File.read!("priv/static/macaw_live/live.js"),
+           "text/javascript"},
+          {"/macaw/hooks.js", hooks, "text/javascript"},
+          {"/macaw_component/client.js",
+           File.read!(
+             Path.join(
+               Application.app_dir(:macaw_component),
+               "priv/static/macaw_component/client.js"
+             )
+           ), "text/javascript"},
+          {"/macaw_component/drawn.css",
+           File.read!(
+             Path.join(
+               Application.app_dir(:macaw_component),
+               "priv/static/macaw_component/drawn.css"
+             )
+           ), "text/css"}
+        ] do
+      conn = get(context.live, url)
+      assert conn.halted and conn.status == 200 and conn.resp_body == body, url
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [type]
+    end
+
+    # Another method, and another path, pass on.
+    refute get(context.live, "/macaw/hooks.js", :post).halted
+    refute get(context.live, "/macaw/other.js").halted
+
+    # Faults are values; init/1 raises them at a host's boot.
+    assert Assets.url("x", 3) ==
+             {:error, [{[:module], {:type, :atom}}, {[:path], {:type, :string}}]}
+
+    assert Assets.url(Macaw.Live.Test.Styled, "nope.svg") ==
+             {:error, [{[], {:unreadable, "nope.svg"}}]}
+
+    assert Assets.url(:no_such_module, "a.svg") ==
+             {:error, [{[], {:no_application, :no_such_module}}]}
+
+    assert Assets.index(:nope) == {:error, [{[], {:type, :registry}}]}
+
+    assert Assets.Plug.options(live: "x", registry: nil, other: 1) ==
+             {:error,
+              [
+                {[:live], {:type, :atom}},
+                {[:other], :unknown_key},
+                {[:registry], {:type, :registry}}
+              ]}
+
+    assert Assets.Plug.options(:nope) == {:error, [{[], {:type, :keyword}}]}
+    assert Assets.Plug.options([]) == {:error, [{[:live], :required}, {[:registry], :required}]}
+
+    squatted = Macaw.Registry.new!([Macaw.Live.Test.SquatterPackage])
+
+    assert {:error, [{[], {:reserved_hook, "MacawSurface"}}]} =
+             Assets.Plug.options(live: context.live, registry: squatted)
+
+    assert_raise ArgumentError, ~r/registry/, fn -> Assets.Plug.init(live: context.live) end
+  end
 end

@@ -10,9 +10,9 @@ defmodule Macaw.Live.Hooks do
       import { hooks as macaw, dom } from "/macaw/hooks.js";
       const liveSocket = new LiveSocket("/live", Socket, { hooks: { ...macaw, ...myHooks }, dom, params });
 
-  A host builds the text once at boot, with `module!/1`, and serves it at `url/0`; the live
-  module it imports is `priv/static/macaw_live/live.js`, served at `live_url/0`
-  (spec/05 §1, spec/06 §3).
+  `Macaw.Live.Assets.Plug` builds the text once at start and serves it at `url/0`, with the
+  live module it imports, `priv/static/macaw_live/live.js`, at `live_url/0` (spec/05 §1,
+  spec/06 §3); each hook file's URL is `Macaw.Live.Assets.url/2`'s.
   """
 
   alias Macaw.Layers.Fault
@@ -111,53 +111,11 @@ defmodule Macaw.Live.Hooks do
     |> IO.iodata_to_binary()
   end
 
-  # A hook file's static URL (spec/06 §3): its package's application, its declared path and
-  # its digest. The file is the application directory's, or, for a package not built into
-  # one (a project's own components, run from its checkout), its source root's: the nearest
-  # directory above the package's source holding a mix.exs, where macaw_component checked
-  # the file at compile time.
+  # A hook file's static URL (spec/06 §3), `Macaw.Live.Assets.url/2`'s.
   defp static_url(package, path) do
-    case Application.get_application(package) do
-      nil ->
-        {:error, {:no_application, package}}
-
-      app ->
-        with {:ok, bytes} <- read(package, app, path) do
-          hex = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower) |> binary_part(0, 16)
-          {:ok, "/macaw/static/#{app}/#{path}?v=#{hex}"}
-        end
-    end
-  end
-
-  defp read(package, app, path) do
-    candidates =
-      Enum.reject(
-        [Path.join(Application.app_dir(app), path), source_root(package, path)],
-        &is_nil/1
-      )
-
-    Enum.find_value(candidates, {:error, {:unreadable, path}}, fn file ->
-      case File.read(file) do
-        {:ok, bytes} -> {:ok, bytes}
-        {:error, _reason} -> nil
-      end
-    end)
-  end
-
-  defp source_root(package, path) do
-    with source when is_list(source) <- package.module_info(:compile)[:source],
-         dir when is_binary(dir) <- root(Path.dirname(List.to_string(source))) do
-      Path.join(dir, path)
-    else
-      _none -> nil
-    end
-  end
-
-  defp root(dir) do
-    cond do
-      File.regular?(Path.join(dir, "mix.exs")) -> dir
-      Path.dirname(dir) == dir -> nil
-      true -> root(Path.dirname(dir))
+    case Macaw.Live.Assets.url(package, path) do
+      {:ok, url} -> {:ok, url}
+      {:error, [{[], reason} | _]} -> {:error, reason}
     end
   end
 end

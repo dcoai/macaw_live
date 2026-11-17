@@ -4,7 +4,11 @@ defmodule Macaw.Live.Test.Styled do
   # document's motion. Its render reads the asset store of the supervisor its `live`
   # setting names and says whether its sheet was held when it rendered, so a test shows the
   # sheet was registered before the cell's first render.
-  use Macaw.Component, name: "test.styled", kinds: [:content]
+  # It also ships two static assets (spec/06 §3).
+  use Macaw.Component,
+    name: "test.styled",
+    kinds: [:content],
+    assets: ["test/support/assets/pin.svg", "test/support/assets/pins.json"]
 
   @impl true
   def parameters,
@@ -40,4 +44,21 @@ end
 defmodule Macaw.Live.Test.AssetsPackage do
   @moduledoc false
   def __members__, do: [Macaw.Live.Test.Styled]
+end
+
+defmodule Macaw.Live.Test.Unlisted do
+  @moduledoc false
+  # A component of a package no test registry enables: its asset is never served.
+  use Macaw.Component,
+    name: "test.unlisted",
+    kinds: [:content],
+    assets: ["test/support/assets/secret.svg"]
+
+  @impl true
+  def render(:content, _assigns), do: {:safe, "<p>Unlisted</p>"}
+end
+
+defmodule Macaw.Live.Test.UnlistedPackage do
+  @moduledoc false
+  def __members__, do: [Macaw.Live.Test.Unlisted]
 end
