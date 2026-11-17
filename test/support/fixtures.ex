@@ -397,8 +397,27 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # Placements of one component declaring one route name with different templates
+  # (spec/06 §1.2): two enabled origins, a host that is a placeholder, and an origin no
+  # proxy enables. Each reads its route back from the supervisor `live` names.
+  def mapped(name, live) do
+    Surface.build!(name,
+      cells:
+        for(
+          {cell, url} <- [
+            {"osm", "https://tiles.example/{z}/{x}/{y}.png"},
+            {"alt", "https://alt.example/{z}/{x}/{y}.png"},
+            {"sub", "https://{s}.tiles.example/{z}/{x}/{y}.png"},
+            {"evil", "https://evil.example/{z}/{x}/{y}.png"}
+          ],
+          do: {"test.mapped", name: cell, settings: %{"url" => url, "live" => live}}
+        )
+    )
+  end
+
   defp fixture_surface(fixture, live) do
     case fixture do
+      :mapped -> mapped("mapped", inspect(live))
       :styled -> styled("styled", inspect(live))
       {:styled, name} -> styled(name, inspect(live))
       fixture -> surface(fixture)

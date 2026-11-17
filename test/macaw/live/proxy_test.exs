@@ -1,0 +1,462 @@
+defmodule Macaw.Live.ProxyTest do
+  # The asset proxy (spec/06 §1.1-§1.4): its configuration, its routes registered at mount,
+  # the steps of a request and the checked answer. Every fetch goes to a fetcher of the
+  # test's own, so nothing here reaches the network.
+  use ExUnit.Case, async: true
+  use ExUnitProperties
+
+  import Macaw.Live.Test.Host
+
+  alias Macaw.Live.{Assets, Proxy}
+  alias Macaw.Live.Test.Total
+
+  doctest Macaw.Live.Proxy
+
+  setup :start_live
+
+  @types ["image/png", "image/webp"]
+
+  defp route(url), do: %{name: "tiles", url: url, types: @types}
+  defp osm, do: route("https://tiles.example/{z}/{x}/{y}.png")
+
+  defp digest(route) do
+    {:ok, digest} = Macaw.Component.Proxy.digest(route)
+    digest
+  end
+
+  defp config(live, opts \\ []) do
+    Proxy.config!(
+      Keyword.merge(
+        [
+          live: live,
+          origins: %{
+            "https://tiles.example" => [headers: [{"Authorization", "Bearer host"}]],
+            "https://alt.example" => [],
+            "https://a.tiles.example" => []
+          },
+          max_bytes: 16,
+          fetcher: {Macaw.Live.Test.Fetcher, self()}
+        ],
+        opts
+      )
+    )
+  end
+
+  defp call(config, method, path, headers \\ []) do
+    conn =
+      Enum.reduce(headers, Plug.Test.conn(method, path), fn {k, v}, c ->
+        Plug.Conn.put_req_header(c, k, v)
+      end)
+
+    Proxy.Plug.call(conn, Proxy.Plug.init(config))
+  end
+
+  defp path(route, query), do: "/macaw/proxy/test.mapped/tiles/#{digest(route)}?#{query}"
+
+  # live-assets-proxy-config-rule
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-config-rule"]
+  test "config/1 builds the enabled origins lower-cased, and refuses a non-origin, a wildcard, an http origin, a bad header, a bad bound and an unknown option, every fault at once; config!/1 raises them; with no origins every request is refused",
+       context do
+    proxy_config(context)
+  end
+
+  defp proxy_config(context) do
+    {:ok, proxy} =
+      Proxy.config(
+        live: context.live,
+        origins: %{
+          "HTTPS://Tiles.Example:443" => [headers: [{"Authorization", "Bearer x"}]],
+          "https://img.example:8443/" => []
+        },
+        fetcher: {Macaw.Live.Test.Fetcher, self()}
+      )
+
+    assert proxy.origins == %{
+             "https://tiles.example" => %{headers: [{"authorization", "Bearer x"}]},
+             "https://img.example:8443" => %{headers: []}
+           }
+
+    assert {proxy.at, proxy.max_bytes, proxy.timeout} == {"/macaw/proxy", 1_048_576, 10_000}
+
+    # Closed by default; the default fetcher is OTP's httpc.
+    {:ok, closed} = Proxy.config(live: context.live)
+    assert closed.origins == %{}
+    assert closed.fetcher == {Macaw.Live.Proxy.Fetcher.Httpc, []}
+
+    {:error, faults} =
+      Total.assert_total(&Proxy.config/1, [
+        [
+          live: "x",
+          origins: %{
+            "https://a.example/tiles" => [],
+            "https://a.example?k=v" => [],
+            "https://user@a.example" => [],
+            "http://a.example" => [],
+            "ftp://a.example" => [],
+            "https://*.a.example" => [],
+            "https://{s}.a.example" => [],
+            "a.example" => [],
+            :atom => [],
+            "https://ok.example" => [headers: [{"a", 1}, {"b", "c"}, :x], other: 1],
+            "https://kw.example" => :nope
+          },
+          at: "relative",
+          max_bytes: 0,
+          timeout: -1,
+          fetcher: {String, nil},
+          nope: 1
+        ]
+      ])
+
+    expected = [
+      {[:live], {:type, :atom}},
+      {[:origins, "https://a.example/tiles"], :origin},
+      {[:origins, "https://a.example?k=v"], :origin},
+      {[:origins, "https://user@a.example"], :origin},
+      {[:origins, "http://a.example"], :origin},
+      {[:origins, "ftp://a.example"], :origin},
+      {[:origins, "https://*.a.example"], :origin},
+      {[:origins, "https://{s}.a.example"], :origin},
+      {[:origins, "a.example"], :origin},
+      {[:origins, :atom], :origin},
+      {[:origins, "https://ok.example", :other], :unknown_key},
+      {[:origins, "https://ok.example", :headers, 0], {:type, :header}},
+      {[:origins, "https://ok.example", :headers, 2], {:type, :header}},
+      {[:origins, "https://kw.example"], {:type, :keyword}},
+      {[:at], {:type, :path}},
+      {[:max_bytes], {:type, :pos_integer}},
+      {[:timeout], {:type, :pos_integer}},
+      {[:fetcher], {:type, :fetcher}},
+      {[:nope], :unknown_key}
+    ]
+
+    assert Enum.sort(faults) == Enum.sort(expected)
+    assert Proxy.config(:nope) == {:error, [{[], {:type, :keyword}}]}
+    assert Proxy.config([]) == {:error, [{[:live], :required}]}
+    assert Proxy.config(live: :l, origins: []) == {:error, [{[:origins], {:type, :map}}]}
+
+    error = assert_raise ArgumentError, fn -> Proxy.config!(live: :l, max_bytes: 0) end
+    assert error.message =~ "max_bytes"
+    assert_raise ArgumentError, fn -> Proxy.Plug.init(live: :l, nope: 1) end
+
+    # With no origins every request is refused, a registered route included, and nothing
+    # is fetched.
+    {:ok, _digest} = Assets.put_route(context.live, "test.mapped", osm())
+    closed = Proxy.config!(live: context.live, fetcher: {Macaw.Live.Test.Fetcher, self()})
+
+    for query <- ["x=1&y=ok&z=2", "x=0&y=0&z=0"] do
+      conn = call(closed, :get, path(osm(), query))
+      assert conn.halted and conn.status == 403
+    end
+
+    refute_received {:fetched, _url, _headers, _opts}
+    assert call(config(context.live), :get, path(osm(), "x=1&y=ok&z=2")).status == 200
+  end
+
+  # live-assets-proxy-routes-rule
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-routes-rule"]
+  test "a mounted cell's routes are registered before its first render, under their component, name and digest; two placements declaring one route name with different templates get two routes; a request for a route never registered is refused; the store drops its oldest past its limit and a later mount registers the route again",
+       context do
+    routes(context)
+  end
+
+  defp routes(context) do
+    # Before the socket and after it, each cell found its route as it rendered.
+    html = static(context, [{:mapped, []}])
+    assert length(Regex.scan(~r/data-held="yes"/, html)) == 4
+    refute html =~ ~s(data-held="no")
+    {:ok, _view, html} = visit(context, [{:mapped, []}])
+    assert length(Regex.scan(~r/data-held="yes"/, html)) == 4
+
+    # Its path is Proxy.path/3's, under the component, the name and the digest.
+    {:ok, src} =
+      Macaw.Component.Proxy.path("test.mapped", osm(), %{"x" => "1", "y" => "1", "z" => "1"})
+
+    assert html =~ ~s(src="#{String.replace(src, "&", "&amp;")}")
+
+    # Two placements, one name, two templates: two routes, two digests.
+    alt = route("https://alt.example/{z}/{x}/{y}.png")
+    refute digest(alt) == digest(osm())
+    assert Assets.route(context.live, "test.mapped", "tiles", digest(osm())) == {:ok, osm()}
+    assert Assets.route(context.live, "test.mapped", "tiles", digest(alt)) == {:ok, alt}
+
+    proxy = config(context.live)
+    assert call(proxy, :get, path(osm(), "x=1&y=ok&z=2")).status == 200
+    assert_received {:fetched, "https://tiles.example/2/1/ok.png", _headers, _opts}
+    assert call(proxy, :get, path(alt, "x=1&y=ok&z=2")).status == 200
+    assert_received {:fetched, "https://alt.example/2/1/ok.png", _headers, _opts}
+
+    # A route never registered is refused, whatever its template: a request can't create one.
+    never = route("https://tiles.example/{z}/{x}/{y}.webp")
+
+    for p <- [
+          path(never, "x=1&y=ok&z=2"),
+          "/macaw/proxy/test.other/tiles/#{digest(osm())}?x=1&y=ok&z=2",
+          "/macaw/proxy/test.mapped/other/#{digest(osm())}?x=1&y=ok&z=2"
+        ] do
+      conn = call(proxy, :get, p)
+      assert conn.halted and conn.status == 404, p
+    end
+
+    refute_received {:fetched, _url, _headers, _opts}
+
+    # Faults of registering are values.
+    assert Assets.put_route(context.live, 3, osm()) ==
+             {:error, [{[:component], {:type, :string}}]}
+
+    assert {:error, [{[:route, :url], :not_https}]} =
+             Assets.put_route(context.live, "c", route("http://a.example/{z}"))
+
+    assert {:error, [{[:route], {:not_a_map, :x}}]} = Assets.put_route(context.live, "c", :x)
+
+    assert Total.assert_total(&Assets.put_route/3, [:nope, "c", osm()]) ==
+             {:error, [{[:live], {:not_running, :nope}}]}
+
+    assert Assets.route(:nope, "test.mapped", "tiles", digest(osm())) == :error
+
+    # A store of six entries: the mount's layout, theme and four routes, pushed out by six
+    # sheets, so its route is refused, and registered again by the next mount.
+    small = :"Elixir.Macaw.Live.ProxyTest.S#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {Macaw.Live.Supervisor, name: small, assets: {Assets.Store.Memory, limit: 6}},
+      id: small
+    )
+
+    small_context = %{context | live: small}
+    {:ok, _view, _html} = visit(small_context, [{:mapped, []}])
+    small_proxy = config(small)
+    assert call(small_proxy, :get, path(osm(), "x=1&y=ok&z=2")).status == 200
+
+    for i <- 1..6, do: {:ok, _} = Assets.put_stylesheet(small, ".mw-push-#{i}{opacity:1}")
+
+    assert call(small_proxy, :get, path(osm(), "x=1&y=ok&z=2")).status == 404
+    {:ok, _view, _html} = visit(small_context, [{:mapped, []}])
+    assert call(small_proxy, :get, path(osm(), "x=1&y=ok&z=2")).status == 200
+  end
+
+  # live-assets-proxy-request-rule
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-request-rule"]
+  test "over generated paths, methods and queries the plug answers a status and never raises; a declared route filled with good values on an enabled origin is fetched, a wrong method, a bad path, an unknown route, wrong or extra placeholders and a value too long are refused with their statuses; a value cannot change the filled url's origin or add a segment; no header of the viewer's reaches the fetcher and the origin's configured headers do",
+       context do
+    requests(context)
+  end
+
+  defp requests(context) do
+    sub = route("https://{s}.tiles.example/{z}/{x}/{y}.png")
+    evil = route("https://evil.example/{z}/{x}/{y}.png")
+    for r <- [osm(), sub, evil], do: {:ok, _} = Assets.put_route(context.live, "test.mapped", r)
+    proxy = config(context.live)
+
+    # Generated requests: a status below `at`, untouched elsewhere, never a raise.
+    segment =
+      one_of([
+        member_of(["macaw", "proxy", "test.mapped", "tiles", digest(osm()), "", ".."]),
+        string(:printable, max_length: 12)
+      ])
+
+    query =
+      one_of([
+        member_of([
+          "x=1&y=ok&z=2",
+          "x=1&y=ok",
+          "x=%zz&y=1&z=2",
+          "x=1&x=2&y=1&z=2",
+          "",
+          "&&=",
+          "y"
+        ]),
+        string(:printable, max_length: 40)
+      ])
+
+    method = member_of(~w(GET HEAD POST PUT DELETE OPTIONS PATCH))
+
+    check all(
+            prefix <- member_of([["macaw", "proxy"], ["macaw"], []]),
+            rest <- list_of(segment, max_length: 5),
+            query <- query,
+            method <- method,
+            max_runs: 300
+          ) do
+      conn = %{
+        Plug.Test.conn(:get, "/")
+        | method: method,
+          path_info: prefix ++ rest,
+          query_string: query
+      }
+
+      {:value, conn} = Total.answer(&Proxy.Plug.call/2, [conn, proxy])
+
+      if match?(["macaw", "proxy" | _], prefix ++ rest) do
+        assert conn.halted and conn.status in [200, 400, 403, 404, 405, 502]
+      else
+        refute conn.halted
+      end
+    end
+
+    flush()
+
+    # A declared route, good values, an enabled origin: fetched.
+    good = path(osm(), "x=1&y=ok&z=2")
+    assert call(proxy, :get, good).status == 200
+    assert_received {:fetched, "https://tiles.example/2/1/ok.png", _headers, opts}
+    assert opts == [max_bytes: 16, timeout: 10_000]
+
+    # Each refusal, with its status, fetching nothing.
+    long = String.duplicate("a", 257)
+
+    for {method, p, status} <- [
+          {:post, good, 405},
+          {:put, good, 405},
+          {:delete, good, 405},
+          {:get, "/macaw/proxy/test.mapped/tiles", 404},
+          {:get, "/macaw/proxy/test.mapped/tiles/#{digest(osm())}/x?x=1&y=ok&z=2", 404},
+          {:get, "/macaw/proxy", 404},
+          {:get, "/macaw/proxy/test.mapped/tiles/0000000000000000?x=1&y=ok&z=2", 404},
+          {:get, path(osm(), "x=1&y=ok"), 400},
+          {:get, path(osm(), "x=1&y=ok&z=2&w=3"), 400},
+          {:get, path(osm(), "x=1&x=2&y=ok&z=2"), 400},
+          {:get, path(osm(), "x=&y=ok&z=2"), 400},
+          {:get, path(osm(), "x=#{long}&y=ok&z=2"), 400},
+          {:get, path(osm(), "x=%zz&y=ok&z=2"), 400},
+          {:get, path(osm(), "x&y=ok&z=2"), 400},
+          {:get, path(evil, "x=1&y=ok&z=2"), 403},
+          {:get, path(sub, "s=b&x=1&y=ok&z=2"), 403},
+          {:get, path(sub, "s=evil.example%2Fx&x=1&y=ok&z=2"), 403},
+          {:get, path(sub, "s=x%40evil.example&x=1&y=ok&z=2"), 403}
+        ] do
+      conn = call(proxy, method, p)
+      assert conn.halted and conn.status == status, "#{method} #{p}"
+      assert conn.resp_body == ""
+    end
+
+    refute_received {:fetched, _url, _headers, _opts}
+
+    # A value of 256 bytes is accepted; a placeholder host filled with an enabled one is.
+    assert call(proxy, :get, path(osm(), "x=#{String.duplicate("a", 256)}&y=ok&z=2")).status ==
+             200
+
+    assert_received {:fetched, _url, _headers, _opts}
+    assert call(proxy, :get, path(sub, "s=a&x=1&y=ok&z=2")).status == 200
+    assert_received {:fetched, "https://a.tiles.example/2/1/ok.png", _headers, _opts}
+
+    # A value can't change the origin or add a segment: each is one encoded segment.
+    for x <- ["../../evil", "a/b", "a?b=c", "a@evil.example", "a#b", "%2F"] do
+      encoded = URI.encode_www_form(x)
+      call(proxy, :get, path(osm(), "x=#{encoded}&y=ok&z=2"))
+      assert_received {:fetched, url, _headers, _opts}
+      assert Proxy.origin(url) == "https://tiles.example", x
+      assert length(String.split(URI.parse(url).path, "/")) == 4, url
+      refute url =~ "?" or url =~ "#", url
+    end
+
+    # The viewer's headers never reach the fetcher; the origin's configured ones do.
+    viewer = [
+      {"cookie", "session=viewer"},
+      {"authorization", "Bearer viewer"},
+      {"x-forwarded-for", "10.0.0.1"},
+      {"x-forwarded-host", "page.example"},
+      {"referer", "https://page.example/secret"},
+      {"user-agent", "Viewer/1.0"},
+      {"accept-language", "fr"}
+    ]
+
+    call(proxy, :get, good, viewer)
+    assert_received {:fetched, _url, headers, _opts}
+    assert headers == [{"user-agent", "macaw-live-proxy"}, {"authorization", "Bearer host"}]
+
+    call(proxy, :get, path(sub, "s=a&x=1&y=ok&z=2"), viewer)
+    assert_received {:fetched, _url, headers, _opts}
+    assert headers == [{"user-agent", "macaw-live-proxy"}]
+
+    # Every other path passes on, whatever its method.
+    for {method, p} <- [
+          {:get, "/elsewhere"},
+          {:post, "/macaw/other"},
+          {:get, "/macaw/proxyx/a/b/c"}
+        ] do
+      refute call(proxy, method, p).halted
+    end
+  end
+
+  # live-assets-proxy-answer-rule
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-answer-rule"]
+  test "a declared type within the cap is answered 200 with its type, nosniff, a sandboxing policy and the freshness left; another type, a body over the cap, a non-200, a redirect and a timeout are 502 with no body; no upstream set-cookie or other header is passed",
+       context do
+    answers(context)
+  end
+
+  defp answers(context) do
+    {:ok, _} = Assets.put_route(context.live, "test.mapped", osm())
+    proxy = config(context.live)
+    tile = fn y, method -> call(proxy, method, path(osm(), "x=1&y=#{y}&z=2")) end
+    header = &Plug.Conn.get_resp_header/2
+
+    for {y, type, body, cache} <- [
+          {"ok", "image/png", "PNG", "no-store"},
+          {"webp", "image/webp", "WEBP", "no-store"},
+          {"full", "image/png", String.duplicate("x", 16), "no-store"},
+          {"fresh", "image/png", "PNG", "public, max-age=60"}
+        ] do
+      conn = tile.(y, :get)
+      assert conn.status == 200 and conn.resp_body == body, y
+      assert header.(conn, "content-type") == [type]
+      assert header.(conn, "x-content-type-options") == ["nosniff"]
+      assert header.(conn, "content-security-policy") == ["default-src 'none'; sandbox"]
+      assert header.(conn, "cache-control") == [cache]
+    end
+
+    # HEAD: the headers, no body.
+    conn = tile.("fresh", :head)
+    assert conn.status == 200 and conn.resp_body == ""
+    assert header.(conn, "content-type") == ["image/png"]
+    assert header.(conn, "cache-control") == ["public, max-age=60"]
+
+    # Anything else is 502 with an empty body and none of the checked headers.
+    for y <- ~w(svg html untyped big over gone moved slow down) do
+      conn = tile.(y, :get)
+      assert conn.halted and conn.status == 502 and conn.resp_body == "", y
+      assert header.(conn, "content-type") == []
+      assert header.(conn, "location") == []
+    end
+
+    # No upstream header passes but the checked type: set-cookie above all.
+    conn = tile.("cookie", :get)
+    assert conn.status == 200
+
+    assert Enum.sort(Enum.map(conn.resp_headers, &elem(&1, 0))) ==
+             Enum.sort(
+               ~w(content-type cache-control x-content-type-options content-security-policy)
+             )
+
+    assert header.(conn, "cache-control") == ["public, max-age=30"]
+
+    # The answer and the freshness as values.
+    assert Proxy.answer(proxy, osm(), {:error, :timeout}) == {502, [], ""}
+    assert Proxy.answer(proxy, osm(), :nonsense) == {502, [], ""}
+
+    for {headers, fresh} <- [
+          {[{"cache-control", "max-age=60"}], 60},
+          {[{"Cache-Control", "public, s-maxage=10, max-age=60"}], 10},
+          {[{"cache-control", "no-store, max-age=60"}], nil},
+          {[{"cache-control", "no-cache"}], nil},
+          {[{"cache-control", "max-age=abc"}], nil},
+          {[
+             {"expires", "Sun, 06 Nov 1994 08:50:37 GMT"},
+             {"date", "Sun, 06 Nov 1994 08:49:37 GMT"}
+           ], 60},
+          {[{"expires", "0"}, {"date", "Sun, 06 Nov 1994 08:49:37 GMT"}], nil},
+          {[], nil},
+          {:nope, nil}
+        ],
+        do: assert(Proxy.freshness(headers) == fresh, inspect(headers))
+  end
+
+  defp flush do
+    receive do
+      {:fetched, _url, _headers, _opts} -> flush()
+    after
+      0 -> :ok
+    end
+  end
+end

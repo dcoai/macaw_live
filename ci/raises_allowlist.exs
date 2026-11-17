@@ -23,6 +23,12 @@
       "options/1's twin, which the plug's init/1 calls at a host's boot: raises the faults options/1 answers, as an ArgumentError"
   },
   %{
+    at: {Macaw.Live.Proxy, :config!, 1},
+    class: :bang,
+    reason:
+      "config/1's twin, for a host's boot (and the proxy plug's init/1 given options): raises the faults config/1 answers, as an ArgumentError"
+  },
+  %{
     at: {Macaw.Live.Hooks, :module!, 1},
     class: :bang,
     reason:

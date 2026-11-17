@@ -52,6 +52,63 @@ defmodule Macaw.Live.Assets do
   end
 
   @doc """
+  Registers a component's proxy route in the asset store of the supervisor `live`
+  (spec/06 §1.2), under its component, its name and its digest
+  (`Macaw.Component.Proxy.digest/1`): `{:ok, digest}`. The runtime registers every route a
+  mounted cell declares before the cell renders a path to it; a request can only look one
+  up. Registering one already held is a no-op.
+
+  Faults: `{[:live], {:not_running, live}}`, `{[:component], {:type, :string}}`, a route's
+  own (`{[:route | path], reason}` as macaw_component words them), and `{[:assets],
+  {:store, reason}}`.
+  """
+  @spec put_route(atom(), String.t(), Macaw.Component.Proxy.route()) ::
+          {:ok, String.t()} | {:error, [Fault.t(), ...]}
+  def put_route(live, component, route) do
+    faults =
+      running(live) ++
+        if(is_binary(component) and component != "",
+          do: [],
+          else: [{[:component], {:type, :string}}]
+        ) ++
+        for {[:proxy_routes, 0 | path], reason} <- Macaw.Component.Proxy.routes_faults([route]),
+            do: {[:route | path], reason}
+
+    with [] <- faults,
+         {:ok, digest} <- Macaw.Component.Proxy.digest(route),
+         :ok <-
+           put(
+             live,
+             {:route, component, route.name, digest},
+             Map.take(route, [:name, :url, :types])
+           ) do
+      {:ok, digest}
+    else
+      [_ | _] = faults ->
+        {:error, faults}
+
+      {:error, [{_path, _reason} | _] = faults} ->
+        {:error, for({p, r} <- faults, do: {[:route | p], r})}
+
+      {:error, reason} ->
+        {:error, [{[:assets], {:store, reason}}]}
+    end
+  end
+
+  @doc """
+  A registered proxy route by its component, name and digest: `{:ok, route}`, or `:error`
+  for one not registered, a supervisor not running or anything else.
+  """
+  @spec route(atom(), String.t(), String.t(), String.t()) ::
+          {:ok, Macaw.Component.Proxy.route()} | :error
+  def route(live, component, name, digest)
+      when is_binary(component) and is_binary(name) and is_binary(digest) do
+    if running(live) == [], do: fetch(live, {:route, component, name, digest}), else: :error
+  end
+
+  def route(_live, _component, _name, _digest), do: :error
+
+  @doc """
   The registered stylesheet of a hex name, the 64 lowercase hex digits of its path:
   `{:ok, css}`, or `:error` for a name not registered, a supervisor not running or
   anything else.
@@ -270,10 +327,27 @@ defmodule Macaw.Live.Assets do
           uniq: true,
           do: css
 
+    routes =
+      for name <- validated.order,
+          %{module: module, declarations: declarations} = Map.fetch!(validated.cells, name),
+          route <- declarations.proxy_routes,
+          uniq: true,
+          do: {module.__component__().name, route}
+
     with {:ok, theme} <- theme_sheet(theme),
-         {:ok, [layout, theme | cells]} <- put_all(live, [layout, theme | cells]) do
+         {:ok, [layout, theme | cells]} <- put_all(live, [layout, theme | cells]),
+         :ok <- put_routes(live, routes) do
       {:ok, %{layout: layout, theme: theme, cells: Enum.uniq(cells)}}
     end
+  end
+
+  defp put_routes(live, routes) do
+    Enum.reduce_while(routes, :ok, fn {component, route}, :ok ->
+      case put_route(live, component, route) do
+        {:ok, _digest} -> {:cont, :ok}
+        {:error, faults} -> {:halt, {:error, faults}}
+      end
+    end)
   end
 
   defp theme_sheet(theme) do
