@@ -18,7 +18,8 @@ defmodule Macaw.Live.Test.Fixtures do
         Macaw.Builtin,
         Macaw.Live.Test.Package,
         Macaw.Live.Test.ContainedPackage,
-        Macaw.Live.Test.GridPackage
+        Macaw.Live.Test.GridPackage,
+        Macaw.Live.Test.HookedPackage
       ])
 
   # The fixtures' sources with the reference grid's board of `n` items (spec/07 §1).
@@ -292,6 +293,11 @@ defmodule Macaw.Live.Test.Fixtures do
       ]
     )
   end
+
+  # Two components with static hooks sharing one local key (spec/05 §2, §3).
+  def surface(:hooked, name),
+    do:
+      Surface.build!(name, cells: [{"test.cards", name: "cards"}, {"test.atlas", name: "atlas"}])
 
   # The reference grid on a surface with nine other cells (spec/07 §1), and the same
   # surface with the counting component in its place, whose own work is nothing.

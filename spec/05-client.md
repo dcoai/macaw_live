@@ -30,7 +30,7 @@ import { hooks as macaw, dom } from "/macaw/hooks.js";
 const liveSocket = new LiveSocket("/live", Socket, { hooks: { ...macaw, ...myHooks }, dom, params });
 ```
 
-```test:live-client-module
+```test:live-client-module-rule
 the live module is at its path, served at its url, imports only the client module, exports hooks, dom and names, and at load creates the bus, the announcer's regions and its own announcing element before any hook mounts
 ```
 
@@ -49,7 +49,7 @@ the live module is at its path, served at its url, imports only the client modul
 - **It is served** by the assets plug at `/macaw/hooks.js` ([06 §3](06-assets.md#live-assets-static)), its text built once by the supervisor from the registry the host passes it, or by the host with `module/1` and written where it serves its own JavaScript.
 - **Mounting a hook is the component's markup:** a component renders `phx-hook="<Name>"` on its element in `:live` and `:socketless`, never in `:neutral` or `:print` ([macaw_component 02 §3](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#web-modes)); in a socketless first render it attaches when the socket connects. A hook a mounted cell renders that the module doesn't hold is a registry mismatch the kit's checks and `mount/3`'s validation already refuse: the module and the page are built from one registry.
 
-```test:live-client-hooks
+```test:live-client-hooks-rule
 the generated module imports each enabled package's hooks by its static url, in name order, and exports them with MacawSurface and dom; the same registry gives the same text; two hooks of one name and a hook named MacawSurface are faults; a component's hook attaches on connect after a socketless render
 ```
 
@@ -63,7 +63,7 @@ the generated module imports each enabled package's hooks by its static url, in 
 
 **visualize's `VisualizeSync` becomes this bus** (visualize#906, [macaw 10 §6](https://github.com/dcoai/macaw/blob/main/spec/10-web.md#web-bus)): a sync group is a `local` key; its hover's `x` (a domain value) is a published value on it; its brush's extent is a window value on another key. Each member maps a value through its own scale, as `VisualizeSync`'s members did through their five numbers; that mapping is the component's.
 
-```test:live-client-bus
+```test:live-client-bus-rule
 two components declaring one local key share a hover through the bus with no server message; a key not declared is refused by the hook that uses it; a page hook's subscription ends with the page on live navigation and a region hook's survives
 ```
 
@@ -78,7 +78,7 @@ two components declaring one local key share a hover through the bus with no ser
 
 **Neutral and print have no live regions:** the runtime is not there, and a component's description and data table are its reading.
 
-```test:live-client-announcer
+```test:live-client-announcer-rule
 a page with two surfaces and a standalone chart has exactly one region of each politeness; a server announcement of a declared name is queued and written, an undeclared one refused on the server with a fault; requests of one name waiting merge; a region is written at most once per 500 ms
 ```
 
@@ -98,7 +98,7 @@ a page with two surfaces and a standalone chart has exactly one region of each p
 - **On live navigation** (LiveView's `phx:page-loading-stop` of a navigation), the live module focuses the page's `<h1>`, setting `tabindex="-1"` on it when it has none, unless the focused element is inside a persistent region (`data-mw-persistent`, which `Macaw.Live.Region` renders on its container), and announces `document.title`.
 - **`Macaw.Live.focus(socket, id)`** pushes `"mw:focus"` with the id, and the live module focuses that element: a host's error summary or first invalid field. An id with no element focuses nothing.
 
-```test:live-client-focus
+```test:live-client-focus-rule
 a data pulse that re-keys a focused item's entry leaves focus on the element of the same id; a live navigation focuses the new h1 and announces the title, except with focus inside a persistent region, where it stays; focus/2 moves focus to the element named and a missing id moves nothing; a system update never moves focus
 ```
 
@@ -112,7 +112,7 @@ a data pulse that re-keys a focused item's entry leaves focus on the element of 
 - **The dialog**, `<Macaw.Live.shortcuts macaw={@macaw} />`, which the host places once, renders a `<dialog id="mw-shortcuts" aria-labelledby="mw-shortcuts-title">` listing every active shortcut as `<dt><kbd>` key and `<dd>` description, each entry carrying `data-mw-shortcut`, `data-mw-key`, `data-mw-for` (the instance) and `data-mw-action`; with a control per single-character entry to turn it off, and one to remap it, each sending `"mw-shortcut"`. It lists the shortcuts for assistive technology and for every viewer. It holds no JSON: the live module reads the entries from these attributes.
 - **On a key press** the live module looks the key up among the entries, unless the target is an editable field (`input`, `textarea`, `select`, `contenteditable`) or a modifier other than Shift is held; a match is dispatched as `macaw:shortcut`, `{action}`, bubbling, on the instance's element, where the component's hook handles it, and the key's default is prevented. `?` opens the dialog with `showModal()`.
 
-```test:live-client-shortcuts
+```test:live-client-shortcuts-rule
 build/1 lists every mounted cell's shortcuts and refuses two on one key across two surfaces naming both; the dialog lists each active shortcut with its key and description; the viewer's preference turns a single-character shortcut off and remaps another, and a remap onto a used key is refused; a key in an input is not taken; a match dispatches macaw:shortcut on the instance's element
 ```
 
@@ -137,7 +137,7 @@ build/1 lists every mounted cell's shortcuts and refuses two on one key across t
 
 **Requests from a hook to its value** (`"mw-request"`). A hook that asks its contained value something (the Frame's keyboard `key`, `arm` and `disarm`, macaw_frame 11 §5.6) sends `"mw-request"`; the page reads it as untrusted input with `Macaw.Live.Client.request/2` (an instance it holds, a name the component declares, a payload under the event wire's size bound, else dropped), and passes it to the instance's cell in its next batch as `request: [{name, payload}]`, applied after the batch's other inputs and before its tick. The cell calls the contract's request transition, `request(value, request) :: {answer, value}`, and the page pushes the answer to the hook's element as `"mw:answer"`, `{instance, name, answer}`. Requests of one name waiting for a busy cell keep the latest, as every input does (§3 of [02](02-contained-cells.md#live-cells-batches)). **Gap:** the request transition is a proposed addition to macaw_component (macaw_frame 01 §9); until it lands the runtime drops every `"mw-request"`, and a component falls back as its own spec says.
 
-```test:live-client-wire
+```test:live-client-wire-rule
 mw-size from the surface hook sets each cell's measured size, recomputes its budgets and reaches a contained cell as size/2; a ratio in a hook's report is dropped while the context has none; mw-request for a declared name reaches the instance's cell and its answer is pushed as mw:answer once the request transition exists, and is dropped before; a component hook's macaw:size replaces the surface's measurement of its instance; malformed params, unknown instances and sizes out of range are dropped over generated params, never a raise; mw-shortcut changes the preference
 ```
 
@@ -148,7 +148,7 @@ mw-size from the surface hook sets each cell's measured size, recomputes its bud
 - **No inline style:** values set after the first paint are set through the CSSOM by trusted code (the announcer's hidden regions, a hook's live resize), never as a `style` attribute.
 - **Nothing from another origin:** the live module, the hooks module and every hook are served from `'self'` ([06](06-assets.md)).
 
-```test:live-client-never
+```test:live-client-never-rule
 over a session of hovering, brushing and resizing, the only messages to the server are mw-event, mw-size, mw-shortcut and mw-request; no file the runtime serves contains eval, new Function or a style attribute in markup; every script and import url is same-origin
 ```
 

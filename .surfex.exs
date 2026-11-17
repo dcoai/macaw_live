@@ -11,6 +11,7 @@
     "spec/01-processes.md",
     "spec/02-contained-cells.md",
     "spec/03-live-data.md",
+    "spec/05-client.md",
     "spec/07-performance.md",
     "spec/08-not-carried-over.md"
   ],

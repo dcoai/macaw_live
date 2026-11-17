@@ -35,7 +35,7 @@ defmodule Macaw.Live.MixProject do
 
   # The library starts no process of its own (spec/01 §1): no application callback. OTP's
   # :inets and :ssl carry the asset proxy's default fetcher (spec/06 §1).
-  def application, do: [extra_applications: [:logger, :inets, :ssl]]
+  def application, do: [extra_applications: [:logger, :crypto, :inets, :ssl]]
 
   # `specs/` holds the extla models, dev and test only, never shipped; `test/support` the
   # test components and harnesses.
@@ -47,7 +47,7 @@ defmodule Macaw.Live.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib spec mix.exs README.md LICENSE CHANGELOG.md .formatter.exs)
+      files: ~w(lib priv spec mix.exs README.md LICENSE CHANGELOG.md .formatter.exs)
     ]
   end
 

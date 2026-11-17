@@ -15,5 +15,11 @@
     at: {Macaw.Live.Supervisor, :start_link!, 1},
     class: :bang,
     reason: "start_link/1's twin: raises the faults start_link/1 answers, as an ArgumentError"
+  },
+  %{
+    at: {Macaw.Live.Hooks, :module!, 1},
+    class: :bang,
+    reason:
+      "module/1's twin, for a host's boot: raises the faults module/1 answers, as an ArgumentError"
   }
 ]
