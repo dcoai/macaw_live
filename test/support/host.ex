@@ -202,6 +202,30 @@ defmodule Macaw.Live.Test.Host do
   end
 
   @doc false
+  # A monitor of `pid`, in place when this answers: its ref. `Process.monitor/1` only sends
+  # the request, and the BEAM keeps signals in order between one sender and one receiver,
+  # never across senders (macaw_live#40). A test that monitors a cell, then ends its page,
+  # sends the request to the cell and the kill to the page; the page's `:DOWN` reaches the
+  # cell from a third process and can land first, under load, so the cell ends `:normal`
+  # before the request arrives and the monitor reads `:noproc`. `Process.info/2` of
+  # another process is a signal from this one too, handled after the monitor's request, so
+  # its answer naming this process proves the monitor is in place. A process already
+  # ended answers nil, and the `:DOWN` the monitor sent carries why.
+  def watch(pid) when is_pid(pid) do
+    ref = Process.monitor(pid)
+
+    case Process.info(pid, :monitored_by) do
+      {:monitored_by, by} ->
+        if self() in by,
+          do: ref,
+          else: ExUnit.Assertions.flunk("#{inspect(pid)} doesn't list this monitor")
+
+      nil ->
+        ref
+    end
+  end
+
+  @doc false
   # The cell process of `instance` the view's page holds.
   def cell_pid(view, instance) do
     page = page(view)

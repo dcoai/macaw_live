@@ -200,7 +200,7 @@ defmodule Macaw.Live.RenderTest do
       settle(view)
       tally = cell_pid(view, "scope-tally")
       other = cell_pid(view, "scope-other")
-      ref = Process.monitor(tally)
+      ref = watch(tally)
       payload = %{"label" => "Hello", "mode" => "raise"}
       mw = JSON.encode!(%{"instance" => "scope-picker", "name" => "pick", "value" => payload})
       render_hook(view, "mw-event", %{"mw" => mw})
@@ -216,7 +216,7 @@ defmodule Macaw.Live.RenderTest do
       assert render(view) =~ "Other: 4 rows"
       refute other in elem(Process.info(view.pid, :links), 1)
 
-      ref = Process.monitor(other)
+      ref = watch(other)
       Process.flag(:trap_exit, true)
       Process.exit(view.pid, :kill)
       assert_receive {:DOWN, ^ref, :process, ^other, :normal}, 5_000

@@ -10,7 +10,7 @@ defmodule Macaw.Live.FlakesTest do
   import Macaw.Live.Test.Host
 
   alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.Test.{Fixtures, Gate, Reports}
+  alias Macaw.Live.Test.{Fixtures, Gate, Reports, Streams}
   alias Macaw.Live.Turn
 
   setup :start_live
@@ -251,4 +251,87 @@ defmodule Macaw.Live.FlakesTest do
 
     refute_received {:DOWN, ^ref, :process, ^pid, _reason}
   end
+
+  # -- macaw_live#40: a monitor requested is not a monitor in place ----------------------
+
+  # The race held still: `pid` ends, through `ending`, before this process's monitor
+  # request reaches it, as the BEAM may deliver it when the end comes from a third process
+  # (signals keep their order between two processes, never across three). Another
+  # process's monitor, in place first, sees the end; then this one's request lands: the
+  # reason it reads.
+  defp landing_late(pid, ending) do
+    me = self()
+
+    seer =
+      spawn(fn ->
+        ref = watch(pid)
+        send(me, {:seeing, self()})
+        receive do: ({:DOWN, ^ref, :process, ^pid, why} -> send(me, {:seen, self(), why}))
+      end)
+
+    receive do: ({:seeing, ^seer} -> :ok)
+    ending.()
+    receive do: ({:seen, ^seer, _why} -> :ok)
+    ref = Process.monitor(pid)
+    receive do: ({:DOWN, ^ref, :process, ^pid, why} -> why)
+  end
+
+  # Whether a process other than this one sees this one among `pid`'s monitors: never
+  # through a signal of this process's own, which `pid` handles in order behind the
+  # monitor's request whether or not the BEAM reorders a third's.
+  defp seen_watching?(pid) do
+    me = self()
+    seer = spawn(fn -> send(me, {:by, self(), Process.info(pid, :monitored_by)}) end)
+    receive do: ({:by, ^seer, {:monitored_by, by}} -> me in by)
+  end
+
+  defp channel do
+    page = spawn(fn -> receive do: (:stop -> :ok) end)
+    token = Macaw.Live.Stream.token(Macaw.Live.Test.Endpoint, "fake", page)
+    {:ok, _reply, joined} = Streams.try_join("mw:fake", %{"token" => token})
+    Process.unlink(joined.channel_pid)
+    {page, joined.channel_pid}
+  end
+
+  test "a stream channel's end read through a monitor whose request lands after its page's :DOWN is :noproc, never :normal; watch/1 answers once its monitor is in place, before the page ends, so the channel's :normal is read (stream_test's channel ending with its page, which waited 5 s for a :normal that never came)" do
+    channel_ends_with_page()
+  end
+
+  defp channel_ends_with_page do
+    {page, channel} = channel()
+    assert landing_late(channel, fn -> send(page, :stop) end) == :noproc
+
+    {page, channel} = channel()
+    ref = watch(channel)
+    assert seen_watching?(channel)
+    send(page, :stop)
+    assert_receive {:DOWN, ^ref, :process, ^channel, :normal}, 5_000
+  end
+
+  test "a contained cell's end with its page read through a monitor whose request lands after the page's :DOWN is :noproc, never :normal; watch/1 answers once its monitor is in place, before the page is killed, so the cell's :normal is read (render_test's crash scope, whose 'other' cell read :noproc)",
+       context do
+    cell_ends_with_page(context)
+  end
+
+  defp cell_ends_with_page(context) do
+    capture = fn s ->
+      {:ok, view, _html} = visit(context, [{{:contained, s}, []}])
+      settle(view)
+      {view, cell_pid(view, "#{s}-other")}
+    end
+
+    Process.flag(:trap_exit, true)
+
+    {view, other} = capture.(unique("late"))
+    assert Process.alive?(other)
+    assert landing_late(other, fn -> Process.exit(view.pid, :kill) end) == :noproc
+
+    {view, other} = capture.(unique("watched"))
+    ref = watch(other)
+    assert seen_watching?(other)
+    Process.exit(view.pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^other, :normal}, 5_000
+  end
+
+  defp unique(prefix), do: "#{prefix}#{System.unique_integer([:positive])}"
 end

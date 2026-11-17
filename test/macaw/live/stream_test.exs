@@ -235,7 +235,7 @@ defmodule Macaw.Live.StreamTest do
     token = Stream.token(Macaw.Live.Test.Endpoint, "fake", page)
     {:ok, _reply, fake} = Streams.try_join("mw:fake", %{"token" => token})
     Process.unlink(fake.channel_pid)
-    ref = Process.monitor(fake.channel_pid)
+    ref = watch(fake.channel_pid)
     send(page, :stop)
     assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 5_000
   end

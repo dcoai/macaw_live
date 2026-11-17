@@ -124,7 +124,7 @@ defmodule Macaw.Live.CellTest do
     settle(view)
     cell = cell_pid(view, "contained-tally")
     assert is_pid(cell)
-    ref = Process.monitor(cell)
+    ref = watch(cell)
     refute cell in elem(Process.info(view.pid, :links), 1)
     Process.flag(:trap_exit, true)
     Process.exit(view.pid, :kill)
@@ -464,7 +464,7 @@ defmodule Macaw.Live.CellTest do
       settle(view)
       before = cell(view, "#{s}-tally")
       pid = before.pid
-      ref = Process.monitor(pid)
+      ref = watch(pid)
       html = event(view, mw("#{s}-picker", "pick", %{"label" => "Hello", "mode" => "render"}))
       assert_receive {:DOWN, ^ref, :process, ^pid, {%ArgumentError{}, _stack}}
       settle(view)
