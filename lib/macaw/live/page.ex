@@ -120,7 +120,7 @@ defmodule Macaw.Live.Page do
   @key :macaw_live
 
   alias Macaw.Live.{Data, Pulse, Turn}
-  alias Macaw.Live.Page.{Contained, Pools}
+  alias Macaw.Live.Page.{Contained, Mirrors, Pools}
 
   @doc false
   # The page a socket holds, or `nil` for one the runtime never mounted.
@@ -160,6 +160,7 @@ defmodule Macaw.Live.Page do
   def drop_surface(%__MODULE__{} = page, name) do
     held = Map.fetch!(page.surfaces, name)
     Enum.each(held.cells, fn {_name, cell} -> Contained.stop(cell, held) end)
+    page = Mirrors.leave(page, name)
     page = page |> Data.leave(name, held, held.order) |> Data.leave_engine(name, held)
     page = Pulse.unscheduled(%{page | derived: Map.delete(page.derived, name)})
     page = Pulse.topics(page)
@@ -632,6 +633,15 @@ defmodule Macaw.Live.Page do
     end
   end
 
+  # A `:shared` owner's publication (spec/04 §1, §4).
+  def handle_info({:macaw_live, :edge, key, seq, values}, socket)
+      when is_integer(seq) and is_map(values) do
+    case get(socket) do
+      %__MODULE__{} -> {:halt, Mirrors.received(socket, key, seq, values)}
+      nil -> {:cont, socket}
+    end
+  end
+
   # An owner's answer to a call that passed its deadline (`Macaw.Live.Edge`).
   def handle_info({:macaw_live, :reply, ref, _answer}, socket) when is_reference(ref),
     do: {:halt, socket}
@@ -691,25 +701,28 @@ defmodule Macaw.Live.Page do
 
   def handle_info(_message, socket), do: {:cont, socket}
 
-  # A pool that ended: its readers rejoin the restarted one (spec/03 §6); else a contained
-  # cell's process.
+  # A pool or a `:shared` owner that ended: its readers rejoin the restarted one (spec/03
+  # §6, spec/04 §4); else a contained cell's process.
   defp down(socket, page, ref, reason) do
-    case page && Pools.down(socket, ref) do
-      {:ok, socket} ->
-        {:halt, socket}
-
-      _not_a_pool ->
-        case page do
-          # A contained cell's process ended (spec/02 §5).
-          %__MODULE__{processes: %{^ref => instance}} ->
-            page = %{page | processes: Map.delete(page.processes, ref)}
-            {:halt, put(socket, with_cell(page, instance, &Contained.down(&1, reason, &2)))}
-
-          _other ->
-            {:cont, socket}
-        end
+    with %__MODULE__{} <- page,
+         :error <- Pools.down(socket, ref),
+         :error <- Mirrors.down(socket, ref) do
+      down_cell(socket, page, ref, reason)
+    else
+      {:ok, socket} -> {:halt, socket}
+      nil -> {:cont, socket}
     end
   end
+
+  # A contained cell's process ended (spec/02 §5).
+  defp down_cell(socket, %__MODULE__{processes: %{} = processes} = page, ref, reason)
+       when is_map_key(processes, ref) do
+    instance = Map.fetch!(processes, ref)
+    page = %{page | processes: Map.delete(processes, ref)}
+    {:halt, put(socket, with_cell(page, instance, &Contained.down(&1, reason, &2)))}
+  end
+
+  defp down_cell(socket, _page, _ref, _reason), do: {:cont, socket}
 
   @doc false
   # A hook's request to an instance's contained value (spec/05 §7): passed to its cell in
@@ -902,13 +915,16 @@ defmodule Macaw.Live.Page do
     page = get(socket)
     held = Map.fetch!(page.surfaces, surface)
 
-    # The scopes this process holds: a :shared state is its owner's (spec/04 §4,
-    # dco-tek/macaw/macaw_live#6), applied there and carried back as an edge.
+    # The scopes this process holds: a :shared state is its owner's (spec/04 §4), the
+    # event sent there, applied in its arrival order and carried back as an edge, so no
+    # viewer applies a :shared write itself.
     case Macaw.State.apply(held.state, event, scopes: [:surface]) do
       {:ok, _state, []} ->
+        :ok = Mirrors.forward(page, surface, event)
         {:ok, socket}
 
       {:ok, state, changed} ->
+        :ok = Mirrors.forward(page, surface, event)
         held = %{held | state: state}
         socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
         {:ok, socket |> persisted(surface, held) |> Pulse.event(surface, changed, now)}
@@ -1066,7 +1082,7 @@ defmodule Macaw.Live.Page do
   @doc false
   # The runtime's present state (spec/01 §6): per surface its state values, per cell its
   # drawn state, crash reason, process, restarts and last sequence; the monitors' statuses
-  # by source and reader; the turns' state; the edges' sequences.
+  # by source and reader; the turns' state; the edges' sequences, and the values each mirror dropped (spec/04 §1).
   @spec info(t()) :: map()
   def info(%__MODULE__{} = page) do
     %{
@@ -1095,7 +1111,8 @@ defmodule Macaw.Live.Page do
       edges:
         page.mirrors
         |> Map.new(fn {node, %{seq: seq}} -> {node, seq} end)
-        |> Map.merge(Pools.info(page))
+        |> Map.merge(Pools.info(page)),
+      dropped: Mirrors.dropped(page)
     }
   end
 

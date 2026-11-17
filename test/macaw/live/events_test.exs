@@ -281,7 +281,7 @@ defmodule Macaw.Live.EventsTest do
     assert page(view).surfaces["status"].cells["count_metrics"].assigns.drawn == :invalid
 
     info = Macaw.Live.info(ask(view, & &1))
-    assert Map.keys(info) |> Enum.sort() == [:edges, :monitors, :now, :surfaces, :turn]
+    assert Map.keys(info) |> Enum.sort() == [:dropped, :edges, :monitors, :now, :surfaces, :turn]
     assert info.surfaces["wide"].state["label"] == "from the host"
 
     assert info.surfaces["wide"].cells["bound"] == %{

@@ -181,6 +181,14 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # A wall display (spec/04 §4): its `pick` is `:shared`, one value for every viewer, its
+  # `note` the viewer's own; a label shows each, and a picker's pick sets both. `:wall2` is
+  # a second version of it, one more cell.
+  def surface(:wall, name), do: wall(name, [])
+
+  def surface(:wall2, name),
+    do: wall(name, [{"test.label", name: "extra", settings: %{"label" => "v2"}}])
+
   # A count over services, and a picker setting the standard window, which a sliding
   # window (`%{last: seconds}`) moves with the page's now (spec/03 §2).
   def surface(:sliding, name) do
@@ -372,6 +380,26 @@ defmodule Macaw.Live.Test.Fixtures do
           fail <- ~w(init delivery size render),
           do: {"test.tally", name: fail, source: "services", settings: %{"fail" => fail}}
         ) ++ [{"test.tally", name: "draws", source: "services", settings: %{"label" => "Still"}}]
+    )
+  end
+
+  defp wall(name, more) do
+    Surface.build!(name,
+      state: %{
+        "pick" => %{type: :text, values: ["none", "x", "y", "z"], initial: "none", scope: :shared},
+        "note" => %{type: :text, initial: "mine"}
+      },
+      cells:
+        [
+          {"test.label", name: "shown", settings: %{"label" => {:state, "pick"}}},
+          {"test.label", name: "noted", settings: %{"label" => {:state, "note"}}},
+          {"test.label",
+           name: "picker",
+           actions: [
+             %{on: "pick", set: "pick", value: {:event, [:value, "pick"]}},
+             %{on: "pick", set: "note", value: {:event, [:value, "note"]}}
+           ]}
+        ] ++ more
     )
   end
 

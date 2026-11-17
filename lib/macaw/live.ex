@@ -75,6 +75,14 @@ defmodule Macaw.Live do
          {:ok, validated} <- validate(surface, env),
          {:ok, state} <- initial_state(validated, env),
          :ok <- unmounted(page, surface.name),
+         # Its `:shared` owner's values, put before the first render (spec/04 §4).
+         {state, shared} =
+           Macaw.Live.Page.Mirrors.joined(
+             validated,
+             state,
+             env,
+             Phoenix.LiveView.connected?(socket)
+           ),
          {:ok, sheets} <- Macaw.Live.Assets.register(env[:live], validated, env),
          {:ok, shortcuts} <-
            shortcuts(
@@ -85,6 +93,7 @@ defmodule Macaw.Live do
            build(page, validated, state, env, Phoenix.LiveView.connected?(socket)) do
       name = surface.name
       page = page |> Page.put_surface(name, held) |> Map.put(:now, held.now)
+      page = Macaw.Live.Page.Mirrors.put(page, shared)
       page = %{page | shortcuts: shortcuts}
       mounted = socket.assigns[:macaw] || %Mounted{}
 
@@ -302,7 +311,7 @@ defmodule Macaw.Live do
   @doc """
   The runtime's present state (spec/01 §6): per surface its state values, and per cell its
   drawn state, crash reason, process, restarts and last sequence; the monitors' statuses by
-  reader; the turn's state; the edges' sequences.
+  reader; the turn's state; the edges' sequences, and the values a mirror dropped (spec/04 §1).
   """
   @spec info(Phoenix.LiveView.Socket.t()) :: map()
   def info(%Phoenix.LiveView.Socket{} = socket), do: Page.info(Page.get(socket) || %Page{})

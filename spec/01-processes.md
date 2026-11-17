@@ -279,7 +279,7 @@ two events arriving while a turn runs apply in arrival order, each its own chang
 | `Macaw.Live.notify(live, source)` | change notification for a source name ([03 §7](03-live-data.md#live-data-notify)): `:ok` |
 | `Macaw.Live.announce(socket, instance, attrs)` | a server announcement ([05 §4](05-client.md#live-client-announcer)) |
 | `Macaw.Live.focus(socket, id)` | focus moved to an element by id ([05 §5](05-client.md#live-client-focus)) |
-| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; the monitor's status by reader; the turn's state; the edges' sequences |
+| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; the monitor's status by reader; the turn's state; the edges' sequences, and the values a mirror dropped ([04 §1](04-cross-process.md#live-edges-protocol)) |
 
 Each takes a socket the runtime mounted; one it didn't is a wrong call.
 
