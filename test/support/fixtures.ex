@@ -352,11 +352,13 @@ defmodule Macaw.Live.Test.Fixtures do
     # An engine is built here: a session carries the overrides as data.
     env = if env[:derived] == :engine, do: Keyword.put(env, :derived, engine()), else: env
 
-    # A counting surface of `cells:` cells is built here too.
+    # A counting surface of `cells:` cells is built here too, and a pooled one of
+    # `readers:` contained readers of the board.
     {surface, env} =
-      case Keyword.pop(env, :cells) do
-        {nil, env} -> {surface(fixture), env}
-        {n, env} -> {counting(name(fixture), n), env}
+      case {Keyword.pop(env, :cells), Keyword.pop(env, :readers)} do
+        {{nil, env}, {nil, _env}} -> {surface(fixture), env}
+        {{n, env}, {nil, _env}} -> {counting(name(fixture), n), env}
+        {{nil, _env}, {n, env}} -> {pooled(name(fixture), n), env}
       end
 
     {surface, env}
@@ -405,6 +407,14 @@ defmodule Macaw.Live.Test.Fixtures do
       )
 
     engine
+  end
+
+  # A surface of `n` contained counting cells reading the board with one request
+  # (spec/03 §5): one pool of its monitor, its delivery handed to every reader.
+  def pooled(name, n) do
+    Surface.build!(name,
+      cells: for(i <- 1..n, do: {"test.counting", name: "r#{i}", source: "board"})
+    )
   end
 
   # A surface of `n` cells for the per-event costs (spec/07 §2, §3, §6): a pure counting

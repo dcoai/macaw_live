@@ -137,21 +137,34 @@ defmodule Macaw.Live.Test.Scenarios do
   defmodule Boundary do
     @moduledoc false
     @behaviour Macaw.Live.Bench
-    alias Macaw.Live.Test.Moves
+    alias Macaw.Live.Test.{Moves, Scenarios}
 
     @impl true
     def name, do: "07 §5 the process boundary"
+
+    # The 50,000-item grid is mounted once; each run reads its crossing and a pooled
+    # surface's words at eight readers.
     @impl true
-    def setup, do: nil
+    def setup do
+      context = Scenarios.context()
+      %{context: context, grid: Moves.mount(context, :grid, 50_000, ceiling: 60_000)}
+    end
 
     @impl true
-    def measure(nil) do
+    def measure(%{context: context, grid: grid}) do
+      crossing = Moves.crossing(grid)
+      pooled = Moves.pooled(context, 8, 50_000)
+
       %{
+        reductions: %{value_50_000_send: crossing.reductions},
         flat: %{
           delivery_500: Moves.batch_words(Moves.table_delivery(500)),
           delivery_50_000: Moves.batch_words(Moves.table_delivery(50_000)),
           turn_500: Moves.turn_words(500),
-          turn_50_000: Moves.turn_words(50_000)
+          turn_50_000: Moves.turn_words(50_000),
+          value_50_000: crossing.words,
+          pooled_page_8: pooled.page,
+          pooled_cell_8: hd(pooled.cells)
         }
       }
     end

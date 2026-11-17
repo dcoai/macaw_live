@@ -24,7 +24,7 @@ defmodule Macaw.Live.Test.Moves do
     # A move is measured from its arrival: a data pulse runs at once.
     mounts = [{{fixture, s}, Keyword.merge([board: n, ceiling: 5_000, debounce: 0], overrides)}]
     {:ok, view, _html} = Host.visit(context, mounts)
-    Host.settle(view)
+    Host.settle(view, 1_000_000)
     %{view: view, surface: s, instance: "#{s}-grid", n: n}
   end
 
@@ -204,5 +204,68 @@ defmodule Macaw.Live.Test.Moves do
       )
 
     :erts_debug.flat_size(fetched)
+  end
+
+  # A pooled surface of `readers` contained readers of the board of `rows` rows (spec/03 §5),
+  # mounted, connected and settled, and what its delivery costs each process it reaches
+  # (spec/07 §5): the page's words (`:erts_debug.size/1`, which counts a term held twice
+  # once) and each cell's, and the referenced binaries of more than 64 bytes each holds,
+  # `{address, bytes}`, read after a collection so none is garbage.
+  def pooled(context, readers, rows) do
+    s = "p#{System.unique_integer([:positive])}"
+    mounts = [{{:pooled, s}, [board: rows, readers: readers, ceiling: 60_000, debounce: 0]}]
+    {:ok, view, _html} = Host.visit(context, mounts)
+    Host.settle(view)
+    cells = for i <- 1..readers, do: Host.cell_pid(view, "#{s}-r#{i}")
+    page = Host.ask(view, &:erts_debug.size(Macaw.Live.Page.get(&1)))
+
+    %{
+      page: page,
+      cells: Enum.map(cells, &:erts_debug.flat_size(:sys.get_state(&1))),
+      binaries: %{page: binaries(view.pid), cells: Enum.map(cells, &binaries/1)},
+      held: Enum.map(cells, &Map.fetch!(:sys.get_state(&1).held.deliveries, "cells"))
+    }
+  end
+
+  defp binaries(pid) do
+    true = :erlang.garbage_collect(pid)
+    {:binary, list} = Process.info(pid, :binary)
+    for({address, bytes, _refs} <- list, bytes > 64, do: {address, bytes}) |> Enum.uniq()
+  end
+
+  # The bytes a delivery's packed columns reference, each column's binary counted at the
+  # size of the binary it is a part of (`:binary.referenced_byte_size/1`).
+  def referenced(%Macaw.Data.Delivery{rows: table}) do
+    for {chunk, _first, _count} <- Macaw.Data.Table.chunks(table),
+        {_name, packed} <- chunk.columns,
+        column = elem(packed, 1),
+        is_binary(column),
+        reduce: 0,
+        do: (bytes -> bytes + :binary.referenced_byte_size(column))
+  end
+
+  # The words one table of the board of `rows` rows costs in a copy beyond a 500-row one's:
+  # its extra chunks' references.
+  def extra_chunks(rows) do
+    words = &:erts_debug.flat_size(Macaw.Live.Test.Board.new(&1).delivery.rows)
+    words.(rows) - words.(500)
+  end
+
+  # A contained value crossing from its cell to the page (spec/07 §5): the cell's answer
+  # for the grid of `board`, its words and the reductions its send costs the cell, the
+  # send counted in a process of its own (`Macaw.Live.Test.Work.reductions/2`).
+  def crossing(board) do
+    held = Host.cell(board.view, board.instance)
+    message = {:macaw_live, :proved, board.instance, 1, {:value, held.assigns}}
+    sink = spawn(fn -> receive do: (:stop -> :ok) end)
+
+    {reductions, :sent} =
+      Macaw.Live.Test.Work.reductions(fn ->
+        send(sink, message)
+        :sent
+      end)
+
+    send(sink, :stop)
+    %{words: :erts_debug.flat_size(message), reductions: reductions}
   end
 end

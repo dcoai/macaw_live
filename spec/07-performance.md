@@ -65,11 +65,17 @@ on the reference grid a move changing 3 items sends exactly 3 comprehension entr
 | a 50,000-row, two-column table delivery, page to cell | **≤ 4,000 words** of flat size, and within 10% of a 500-row one's plus its extra chunks' references |
 | a monitor into and out of a turn | independent of the rows held; under 1 ms (D-283) |
 | the reference grid's value, cell to page, per change | **≤ 100,000 words** of flat size, independent of the bytes its segments hold |
+| one delivery pooled for N readers of a page ([03 §5](03-live-data.md#live-data-pool-page)) | **one set of binaries** in the page and every cell; each cell's words independent of N and of the rows beyond its chunks' references; the page's growth with the rows at most one table's chunk references per reader and four more, never the bytes (the per-reader copy is the monitor's, flattened by its turn's answer, until macaw_data#323) |
+| a 50,000-item value of the reference grid, cell to page, per change | **≤ 1,350,000 words** and **≤ 6,000 reductions** of the cell's send (measured 1,221,322 and 3,993, about 9.5 ms): over the 2,500-item bound's share, a measurement reported, with no projection added |
 
 A component's value crosses once per change ([02 §4](02-contained-cells.md#live-cells-proof)); one whose crossing passes its share of §1's budget keeps its drawing as binaries, as the reference grid does. `macaw_frame`'s Frame is held to §1 through this runtime by its own gates ([macaw_frame 12](https://github.com/dcoai/macaw_frame/blob/main/spec/12-performance.md)), which is where a projection of the value for render would be proposed if the crossing broke it.
 
 ```test:live-perf-boundary-rule
 a 50,000-row delivery sent to a cell copies at most 4,000 words and within 10% of a 500-row one's plus chunk references; a turn's copies are independent of the rows; the reference grid's value crosses at most 100,000 words whatever its segments' bytes
+```
+
+```test:live-perf-boundary-pool
+one delivery pooled for one and for eight readers is one set of binaries held by the page and every cell, each referencing the delivery's bytes; a cell's words are the same for every reader count and grow with the rows by at most a table's chunk references; the page grows with the rows by at most a table's chunk references per reader and four more; a 50,000-item grid value crosses at most 1,350,000 words and 6,000 reductions
 ```
 
 ## 6. Per-event work independent of the cell count {#live-perf-event-cost}

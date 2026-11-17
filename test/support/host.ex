@@ -82,9 +82,10 @@ defmodule Macaw.Live.Test.Host do
   # sleep: a running turn or a busy cell is asked again until it has answered.
   def settle(view), do: settle(view, 100_000)
 
-  defp settle(view, 0), do: raise("#{inspect(view.pid)} never settled")
+  # As settle/1, asking at most `n` times: a 50,000-item value takes longer to build.
+  def settle(view, 0), do: raise("#{inspect(view.pid)} never settled")
 
-  defp settle(view, n) do
+  def settle(view, n) do
     if ask(view, &busy?(Macaw.Live.Page.get(&1))) do
       settle(view, n - 1)
     else
