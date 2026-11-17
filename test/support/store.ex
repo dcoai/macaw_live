@@ -1,11 +1,23 @@
 defmodule Macaw.Live.Test.Store do
   @moduledoc false
-  # An asset store that needs a process (spec/01 §1, spec/06 §2): an Agent under the name
-  # the supervisor gives it, so the supervisor's sixth child is shown without the default
-  # store, which arrives with the assets (dco-tek/macaw/macaw_live#5).
+  # An asset store that needs a process (spec/01 §1, spec/06 §2.1): an Agent under the
+  # name the supervisor gives it, unbounded, so a test shows a store of the host's own.
   use Agent
 
   def start_link(opts), do: Agent.start_link(fn -> %{} end, name: Keyword.fetch!(opts, :name))
+
+  def put(arg, key, value),
+    do: Agent.update(Keyword.fetch!(arg, :name), &Map.put_new(&1, key, value))
+
+  def fetch(arg, key), do: Agent.get(Keyword.fetch!(arg, :name), &Map.fetch(&1, key))
+end
+
+defmodule Macaw.Live.Test.Unstarted do
+  @moduledoc false
+  # An asset store that needs no process and holds nothing (spec/01 §1): the supervisor
+  # starts no child for it.
+  def put(_arg, _key, _value), do: :ok
+  def fetch(_arg, _key), do: :error
 end
 
 defmodule Macaw.Live.Test.Notify do

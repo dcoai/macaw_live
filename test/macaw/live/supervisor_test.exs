@@ -18,7 +18,12 @@ defmodule Macaw.Live.SupervisorTest do
     assert Application.spec(:macaw_live, :mod) in [nil, []]
 
     start_supervised!({Live, name: a, assets: {Macaw.Live.Test.Store, []}}, id: a)
-    start_supervised!({Live, name: b, notify: {Macaw.Live.Test.Notify, nil}}, id: b)
+
+    start_supervised!(
+      {Live,
+       name: b, notify: {Macaw.Live.Test.Notify, nil}, assets: {Macaw.Live.Test.Unstarted, nil}},
+      id: b
+    )
 
     children = Supervisor.which_children(a) |> Enum.map(fn {_id, pid, _type, _mods} -> pid end)
     assert length(children) == 6

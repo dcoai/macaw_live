@@ -58,6 +58,7 @@ defmodule Macaw.Live.Test.HostLive do
   @impl true
   def render(assigns) do
     ~H"""
+    <Macaw.Live.stylesheets :if={Map.has_key?(assigns, :macaw)} macaw={@macaw} />
     <main><Macaw.Live.surface :for={name <- @names} macaw={@macaw} name={name} /></main>
     <Macaw.Live.shortcuts :if={Map.has_key?(assigns, :macaw)} macaw={@macaw} />
     <ul id="host-events"><li :for={{event, _params} <- @host_events}>{event}</li></ul>

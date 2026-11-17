@@ -33,7 +33,7 @@ defmodule Macaw.Live.Supervisor do
   @behaviors %{
     notify: {Macaw.Live.Notify, [subscribe: 2, unsubscribe: 2, broadcast: 3]},
     owners: {:via, [register_name: 2, whereis_name: 1, unregister_name: 1, send: 2]},
-    assets: {Macaw.Live.Assets.Store, []},
+    assets: {Macaw.Live.Assets.Store, [put: 3, fetch: 2]},
     proxy_cache: {Macaw.Live.Proxy.Cache, []}
   }
 
@@ -119,7 +119,7 @@ defmodule Macaw.Live.Supervisor do
         {Registry,
          keys: :unique,
          name: child(name, :registry),
-         meta: [notify: Keyword.fetch!(opts, :notify)]},
+         meta: [notify: Keyword.fetch!(opts, :notify), assets: store_arg(name, opts[:assets])]},
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
@@ -129,15 +129,27 @@ defmodule Macaw.Live.Supervisor do
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  # The asset store's process, when its module has one to start.
-  defp store(name, {module, arg}) do
-    if Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :child_spec, 1) do
-      args = if Keyword.keyword?(arg), do: arg, else: [arg: arg]
-      [Supervisor.child_spec({module, Keyword.put(args, :name, child(name, :assets))}, [])]
+  # The asset store's process, when its module has one to start, given the argument its
+  # callbacks take (its registry meta, read by `Macaw.Live.Assets`).
+  defp store(name, {module, _arg} = store) do
+    if process?(module),
+      do: [Supervisor.child_spec({module, elem(store_arg(name, store), 1)}, [])],
+      else: []
+  end
+
+  # A store's argument as its callbacks take it: a store with a process is given its
+  # options with `name: <live>.Assets`, a keyword list (`arg: arg` for another term).
+  defp store_arg(name, {module, arg}) do
+    if process?(module) do
+      args = if is_list(arg) and Keyword.keyword?(arg), do: arg, else: [arg: arg]
+      {module, Keyword.put(args, :name, child(name, :assets))}
     else
-      []
+      {module, arg}
     end
   end
+
+  defp process?(module),
+    do: Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :child_spec, 1)
 
   # The options with their defaults, or every fault at once.
   defp options(opts) do

@@ -15,9 +15,15 @@ defmodule Macaw.Live.Mounted do
   `active` entries with the viewer's preference applied and the ones it turned `off`
   (`Macaw.Live.Shortcuts`). It changes when a surface is mounted or unmounted and when the
   viewer changes the preference.
+
+  `sheets` is each mounted surface's registered stylesheets in mount order,
+  `{name, %{layout:, theme:, cells:}}`, each a path, which `Macaw.Live.stylesheets/1` links
+  (spec/06 §2.3). It changes only when a surface is mounted or unmounted.
   """
 
-  defstruct surfaces: %{}, shortcuts: %{active: [Macaw.Live.Shortcuts.help()], off: []}
+  defstruct surfaces: %{},
+            shortcuts: %{active: [Macaw.Live.Shortcuts.help()], off: []},
+            sheets: []
 
   @typedoc "One cell as the template places it."
   @type cell :: %{instance: String.t(), classes: String.t(), init: map()}
@@ -30,6 +36,7 @@ defmodule Macaw.Live.Mounted do
           shortcuts: %{
             active: [Macaw.Live.Shortcuts.entry()],
             off: [Macaw.Live.Shortcuts.entry()]
-          }
+          },
+          sheets: [{String.t(), Macaw.Live.Assets.sheets()}]
         }
 end

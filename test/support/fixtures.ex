@@ -19,7 +19,8 @@ defmodule Macaw.Live.Test.Fixtures do
         Macaw.Live.Test.Package,
         Macaw.Live.Test.ContainedPackage,
         Macaw.Live.Test.GridPackage,
-        Macaw.Live.Test.HookedPackage
+        Macaw.Live.Test.HookedPackage,
+        Macaw.Live.Test.AssetsPackage
       ])
 
   # The fixtures' sources with the reference grid's board of `n` items (spec/07 §1).
@@ -299,6 +300,11 @@ defmodule Macaw.Live.Test.Fixtures do
     do:
       Surface.build!(name, cells: [{"test.cards", name: "cards"}, {"test.atlas", name: "atlas"}])
 
+  # Three cells declaring generated stylesheets, two of them one sheet (spec/06 §2), and a
+  # built-in table, whose static sheet the page links too. Each styled cell reads its sheet
+  # back from the supervisor `live` names (`styled/2`, which mount/4 calls).
+  def surface(:styled, name), do: styled(name, "")
+
   # A component offering page-wide shortcuts (spec/05 §6), its `n` clashing with Cards'
   # unless `clash` is off.
   def surface(:keys, name),
@@ -370,12 +376,33 @@ defmodule Macaw.Live.Test.Fixtures do
     # `readers:` contained readers of the board.
     {surface, env} =
       case {Keyword.pop(env, :cells), Keyword.pop(env, :readers)} do
-        {{nil, env}, {nil, _env}} -> {surface(fixture), env}
+        {{nil, env}, {nil, _env}} -> {fixture_surface(fixture, live), env}
         {{n, env}, {nil, _env}} -> {counting(name(fixture), n), env}
         {{nil, _env}, {n, env}} -> {pooled(name(fixture), n), env}
       end
 
     {surface, env}
+  end
+
+  def styled(name, live) do
+    css = ".mw-test-#{name}{opacity:1}"
+
+    Surface.build!(name,
+      cells: [
+        {"test.styled", name: "a", settings: %{"css" => css, "live" => live}},
+        {"macaw.table", name: "t", source: "services"},
+        {"test.styled", name: "b", settings: %{"css" => css <> ".b{opacity:0}", "live" => live}},
+        {"test.styled", name: "c", settings: %{"css" => css, "live" => live}}
+      ]
+    )
+  end
+
+  defp fixture_surface(fixture, live) do
+    case fixture do
+      :styled -> styled("styled", inspect(live))
+      {:styled, name} -> styled(name, inspect(live))
+      fixture -> surface(fixture)
+    end
   end
 
   # A persistence named by an atom, as a session carries it: the URL to /host, or the session.

@@ -58,9 +58,12 @@ defmodule Macaw.Live do
   for `Url` persistence in a LiveView not mounted at the router, where no `handle_params`
   runs); validation's, unchanged; then
   `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket
-  already mounts; then `{[:shortcuts, key], {:duplicate_shortcut, key, [id, id]}}` for a key
-  two shortcuts share across the page's mounted cells (spec/05 §6). It never raises on a
-  document, a source map or an env value.
+  already mounts; then the asset store's, `{[:assets], {:store, reason}}`, or a hand-built
+  theme's name, `{[:theme, :name], {:type, :word}}` (every stylesheet of the surface's
+  layout, theme and cells is registered before its first render, spec/06 §2.1); then
+  `{[:shortcuts, key], {:duplicate_shortcut, key, [id, id]}}` for a key two shortcuts
+  share across the page's mounted cells (spec/05 §6). It never raises on a document, a
+  source map or an env value.
   """
   @spec mount(Phoenix.LiveView.Socket.t(), surface, keyword()) ::
           {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
@@ -72,6 +75,7 @@ defmodule Macaw.Live do
          {:ok, validated} <- validate(surface, env),
          {:ok, state} <- initial_state(validated, env),
          :ok <- unmounted(page, surface.name),
+         {:ok, sheets} <- Macaw.Live.Assets.register(env[:live], validated, env),
          {:ok, shortcuts} <-
            shortcuts(
              page.shortcuts,
@@ -97,7 +101,8 @@ defmodule Macaw.Live do
        |> Phoenix.Component.assign(:macaw, %{
          mounted
          | surfaces: Map.put(mounted.surfaces, name, entry),
-           shortcuts: listed(shortcuts)
+           shortcuts: listed(shortcuts),
+           sheets: mounted.sheets ++ [{name, sheets}]
        })}
     end
   end
@@ -128,6 +133,15 @@ defmodule Macaw.Live do
   """
   @spec surface(map()) :: Phoenix.LiveView.Rendered.t()
   defdelegate surface(assigns), to: Macaw.Live.Surface, as: :render
+
+  @doc """
+  The page's stylesheet links (spec/06 §2.3), `Macaw.Live.Assets.links/1`, placed once by
+  the host in its layout: attribute `macaw` (the `%Macaw.Live.Mounted{}`), required.
+
+      <Macaw.Live.stylesheets macaw={@macaw} />
+  """
+  @spec stylesheets(map()) :: Phoenix.LiveView.Rendered.t()
+  defdelegate stylesheets(assigns), to: Macaw.Live.Assets, as: :links
 
   @doc """
   The page's shortcuts dialog (spec/05 §6), `Macaw.Live.Shortcuts.dialog/1`, placed once
@@ -249,7 +263,8 @@ defmodule Macaw.Live do
        |> Phoenix.Component.assign(:macaw, %{
          mounted
          | surfaces: Map.delete(mounted.surfaces, surface),
-           shortcuts: listed(shortcuts)
+           shortcuts: listed(shortcuts),
+           sheets: List.keydelete(mounted.sheets, surface, 0)
        })}
     end
   end

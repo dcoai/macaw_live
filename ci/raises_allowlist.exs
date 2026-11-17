@@ -17,6 +17,12 @@
     reason: "start_link/1's twin: raises the faults start_link/1 answers, as an ArgumentError"
   },
   %{
+    at: {Macaw.Live.Assets.Plug, :options!, 1},
+    class: :bang,
+    reason:
+      "options/1's twin, which the plug's init/1 calls at a host's boot: raises the faults options/1 answers, as an ArgumentError"
+  },
+  %{
     at: {Macaw.Live.Hooks, :module!, 1},
     class: :bang,
     reason:
