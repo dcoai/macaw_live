@@ -478,10 +478,10 @@ defmodule Macaw.Live.Page do
     page = get(socket)
 
     with {:ok, instance} <- Macaw.State.instance(params),
-         {:ok, {surface, _cell}} <- Map.fetch(page.instances, instance),
+         {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
          held = Map.fetch!(page.surfaces, surface),
          now = Macaw.Live.Clock.now(held.env[:clock]),
-         {:ok, event} <- Macaw.State.event(held.validated, params, now),
+         {:ok, event} <- Macaw.State.event(routed(held.validated, cell), params, now),
          {:ok, socket} <- apply_event(socket, surface, event, now) do
       {:halt, socket}
     else
@@ -490,6 +490,11 @@ defmodule Macaw.Live.Page do
   end
 
   def handle_event(_event, _params, socket), do: {:cont, socket}
+
+  # The surface as `Macaw.State.event/3` reads an event of one cell: that cell alone, so
+  # reading an event costs its cell and never the surface's others (spec/07 §6). The
+  # payload names the instance, which the page routed to the cell already.
+  defp routed(validated, cell), do: %{validated | cells: Map.take(validated.cells, [cell])}
 
   @doc false
   # The runtime's `:handle_info` hook: a turn's answer and its end are the runtime's and

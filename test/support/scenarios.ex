@@ -106,6 +106,34 @@ defmodule Macaw.Live.Test.Scenarios do
     end
   end
 
+  defmodule Affected do
+    @moduledoc false
+    @behaviour Macaw.Live.Bench
+    alias Macaw.Live.Test.{Moves, Scenarios}
+
+    @impl true
+    def name, do: "07 §2 an event bound into one of 40 cells"
+    @impl true
+    def setup, do: Moves.counting(Scenarios.context(), 40)
+    @impl true
+    def measure(surface),
+      do: surface |> Moves.event("l#{Scenarios.item(1_000)}") |> Map.take([:reductions, :bytes])
+  end
+
+  defmodule EventCost do
+    @moduledoc false
+    @behaviour Macaw.Live.Bench
+    alias Macaw.Live.Test.{Moves, Scenarios}
+
+    @impl true
+    def name, do: "07 §6 an event affecting one of 400 cells"
+    @impl true
+    def setup, do: Moves.counting(Scenarios.context(), 400)
+    @impl true
+    def measure(surface),
+      do: surface |> Moves.event("l#{Scenarios.item(1_000)}") |> Map.take([:reductions, :bytes])
+  end
+
   defmodule Boundary do
     @moduledoc false
     @behaviour Macaw.Live.Bench

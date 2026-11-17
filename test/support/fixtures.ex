@@ -352,7 +352,14 @@ defmodule Macaw.Live.Test.Fixtures do
     # An engine is built here: a session carries the overrides as data.
     env = if env[:derived] == :engine, do: Keyword.put(env, :derived, engine()), else: env
 
-    {surface(fixture), env}
+    # A counting surface of `cells:` cells is built here too.
+    {surface, env} =
+      case Keyword.pop(env, :cells) do
+        {nil, env} -> {surface(fixture), env}
+        {n, env} -> {counting(name(fixture), n), env}
+      end
+
+    {surface, env}
   end
 
   # A persistence named by an atom, as a session carries it: the URL to /host, or the session.
@@ -398,5 +405,36 @@ defmodule Macaw.Live.Test.Fixtures do
       )
 
     engine
+  end
+
+  # A surface of `n` cells for the per-event costs (spec/07 §2, §3, §6): a pure counting
+  # cell whose label is bound to a state, a count whose request is bound to another, a
+  # contained counting cell and a contained value ignoring its deliveries bound to
+  # nothing, a picker setting both states, and pure counting cells with literal labels to
+  # make `n`.
+  def counting(name, n) do
+    Surface.build!(name,
+      state: %{
+        "label" => %{type: :text, initial: "zero"},
+        "agg" => %{type: :category, values: ["max", "mean"], initial: "mean"}
+      },
+      cells:
+        [
+          {"test.counting_pure", name: "bound", settings: %{"label" => {:state, "label"}}},
+          {"test.count", name: "fetched", source: "metrics", params: %{"agg" => {:state, "agg"}}},
+          {"test.counting", name: "boxed", source: "services"},
+          {"test.pieces", name: "pieces", source: "services"},
+          {"test.label",
+           name: "picker",
+           actions: [
+             %{on: "pick", set: "label", value: {:event, [:value, "label"]}},
+             %{on: "pick", set: "agg", value: {:event, [:value, "agg"]}}
+           ]}
+        ] ++
+          for(
+            i <- 1..(n - 5),
+            do: {"test.counting_pure", name: "c#{i}", settings: %{"label" => "c#{i}"}}
+          )
+    )
   end
 end

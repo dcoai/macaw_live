@@ -31,14 +31,16 @@ defmodule Macaw.Live.Bench do
             }
 
   # The scenarios `mix macaw_live.bench` runs: each joins with the step that owns it, named
-  # here, their modules in the suite's support (spec/07 §1, §4, §5; §2, §3, §6 and §7 join
-  # with dco-tek/macaw/macaw_live#3 and #4).
+  # here, their modules in the suite's support (spec/07 §1, §2, §4, §5, §6; §3's costs are
+  # nothing to measure, and §7 joins with dco-tek/macaw/macaw_live#4).
   @scenarios [
     Macaw.Live.Test.Scenarios.PickMove,
     Macaw.Live.Test.Scenarios.DataMove,
     Macaw.Live.Test.Scenarios.Own,
     Macaw.Live.Test.Scenarios.Expert,
     Macaw.Live.Test.Scenarios.Keyed,
+    Macaw.Live.Test.Scenarios.Affected,
+    Macaw.Live.Test.Scenarios.EventCost,
     Macaw.Live.Test.Scenarios.Boundary
   ]
 

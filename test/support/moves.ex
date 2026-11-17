@@ -75,6 +75,46 @@ defmodule Macaw.Live.Test.Moves do
     {ref, Macaw.Data.Source.Push.position(monitor.pools[pool_key].push)}
   end
 
+  # A counting surface of `n` cells mounted (spec/07 §2, §6), connected and settled.
+  def counting(context, n) do
+    s = "c#{System.unique_integer([:positive])}"
+    {:ok, view, _html} = Host.visit(context, [{{:counting, s}, [cells: n]}])
+    Host.settle(view)
+    %{view: view, surface: s, n: n}
+  end
+
+  # An event affecting one cell of a counting surface: the page's work from its arrival to
+  # its reply, which carries the cell's update, and the diff it sent.
+  def event(surface, label) do
+    value = %{"label" => label}
+
+    mw =
+      JSON.encode!(%{
+        "instance" => "#{surface.surface}-picker",
+        "name" => "pick",
+        "value" => value
+      })
+
+    view = surface.view
+    {:reductions, a} = Process.info(view.pid, :reductions)
+
+    {diffs, _} =
+      Diffs.during(view, fn ->
+        render_hook(view, "mw-event", %{"mw" => mw})
+        {:reductions, b} = Process.info(view.pid, :reductions)
+        send(self(), {:spent, b - a})
+        Host.settle(view)
+      end)
+
+    spent = receive do: ({:spent, n} -> n)
+
+    %{
+      reductions: %{page: spent},
+      bytes: diffs |> Enum.map(&byte_size(JSON.encode!(&1))) |> Enum.sum(),
+      components: length(Diffs.components(diffs))
+    }
+  end
+
   # One move's work per process, the diffs it sent, their bytes JSON-encoded as the socket
   # carries them, uncompressed, and the keyed entries they carry (spec/07 §0).
   defp measured(board, move) do

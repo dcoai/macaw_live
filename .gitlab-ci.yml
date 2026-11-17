@@ -118,6 +118,9 @@ test:
   extends: .elixir
   stage: test
   script:
+    # The PubSub notification test starts a second node (#17), which needs the port
+    # mapper; the image runs none until asked.
+    - epmd -daemon
     - mix test --warnings-as-errors
     # Spec, tests and code aligned: the status reads this job's run as evidence.
     - mix surfex.status

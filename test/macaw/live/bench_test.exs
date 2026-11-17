@@ -33,20 +33,27 @@ defmodule Macaw.Live.BenchTest do
   end
 
   defp harness do
-    # The scenarios of spec/07 §1, §4 and §5 (§2, §3, §6 and §7 join with
-    # dco-tek/macaw/macaw_live#3 and #4), each reporting what its section bounds.
+    # The scenarios of spec/07 §1, §2, §4, §5 and §6 (§7 joins with
+    # dco-tek/macaw/macaw_live#4), each reporting what its section bounds.
     scenarios = Bench.scenarios()
-    assert length(scenarios) == 6
+    assert length(scenarios) == 8
     results = Bench.run(scenarios, runs: 1)
     names = Enum.map(results, & &1.name)
-    for section <- ["07 §1", "07 §4", "07 §5"], do: assert(Enum.any?(names, &(&1 =~ section)))
+
+    for section <- ["07 §1", "07 §2", "07 §4", "07 §5", "07 §6"],
+        do: assert(Enum.any?(names, &(&1 =~ section)))
 
     for result <- results do
       assert Enum.sort(Map.keys(result.ms)) == [:max, :median, :min]
       assert result.reductions != %{} or result.flat != %{}
     end
 
-    moves = Enum.reject(results, &(&1.name =~ "§5"))
+    moves = Enum.filter(results, &(&1.name =~ ~r/§1|§4/))
+
+    for result <- results,
+        result.name =~ ~r/§2|§6/,
+        do: assert(Map.has_key?(result.reductions, :page) and result.bytes.max > 0)
+
     assert Enum.all?(moves, &(Map.keys(&1.reductions) |> Enum.sort() == [:cell, :page, :turn]))
     assert Enum.all?(moves, &(&1.bytes.max > 0 and Map.has_key?(&1.flat, :value)))
     report = Bench.format(results)

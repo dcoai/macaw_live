@@ -4,9 +4,10 @@ defmodule Macaw.Live.PerfTest do
   # milliseconds beside them are the bench harness's to report.
   use ExUnit.Case, async: true
 
+  import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Test.{Moves, Reports}
+  alias Macaw.Live.Test.{Diffs, Fixtures, Moves, Reports}
 
   setup :start_live
 
@@ -72,6 +73,183 @@ defmodule Macaw.Live.PerfTest do
     expert = Moves.mount(context, :grid, 480)
     assert_move(Moves.interaction(expert, 5), @expert)
     assert_move(Moves.data(expert, %{10 => 1, 20 => 1, 30 => 1}), @expert)
+  end
+
+  # -- per-event costs (spec/07 §2, §3, §6) ---------------------------------------------
+
+  defp counting(context, n, overrides \\ []) do
+    s = "e#{System.unique_integer([:positive])}"
+    mounts = [{{:counting, s}, Keyword.merge([cells: n, notify: self()], overrides)}]
+    {:ok, view, _html} = visit(context, mounts)
+    settle(view)
+    {view, s}
+  end
+
+  defp pick(view, s, value) do
+    payload = %{
+      "mw" => JSON.encode!(%{"instance" => "#{s}-picker", "name" => "pick", "value" => value})
+    }
+
+    render_hook(view, "mw-event", payload)
+  end
+
+  # Every report of `kind` (`:rendered`, `:transitioned`) for `instance` taken, counted.
+  defp reports(kind, instance, n \\ 0) do
+    receive do
+      {^kind, ^instance, _what, _pid} -> reports(kind, instance, n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  defp listen_all(view, s) do
+    for cell <- page(view).surfaces[s].order, do: Macaw.Live.Test.Reports.listen("#{s}-#{cell}")
+  end
+
+  # live-perf-affected-rule
+  @tag verifies: ["spec/07-performance.md#live-perf-affected-rule"]
+  test "on a 40-cell surface an event bound into one cell renders and proves it once and no other, and the diff holds one component; an event bound into a fetched slot renders that cell once, after its fetch answers",
+       context do
+    affected(context)
+  end
+
+  defp affected(context) do
+    {:ok, gate} = Macaw.Live.Test.Gate.start_link(self())
+    {view, s} = counting(context, 40, gate: gate)
+    listen_all(view, s)
+    cids = cids(view)
+    order = page(view).surfaces[s].order
+
+    {diffs, _} =
+      Diffs.during(view, fn ->
+        pick(view, s, %{"label" => "one"})
+        settle(view)
+      end)
+
+    # Its proof and its component: once each; no other cell rendered or transitioned.
+    assert reports(:rendered, "#{s}-bound") == 2
+
+    others =
+      for cell <- order -- ["bound"], (n = reports(:rendered, "#{s}-#{cell}")) > 0, do: {cell, n}
+
+    assert others == []
+    assert reports(:transitioned, "#{s}-boxed") == 0
+    assert Diffs.components(diffs) == [cids["#{s}-bound"]]
+
+    # Bound into a fetched slot: nothing until the fetch answers, then the cell once.
+    Macaw.Live.Test.Gate.hold(gate)
+    pick(view, s, %{"label" => "one", "agg" => "max"})
+    assert_receive {:held, "metrics"}
+    assert reports(:rendered, "#{s}-fetched") == 0
+    Macaw.Live.Test.Gate.release(gate)
+    settle(view)
+    assert reports(:rendered, "#{s}-fetched") == 2
+    for cell <- order -- ["fetched"], do: assert(reports(:rendered, "#{s}-#{cell}") == 0)
+  end
+
+  # live-perf-unchanged-rule
+  @tag verifies: ["spec/07-performance.md#live-perf-unchanged-rule"]
+  test "a pulse re-delivering equal tables to every cell of a surface produces an empty diff, no batch to a contained cell and no proof; a contained value answering unchanged copies no value; a tick with nothing due ticks no monitor",
+       context do
+    unchanged(context)
+  end
+
+  defp unchanged(context) do
+    {view, s} = counting(context, 10, debounce: 0)
+    listen_all(view, s)
+    order = page(view).surfaces[s].order
+    batches = fn -> for c <- ["boxed", "pieces"], do: cell(view, "#{s}-#{c}").run.batch end
+    before = batches.()
+
+    # Every source refetched, every table re-delivered equal: nothing proved, batched or sent.
+    {diffs, _} =
+      Diffs.during(view, fn ->
+        :ok = Macaw.Live.notify(context.live, "services")
+        :ok = Macaw.Live.notify(context.live, "metrics")
+        settle(view)
+      end)
+
+    assert [_ | _] = for({:fetched, _, _, _} <- flush(), do: :fetched)
+    assert Diffs.components(diffs) == []
+    assert batches.() == before
+    for cell <- order, do: assert(reports(:rendered, "#{s}-#{cell}") == 0)
+
+    # A value ignoring a new delivery answers unchanged: its batch taken, no value copied
+    # back, its component not updated.
+    seq = cell(view, "#{s}-pieces").seq
+    page = page(view)
+    {_key, monitor} = Enum.find(page.monitors, fn {{name, _}, _m} -> name == "services" end)
+
+    for {ref, key} <- monitor.refs do
+      position = Macaw.Data.Source.Push.position(monitor.pools[key].push)
+
+      {:ok, increment} =
+        Macaw.Data.Delivery.new([%{"t" => Fixtures.now(), "v" => 9.0, "host" => "d"}],
+          types: %{"t" => :time, "v" => :number, "host" => :category}
+        )
+
+      send(view.pid, Macaw.Data.Source.Push.increment_message(ref, position + 1, increment))
+    end
+
+    settle(view)
+    pieces = cell(view, "#{s}-pieces")
+    assert pieces.run.batch == List.last(before) + 1 and pieces.seq == seq
+
+    # A tick with nothing due ticks no monitor: ten minutes of the clock, no turn.
+    turned = page(view).turned
+    flush()
+    Macaw.Live.Clock.Manual.advance(context.clock, 600_000)
+    settle(view)
+    assert page(view).turned == turned
+    assert flush() == []
+  end
+
+  defp flush do
+    receive do
+      {:fetched, _name, _params, _now} = message -> [message | flush()]
+    after
+      0 -> []
+    end
+  end
+
+  # The bound of spec/07 §6. Measured 2026-11-17: an event affecting one cell spent about
+  # 4,100 reductions on a 10-cell surface and on a 400-cell one alike, the page's process
+  # alone (the routing, reading, applying, `affected/2`, the pulse, the proof's setup and
+  # the update), the cell's own render in its proof uncounted. Reading the event costs
+  # its cell alone: `Macaw.State.event/3` is handed the routed cell, not the surface.
+  @event 60_000
+
+  # live-perf-event-cost-rule
+  @tag verifies: ["spec/07-performance.md#live-perf-event-cost-rule"]
+  test "an event affecting one cell costs the runtime at most 60,000 reductions on a 10-cell and a 400-cell surface, the larger at most 1.1 times the smaller; the template's assigns are untouched",
+       context do
+    event_cost(context)
+  end
+
+  defp event_cost(context) do
+    costs =
+      for n <- [10, 400] do
+        {view, s} = counting(context, n)
+        mounted = ask(view, & &1.assigns.macaw)
+
+        spent =
+          for i <- 1..7 do
+            # The event's reply carries the cell's updated component: the event, the pulse,
+            # the proof's setup and the update are all spent by then.
+            {:reductions, a} = Process.info(view.pid, :reductions)
+            pick(view, s, %{"label" => "l#{i}"})
+            {:reductions, b} = Process.info(view.pid, :reductions)
+            settle(view)
+            b - a
+          end
+
+        assert ask(view, & &1.assigns.macaw) == mounted
+        spent |> Enum.sort() |> Enum.at(3)
+      end
+
+    [small, large] = costs
+    assert small <= @event and large <= @event
+    assert large <= 1.1 * small
   end
 
   # live-perf-keyed-rule
