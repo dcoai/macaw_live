@@ -1,0 +1,348 @@
+defmodule Macaw.Live.Page.Render do
+  @moduledoc false
+  # How the page builds, proves and renders its cells (spec/01 §3.2, §3.3, spec/02 §6,
+  # spec/07 §6): each named cell built by `Macaw.Surface.cell/4` at that cell's cost, in
+  # the context the client measured (spec/05 §7); proved in a process of its own, several
+  # at once, under its heap limit derived from its slots' budgets; and each whose outcome
+  # moved sent to its component, by `send_update/3` once connected or as the mounted
+  # surface's init before (spec/01 §5). A connected contained cell takes its new inputs as
+  # a batch (spec/02 §3).
+  #
+  # `Macaw.Live.Page.Mount` builds a surface's first cells with these; `Macaw.Live.Pulse`
+  # renders a surface's moved cells with `rendered/4`.
+
+  alias Macaw.Live.Page
+  alias Macaw.Live.Page.Contained
+
+  @doc false
+  # Each named cell as `Macaw.Surface.cell/4` builds it, one cell's input at that cell's
+  # cost (spec/07 §6): `{:ok, [spec]}` in the order named. A contained cell is built without
+  # its value (`values:`), which its proof or its process builds.
+  @spec specs(map(), map(), [String.t()], DateTime.t(), boolean()) ::
+          {:ok, [map()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def specs(held, fetched, names, now, contained) do
+    renv = Page.render_env(held.env, held.state, now)
+    validated = held.validated
+
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, specs} ->
+      env = if contained, do: Keyword.put(renv, :values, %{name => nil}), else: renv
+
+      case Macaw.Surface.cell(validated, name, fetched, env) do
+        {:ok, spec} -> {:cont, {:ok, [measured_context(held, name, spec) | specs]}}
+        {:error, faults} -> {:halt, {:error, faults}}
+      end
+    end)
+    |> case do
+      {:ok, specs} -> {:ok, Enum.reverse(specs)}
+      {:error, faults} -> {:error, faults}
+    end
+  end
+
+  # What the client measured, in the cell's context (spec/05 §7): its size with `measured:
+  # true`, the display's pixel ratio its hook reported, and the page's root font size. A
+  # cell the client never measured keeps its declared size.
+  defp measured_context(held, name, %{assigns: %{context: context} = assigns} = spec) do
+    context =
+      case Map.fetch(held.sizes, name) do
+        {:ok, size} -> %{context | size: size, measured: true}
+        :error -> context
+      end
+
+    context =
+      case Map.fetch(held.ratios, name) do
+        {:ok, ratio} -> %{context | ratio: ratio}
+        :error -> context
+      end
+
+    context = if held.font, do: %{context | root_font_size: held.font}, else: context
+    %{spec | assigns: %{assigns | context: context}}
+  end
+
+  @doc false
+  # The named cells of a held surface built from `fetched` at `now` and proved, each in a
+  # process of its own and several at once (spec/01 §3.3): `{:ok, [cell]}` in the order
+  # named, each with its proved assigns or its crash. The page's process builds only what
+  # runs no component code: a contained cell's value is built in its proof by
+  # `Macaw.Live.Proof.contained/4`'s path, as render/3 builds it. A pure cell whose assigns
+  # equal the ones it last tried keeps its outcome and is not proved again (spec/01 §3.3:
+  # the same assigns would fail the same way).
+  @spec proved(map(), map(), [String.t()], DateTime.t()) ::
+          {:ok, [Page.cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def proved(_held, _fetched, [], _now), do: {:ok, []}
+
+  def proved(held, fetched, names, now) do
+    validated = held.validated
+    {contained, pure} = Enum.split_with(names, &contained?(validated, &1))
+
+    with {:ok, pure_specs} <- specs(held, fetched, pure, now, false),
+         {:ok, contained_specs} <- specs(held, fetched, contained, now, true) do
+      {tried, untried} =
+        Enum.split_with(pure_specs, fn spec ->
+          case Map.fetch(held.cells, spec.name) do
+            {:ok, cell} -> cell.assigns == spec.assigns
+            :error -> false
+          end
+        end)
+
+      proofs =
+        Enum.map(untried, &{&1.name, thunk(&1), proof_opts(held, &1.name)}) ++
+          Enum.map(contained_specs, fn spec ->
+            inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
+            {spec.name, contained_thunk(held, spec, inputs), proof_opts(held, spec.name)}
+          end)
+
+      outcomes = proofs |> Macaw.Live.Proof.many(tasks(held.env)) |> Map.new()
+
+      built =
+        Map.new(tried, &{&1.name, Map.fetch!(held.cells, &1.name)})
+        |> Map.merge(
+          Map.new(untried, &{&1.name, outcome(held, &1, Map.fetch!(outcomes, &1.name))})
+        )
+        |> Map.merge(
+          Map.new(contained_specs, fn spec ->
+            inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
+            cell = outcome(held, spec, Map.fetch!(outcomes, spec.name))
+            {spec.name, %{cell | run: Contained.run(inputs)}}
+          end)
+        )
+
+      {:ok, Enum.map(names, &Map.fetch!(built, &1))}
+    end
+  end
+
+  @doc false
+  # Whether a surface's named cell is contained, its value built in a process of its own.
+  @spec contained?(Macaw.Surface.Validated.t(), String.t()) :: boolean()
+  def contained?(validated, name),
+    do: Map.fetch!(validated.cells, name).declarations.isolation == :contained
+
+  # A pure cell's proof renders its assigns; a contained cell's builds its value by
+  # render/3's path and renders it, answering the assigns it rendered.
+  defp thunk(spec) do
+    fn ->
+      spec.module.render(spec.kind, spec.assigns) |> Phoenix.HTML.Safe.to_iodata()
+      spec.assigns
+    end
+  end
+
+  defp contained_thunk(held, spec, inputs) do
+    work =
+      Macaw.Live.Proof.contained_thunk(spec.module, spec.kind, %{
+        settings: Map.fetch!(held.validated.cells, spec.name).settings,
+        context: spec.assigns.context,
+        deliveries: inputs.deliveries,
+        bound: Contained.first(inputs).bound,
+        size: inputs.size,
+        assigns: inputs.assigns
+      })
+
+    fn ->
+      {value, _iodata} = work.()
+      Map.put(spec.assigns, :value, value)
+    end
+  end
+
+  @doc false
+  # A cell as the page holds it from its spec and its proof's outcome, keeping the sequence
+  # its component last took.
+  @spec outcome(map(), map(), {:ok, map()} | {:crashed, term()}) :: Page.cell()
+  def outcome(held, spec, outcome) do
+    {assigns, drawn} =
+      case outcome do
+        {:ok, assigns} -> {assigns, :ok}
+        {:crashed, reason} -> {spec.assigns, {:crashed, reason}}
+      end
+
+    previous = Map.get(held.cells, spec.name)
+
+    %{
+      name: spec.name,
+      instance: spec.instance,
+      module: spec.module,
+      kind: spec.kind,
+      classes: spec.classes,
+      assigns: assigns,
+      drawn: drawn,
+      seq: if(previous, do: previous.seq, else: 0),
+      pending: nil,
+      pid: nil,
+      restarts: 0,
+      run: nil
+    }
+  end
+
+  defp tasks(env), do: Macaw.Live.Supervisor.child(Keyword.fetch!(env, :live), :tasks)
+
+  # A cell's proof bounds: the env's, its heap the derivation over its slots' budgets
+  # (spec/02 §6).
+  defp proof_opts(held, name) do
+    env = held.env
+
+    [
+      timeout: env[:render_timeout],
+      reductions: env[:render_reductions],
+      heap: limit(held, name)
+    ]
+  end
+
+  @doc false
+  # A cell's heap limit, derived from its slots' budgets (spec/02 §6).
+  @spec limit(map(), String.t()) :: pos_integer()
+  def limit(held, name) do
+    env = held.env
+    budgets = for reader <- Map.get(held.readers, name, []), do: budget(reader)
+    Macaw.Live.Cell.limit(budgets, env[:ceiling], env[:max_heap])
+  end
+
+  defp budget(%{reader: {kind, _name, request}}) when kind in [:source, :derived],
+    do: request.budget
+
+  defp budget(_reader), do: 0
+
+  @doc false
+  # Each contained cell's heap limit derived again from the surface's readers (spec/02 §6),
+  # after its budgets moved: a raised limit set at once, a lowered one at the next start.
+  @spec limits(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def limits(socket, surface) do
+    held = Map.fetch!(Page.get(socket).surfaces, surface)
+    limits(socket, surface, held.order)
+  end
+
+  # The named cells' limits alone, so an event costs the cells it moves (spec/07 §6).
+  @doc false
+  @spec limits(Phoenix.LiveView.Socket.t(), String.t(), [String.t()]) ::
+          Phoenix.LiveView.Socket.t()
+  def limits(socket, surface, names) do
+    page = Page.get(socket)
+    held = Map.fetch!(page.surfaces, surface)
+
+    cells =
+      Enum.reduce(names, held.cells, fn name, cells ->
+        case Map.fetch(cells, name) do
+          {:ok, %{run: %{limit: limit}} = cell} when is_integer(limit) ->
+            Map.put(cells, name, Contained.limit(cell, limit(held, name)))
+
+          _other ->
+            cells
+        end
+      end)
+
+    Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, %{held | cells: cells})})
+  end
+
+  @doc false
+  # The named cells of a surface rendered at the page's now with their deliveries as held,
+  # `fetched` replacing those just answered, each proved, and each whose outcome moved sent
+  # to its component with the next sequence, in reading order (spec/01 §3.2, §5).
+  @spec rendered(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], map()) ::
+          Phoenix.LiveView.Socket.t()
+  def rendered(socket, _surface, [], _fetched), do: socket
+
+  def rendered(socket, surface, names, fetched) do
+    page = Page.get(socket)
+    held = Map.fetch!(page.surfaces, surface)
+    names = names |> Enum.uniq() |> Enum.sort_by(&Map.fetch!(held.positions, &1))
+
+    # Only the named cells' entries are read: the rest of the surface costs nothing here
+    # (spec/07 §6).
+    fetched =
+      Map.new(names, fn name ->
+        {name, Map.get_lazy(fetched, name, fn -> held_entry(Map.fetch!(held.cells, name)) end)}
+      end)
+
+    {processes, rest} =
+      if Phoenix.LiveView.connected?(socket),
+        do: Enum.split_with(names, &contained?(held.validated, &1)),
+        else: {[], names}
+
+    with {:ok, cells} <- proved(held, fetched, rest, page.now),
+         {:ok, specs} <- specs(held, fetched, processes, page.now, true) do
+      connected? = Page.live?(socket)
+
+      {cells, socket} =
+        Enum.map_reduce(cells, socket, &updated(&1, &2, held, surface, connected?))
+
+      # A connected contained cell takes its new inputs as a batch (spec/02 §3).
+      batched =
+        Enum.map(specs, fn spec ->
+          inputs =
+            Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
+
+          Contained.put(Map.fetch!(held.cells, spec.name), inputs, held)
+        end)
+
+      held = %{held | cells: Map.merge(held.cells, Map.new(cells ++ batched, &{&1.name, &1}))}
+      Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+    else
+      {:error, _faults} -> socket
+    end
+  end
+
+  # What a cell holds of its last fetch: a pure cell's deliveries are its assigns', a
+  # contained cell's its latest inputs'.
+  @doc false
+  @spec held_entry(Page.cell()) :: map()
+  def held_entry(%{run: %{inputs: inputs}}),
+    do: %{deliveries: inputs.deliveries, drawn: inputs.assigns.drawn}
+
+  def held_entry(cell), do: %{deliveries: cell.assigns.deliveries, drawn: cell.assigns.drawn}
+
+  # A cell's new outcome reaches its component only when it moved: connected, by
+  # send_update/3 with the next sequence; before the socket connects, as the mounted
+  # surface's init, which the first render reads.
+  defp updated(cell, socket, held, surface, connected?) do
+    old = Map.fetch!(held.cells, cell.name)
+
+    cond do
+      cell.assigns == old.assigns and cell.drawn == old.drawn ->
+        {old, socket}
+
+      connected? ->
+        cell = %{cell | seq: old.seq + 1}
+
+        Phoenix.LiveView.send_update(Macaw.Live.CellComponent,
+          id: cell.instance,
+          update: %{
+            module: cell.module,
+            kind: cell.kind,
+            assigns: cell.assigns,
+            seq: cell.seq,
+            drawn: cell.drawn
+          }
+        )
+
+        {cell, socket}
+
+      true ->
+        {cell, remounted(socket, surface, cell)}
+    end
+  end
+
+  defp remounted(socket, surface, cell) do
+    mounted = socket.assigns.macaw
+    entry = Map.fetch!(mounted.surfaces, surface)
+
+    cells =
+      Enum.map(entry.cells, fn
+        %{instance: instance} = placed when instance == cell.instance ->
+          %{
+            placed
+            | init: %{
+                module: cell.module,
+                kind: cell.kind,
+                assigns: cell.assigns,
+                seq: cell.seq,
+                drawn: cell.drawn
+              }
+          }
+
+        placed ->
+          placed
+      end)
+
+    Phoenix.Component.assign(socket, :macaw, %{
+      mounted
+      | surfaces: Map.put(mounted.surfaces, surface, %{entry | cells: cells})
+    })
+  end
+end

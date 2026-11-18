@@ -1,0 +1,138 @@
+defmodule Macaw.Live.Page.Mount do
+  @moduledoc false
+  # A surface's mount into the page (spec/01 §2 step 4, §3.3, spec/02 §1, spec/03 §9): the
+  # surface fetched once at its mount's now, its readers and chrome, and every cell built.
+  # Before the socket connects every cell is proved; connected, its readers join the page's
+  # monitors, their first turns run and the mount waits up to `first_wait:` for them, each
+  # contained cell's process is started on its inputs and drawn `loading` until it answers.
+  # The page's live settings are taken from its first mount, and a surface's derived
+  # sources' engine is held by the page (spec/03 §3 stage 4).
+  #
+  # The cells are built and proved by `Macaw.Live.Page.Render`.
+
+  alias Macaw.Live.{Data, Page, Pulse, Turn}
+  alias Macaw.Live.Page.{Contained, Render}
+
+  @doc false
+  # A surface fetched once with `Macaw.Surface.fetch/2` at `now`, its readers and chrome,
+  # and every cell built (spec/01 §2 step 4, §3.3): `{:ok, surface, chrome}`. Before the
+  # socket connects every cell is proved; connected, each contained cell's process is
+  # started with its inputs as its first batch and drawn `loading` until it answers
+  # (spec/02 §1, spec/03 §9). Connected, its readers join the page's monitors, their first
+  # turns run, and the mount waits up to `first_wait:` for them: what answered is built
+  # with its data, what didn't is drawn `loading` and rendered when it answers.
+  @spec build(Page.t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
+          {:ok, Page.t(), map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def build(page, validated, state, env, now) do
+    fetch_env = Page.fetch_env(env, state, now)
+
+    with {:ok, readers} <- Macaw.Surface.readers(validated, fetch_env),
+         {:ok, chrome} <- Macaw.Surface.chrome(validated, Page.render_env(env, state, now)) do
+      held = %{
+        validated: validated,
+        state: state,
+        env: env,
+        readers: Data.by_cell(readers),
+        order: validated.order,
+        positions: validated.order |> Enum.with_index() |> Map.new(),
+        cells: %{},
+        now: now,
+        derived: Macaw.Live.Env.derived(env),
+        sizes: %{},
+        ratios: %{},
+        font: nil
+      }
+
+      {page, fetched} =
+        if env[:mode] == :live,
+          do: first(page, held, now),
+          else: {page, Macaw.Surface.fetch(validated, fetch_env)}
+
+      with {:ok, held, chrome} <- built(held, fetched, chrome, now) do
+        {:ok, page, held, chrome}
+      end
+    end
+  end
+
+  # A connected surface's first data (spec/03 §9): its readers in the page's monitors,
+  # each monitor ticked in a turn, waited for up to `first_wait:`.
+  defp first(page, held, now) do
+    page = %{configured(page, held.env) | now: now}
+    name = held.validated.surface.name
+    # Held here already, so the page reads its readers while it waits; mount/3 puts it.
+    page = %{page | surfaces: Map.put(page.surfaces, name, held)}
+    {page, keys} = Data.join(page, name, held, held.order)
+    {page, engine_keys} = engine(page, name, held)
+    keys = MapSet.union(keys, engine_keys)
+    deadline = Turn.deadline(page, held.env[:first_wait])
+    page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
+    page = Turn.await(page, MapSet.to_list(keys), deadline)
+    page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
+    page = page |> Pulse.early() |> Pulse.shown_engine(name) |> Pulse.topics()
+    {page, Data.entries(page, held, held.order)}
+  end
+
+  # A surface's derived sources' engine held by the page (spec/03 §3 stage 4), and its
+  # readers of the sources it reads put in their monitors.
+  defp engine(page, name, held) do
+    case held.env[:derived] do
+      nil ->
+        {page, MapSet.new()}
+
+      engine ->
+        derived = %{
+          engine: engine,
+          outputs: Macaw.Data.Derived.Engine.outputs(engine),
+          status: Macaw.Data.Derived.Engine.status(engine),
+          timer: nil
+        }
+
+        Data.join_engine(%{page | derived: Map.put(page.derived, name, derived)}, name, held)
+    end
+  end
+
+  # The page's live settings, taken from its first mount.
+  defp configured(%Page{config: []} = page, env),
+    do: %{page | config: Keyword.take(env, [:live, :clock, :tick, :timeout, :debounce])}
+
+  defp configured(page, _env), do: page
+
+  # Every cell built from its entry: before the socket connects, every cell proved;
+  # connected, each contained cell's process started and the rest proved.
+  defp built(held, fetched, chrome, now) do
+    validated = held.validated
+
+    {processes, rest} =
+      if held.env[:mode] == :live,
+        do: Enum.split_with(validated.order, &Render.contained?(validated, &1)),
+        else: {[], validated.order}
+
+    with {:ok, proved} <- Render.proved(held, fetched, rest, now),
+         {:ok, started} <- started(held, fetched, processes, now) do
+      cells = Map.new(proved ++ started, &{&1.name, &1})
+      {:ok, %{held | cells: cells}, chrome}
+    end
+  end
+
+  # The named contained cells of a connected mount, each with its process started on its
+  # inputs and drawn `loading` until its first proved value (spec/02 §1).
+  defp started(_held, _fetched, [], _now), do: {:ok, []}
+
+  defp started(held, fetched, names, now) do
+    with {:ok, specs} <- Render.specs(held, fetched, names, now, true) do
+      {:ok,
+       Enum.map(specs, fn spec ->
+         inputs =
+           Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
+
+         cell = %{
+           Render.outcome(held, spec, {:ok, spec.assigns})
+           | drawn: :loading,
+             run: Contained.run(inputs)
+         }
+
+         Contained.start(cell, held, Render.limit(held, spec.name))
+       end)}
+    end
+  end
+end

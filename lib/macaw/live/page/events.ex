@@ -1,0 +1,292 @@
+defmodule Macaw.Live.Page.Events do
+  @moduledoc false
+  # The page's events (spec/01 §5, spec/05 §6, §7, §9.4): the runtime's own client events
+  # `Macaw.Live.Page.handle_event/3` routes here, each read as untrusted input and dropped
+  # when it can't be read, never a raise; an event applied to a mounted surface by §5's
+  # path, the scopes the page holds applied and the rest forwarded to their owners (spec/04
+  # §5), the change persisted and pulsed; a hook's request to a contained value and a
+  # client's ask for segments; the client's measured sizes, pixel ratios and root font
+  # size (spec/03 §10); and the URL a visit arrived with restored into the surfaces
+  # persisted in it.
+
+  alias Macaw.Live.{Page, Pulse}
+  alias Macaw.Live.Page.{Contained, Edges, Mirrors, Scopes}
+
+  # The scopes the page's `persistence:` carries: `:session` and `:viewer` state go through
+  # their own carriers, the visit's and the viewer's (spec/04 §5), never into a URL.
+  @carried [:surface, :page, :region, :shared]
+
+  @doc false
+  # `"mw-event"` (spec/01 §5): routed by the instance the payload names, read at the page's
+  # now; an instance this page doesn't hold, a payload that can't be read and an event the
+  # state refuses are dropped, changing nothing (the payload is the viewer's).
+  @spec event(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
+  def event(socket, params) do
+    page = Page.get(socket)
+
+    with {:ok, instance} <- Macaw.State.instance(params),
+         {:ok, {surface, _cell}} <- Map.fetch(page.instances, instance),
+         held = Map.fetch!(page.surfaces, surface),
+         now = Macaw.Live.Clock.now(held.env[:clock]),
+         {:ok, event} <- Macaw.State.event(held.validated, params, now),
+         {:ok, socket} <- apply_event(socket, surface, event, now) do
+      socket
+    else
+      _dropped -> socket
+    end
+  end
+
+  @doc false
+  # `"mw-size"` (spec/05 §7): the root font size and each instance's measured size.
+  @spec sized(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
+  def sized(socket, params) do
+    read = Macaw.Live.Client.sizes(socket, params)
+    socket = if read.font, do: font(socket, read.font), else: socket
+
+    Enum.reduce(read.sizes, socket, fn {instance, size, ratio}, socket ->
+      measured(socket, instance, size, ratio)
+    end)
+  end
+
+  @doc false
+  # `"mw-request"` (spec/05 §7, §9.4): a hook's request, or the client's ask for segments.
+  @spec requested(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
+  def requested(socket, params) do
+    case Macaw.Live.Client.request(socket, params) do
+      {:ok, {instance, "mw:segments", %{token: token, keys: keys}}} ->
+        resend(socket, instance, token, keys)
+
+      {:ok, {instance, name, payload}} ->
+        request(socket, instance, name, payload)
+
+      :error ->
+        socket
+    end
+  end
+
+  @doc false
+  # `"mw-shortcut"` (spec/05 §6): the viewer's rebinding of a shortcut, kept in their
+  # preference and listed again.
+  @spec shortcut(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
+  def shortcut(socket, params) do
+    page = Page.get(socket)
+    held = page.shortcuts
+
+    with {:ok, {id, key}} <- Macaw.Live.Client.shortcut(params),
+         %Macaw.Live.Shortcuts{} = registry <- held.registry,
+         {:ok, preference} <- Macaw.Live.Shortcuts.change(registry, held.preference, id, key) do
+      shortcuts = %{held | preference: preference}
+      mounted = socket.assigns.macaw
+
+      socket
+      |> Page.put(%{page | shortcuts: shortcuts})
+      |> Phoenix.Component.assign(:macaw, %{mounted | shortcuts: Macaw.Live.listed(shortcuts)})
+    else
+      _dropped -> socket
+    end
+  end
+
+  @doc false
+  # A hook's request to an instance's contained value (spec/05 §7): passed to its cell in
+  # its next batch, after the batch's other inputs and before its tick. The page reads the
+  # wire (`"mw-request"`, dco-tek/macaw/macaw_live#4) and calls this with what it took; an
+  # instance it doesn't hold, or a pure one, takes nothing.
+  @spec request(Phoenix.LiveView.Socket.t(), String.t(), String.t(), term()) ::
+          Phoenix.LiveView.Socket.t()
+  def request(socket, instance, name, payload) do
+    page = Page.get(socket)
+
+    Page.put(
+      socket,
+      Page.with_cell(page, instance, fn
+        %{run: %{}} = cell, held -> Contained.request(cell, name, payload, held)
+        cell, _held -> cell
+      end)
+    )
+  end
+
+  @doc false
+  # The client's ask for segments of a drawing it holds only the keys of (spec/05 §9.4):
+  # re-sent on the page's stream, or rendered as base64 in the cell's markup without one.
+  @spec resend(Phoenix.LiveView.Socket.t(), String.t(), String.t(), [String.t()]) ::
+          Phoenix.LiveView.Socket.t()
+  def resend(socket, instance, token, keys) do
+    page = Page.get(socket)
+    channel = Page.channel(page)
+
+    Page.put(
+      socket,
+      Page.with_cell(page, instance, fn cell, _held ->
+        Contained.resend(cell, token, keys, channel)
+      end)
+    )
+  end
+
+  @doc false
+  # A cell's measured size from the client (spec/03 §10, spec/05 §7), and the display's
+  # pixel ratio when its hook reported one: set in the cell's context with `measured:
+  # true`, its readers' budgets recomputed at it, each moved one asked of its monitor (a
+  # budget-honoring source fetching again, another finished from its holding, a narrower
+  # one reduced without a fetch), clamped to the ceiling, a contained cell's heap limit
+  # raised at once, and the cell rendered again: a pure cell's render, a contained cell's
+  # `size/2`. An instance the page doesn't hold, a size that isn't two positive numbers,
+  # and a size and ratio equal to the ones it holds change nothing.
+  @spec measured(Phoenix.LiveView.Socket.t(), String.t(), term(), number() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def measured(socket, instance, size, ratio \\ nil)
+
+  def measured(socket, instance, {width, height} = size, ratio)
+      when is_number(width) and width > 0 and is_number(height) and height > 0 do
+    page = Page.get(socket)
+
+    with {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
+         held = Map.fetch!(page.surfaces, surface),
+         ratios =
+           if(is_number(ratio) and ratio > 0,
+             do: Map.put(held.ratios, cell, ratio),
+             else: held.ratios
+           ),
+         true <- Map.get(held.sizes, cell) != size or ratios != held.ratios do
+      held = %{held | sizes: Map.put(held.sizes, cell, size), ratios: ratios}
+      socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+      Pulse.ask(socket, surface, [cell])
+    else
+      _unchanged -> socket
+    end
+  end
+
+  def measured(socket, _instance, _size, _ratio), do: socket
+
+  @doc false
+  # The page's root font size from the client (spec/05 §7): set in every cell's context,
+  # each surface whose font it changes rendered again.
+  @spec font(Phoenix.LiveView.Socket.t(), number()) :: Phoenix.LiveView.Socket.t()
+  def font(socket, px) when is_number(px) and px > 0 do
+    page = Page.get(socket)
+
+    Enum.reduce(page.surfaces, socket, fn {surface, held}, socket ->
+      if held.font == px do
+        socket
+      else
+        page = Page.get(socket)
+        held = %{Map.fetch!(page.surfaces, surface) | font: px}
+        socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+        Pulse.ask(socket, surface, held.order)
+      end
+    end)
+  end
+
+  @doc false
+  # The params a visit arrived with kept, as persistence writes into them, and each
+  # surface persisted in the URL restoring its state from them; marked done, so the page
+  # is live after its first params (`Macaw.Live.Page.live?/1`).
+  @spec params(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def params(socket, params) do
+    page = %{Page.get(socket) | params: params}
+    socket = Page.put(socket, page)
+
+    socket =
+      Enum.reduce(page.surfaces, socket, fn {name, held}, socket ->
+        if Keyword.get(held.env[:persistence] || [], :module) == Macaw.State.Persistence.Url,
+          do: restored(socket, name, held, params),
+          else: socket
+      end)
+
+    Page.put(socket, %{Page.get(socket) | params_done: true})
+  end
+
+  defp restored(socket, name, held, params) do
+    {state, _dropped} =
+      Macaw.Live.Scopes.restore(held.state, @carried, Macaw.State.Persistence.Url, params)
+
+    changed =
+      for {key, value} <- state.values, Map.get(held.state.values, key) != value, do: key
+
+    case changed do
+      [] ->
+        socket
+
+      changed ->
+        page = Page.get(socket)
+
+        socket =
+          Page.put(socket, %{
+            page
+            | surfaces: Map.put(page.surfaces, name, %{held | state: state})
+          })
+
+        Pulse.event(socket, name, Enum.sort(changed), Macaw.Live.Clock.now(held.env[:clock]))
+    end
+  end
+
+  @doc false
+  # An event applied to a mounted surface by §5's path from its step 3 (spec/01 §5): the
+  # state's change, persisted, and its pulse. `{:ok, socket}`, or the state's faults with
+  # nothing changed. A change of nothing stops here: nothing is fetched, rendered or sent.
+  @spec apply_event(Phoenix.LiveView.Socket.t(), String.t(), Macaw.Data.Event.t(), DateTime.t()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def apply_event(socket, surface, event, now) do
+    page = Page.get(socket)
+    held = Map.fetch!(page.surfaces, surface)
+
+    # The scopes this process holds (spec/04 §5): a :shared state is its owner's (§4) and
+    # a :session state the visit's, the event sent to each, applied in its arrival order
+    # and carried back as an edge, so no page applies their writes itself.
+    case Macaw.State.apply(held.state, event, scopes: Macaw.Live.Scopes.held(Edges.role(page))) do
+      {:ok, _state, []} ->
+        :ok = Mirrors.forward(page, surface, event)
+        :ok = Scopes.forward(page, surface, event)
+        {:ok, socket}
+
+      {:ok, state, changed} ->
+        :ok = Mirrors.forward(page, surface, event)
+        :ok = Scopes.forward(page, surface, event)
+        held = %{held | state: state}
+        socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+
+        {:ok,
+         socket
+         |> persisted(surface, held)
+         |> Scopes.changed(surface, changed, now)
+         |> Pulse.event(surface, changed, now)}
+
+      {:error, faults} ->
+        {:error, faults}
+    end
+  end
+
+  # The changed state written to the host's persistence (spec/01 §5 step 4): the URL through
+  # push_patch to the host's path, a session handed to the host, which alone can write it.
+  defp persisted(socket, surface, held) do
+    case held.env[:persistence] do
+      nil ->
+        socket
+
+      persistence ->
+        case Keyword.fetch!(persistence, :module) do
+          Macaw.State.Persistence.Url ->
+            params =
+              Macaw.Live.Scopes.persist(
+                held.state,
+                @carried,
+                Macaw.State.Persistence.Url,
+                Page.get(socket).params
+              )
+
+            Phoenix.LiveView.push_patch(socket, to: Keyword.fetch!(persistence, :to).(params))
+
+          Macaw.State.Persistence.None ->
+            socket
+
+          module ->
+            send(
+              self(),
+              {:macaw_live, :session, surface,
+               Macaw.Live.Scopes.persist(held.state, @carried, module, %{})}
+            )
+
+            socket
+        end
+    end
+  end
+end

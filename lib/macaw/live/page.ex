@@ -31,6 +31,12 @@ defmodule Macaw.Live.Page do
 
   **It holds no copy of a value another place holds:** a state's values are its
   `Macaw.State`'s, a delivery is its monitor's or, once proved, its cell's assigns'.
+
+  This module holds the value and the runtime's LiveView hooks, routing each message to
+  its concern: a surface's mount (Page.Mount), its cells built, proved and rendered
+  (Page.Render), the runtime's events (Page.Events), its contained cells (Page.Contained),
+  its pools (Page.Pools), its `:shared` owners (Page.Mirrors), its scopes past `:surface`
+  (Page.Scopes) and its place in the page DAG across processes (Page.Edges).
   """
 
   defstruct surfaces: %{},
@@ -135,12 +141,8 @@ defmodule Macaw.Live.Page do
 
   @key :macaw_live
 
-  # The scopes the page's `persistence:` carries: `:session` and `:viewer` state go through
-  # their own carriers, the visit's and the viewer's (spec/04 §5), never into a URL.
-  @carried [:surface, :page, :region, :shared]
-
-  alias Macaw.Live.{Data, Pulse, Turn}
-  alias Macaw.Live.Page.{Contained, Edges, Mirrors, Pools, Scopes}
+  alias Macaw.Live.{Data, Pulse}
+  alias Macaw.Live.Page.{Contained, Edges, Events, Mirrors, Mount, Pools, Render, Scopes}
 
   @doc false
   # The page a socket holds, or `nil` for one the runtime never mounted.
@@ -203,168 +205,8 @@ defmodule Macaw.Live.Page do
   end
 
   @doc false
-  # A surface fetched once with `Macaw.Surface.fetch/2` at `now`, its readers and chrome,
-  # and every cell built (spec/01 §2 step 4, §3.3): `{:ok, surface, chrome}`. Before the
-  # socket connects every cell is proved; connected, each contained cell's process is
-  # started with its inputs as its first batch and drawn `loading` until it answers
-  # (spec/02 §1, spec/03 §9). Connected, its readers join the page's monitors, their first
-  # turns run, and the mount waits up to `first_wait:` for them: what answered is built
-  # with its data, what didn't is drawn `loading` and rendered when it answers.
-  @spec build(t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
-          {:ok, t(), map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def build(page, validated, state, env, now) do
-    fetch_env = fetch_env(env, state, now)
-
-    with {:ok, readers} <- Macaw.Surface.readers(validated, fetch_env),
-         {:ok, chrome} <- Macaw.Surface.chrome(validated, render_env(env, state, now)) do
-      held = %{
-        validated: validated,
-        state: state,
-        env: env,
-        readers: Data.by_cell(readers),
-        order: validated.order,
-        positions: validated.order |> Enum.with_index() |> Map.new(),
-        cells: %{},
-        now: now,
-        derived: Macaw.Live.Env.derived(env),
-        sizes: %{},
-        ratios: %{},
-        font: nil
-      }
-
-      {page, fetched} =
-        if env[:mode] == :live,
-          do: first(page, held, now),
-          else: {page, Macaw.Surface.fetch(validated, fetch_env)}
-
-      with {:ok, held, chrome} <- built(held, fetched, chrome, now) do
-        {:ok, page, held, chrome}
-      end
-    end
-  end
-
-  # A connected surface's first data (spec/03 §9): its readers in the page's monitors,
-  # each monitor ticked in a turn, waited for up to `first_wait:`.
-  defp first(page, held, now) do
-    page = %{configured(page, held.env) | now: now}
-    name = held.validated.surface.name
-    # Held here already, so the page reads its readers while it waits; mount/3 puts it.
-    page = %{page | surfaces: Map.put(page.surfaces, name, held)}
-    {page, keys} = Data.join(page, name, held, held.order)
-    {page, engine_keys} = engine(page, name, held)
-    keys = MapSet.union(keys, engine_keys)
-    deadline = Turn.deadline(page, held.env[:first_wait])
-    page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
-    page = Turn.await(page, MapSet.to_list(keys), deadline)
-    page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
-    page = page |> Pulse.early() |> Pulse.shown_engine(name) |> Pulse.topics()
-    {page, Data.entries(page, held, held.order)}
-  end
-
-  # A surface's derived sources' engine held by the page (spec/03 §3 stage 4), and its
-  # readers of the sources it reads put in their monitors.
-  defp engine(page, name, held) do
-    case held.env[:derived] do
-      nil ->
-        {page, MapSet.new()}
-
-      engine ->
-        derived = %{
-          engine: engine,
-          outputs: Macaw.Data.Derived.Engine.outputs(engine),
-          status: Macaw.Data.Derived.Engine.status(engine),
-          timer: nil
-        }
-
-        Data.join_engine(%{page | derived: Map.put(page.derived, name, derived)}, name, held)
-    end
-  end
-
-  # The page's live settings, taken from its first mount.
-  defp configured(%__MODULE__{config: []} = page, env),
-    do: %{page | config: Keyword.take(env, [:live, :clock, :tick, :timeout, :debounce])}
-
-  defp configured(page, _env), do: page
-
-  # Every cell built from its entry: before the socket connects, every cell proved;
-  # connected, each contained cell's process started and the rest proved.
-  defp built(held, fetched, chrome, now) do
-    validated = held.validated
-
-    {processes, rest} =
-      if held.env[:mode] == :live,
-        do: Enum.split_with(validated.order, &contained?(validated, &1)),
-        else: {[], validated.order}
-
-    with {:ok, proved} <- proved(held, fetched, rest, now),
-         {:ok, started} <- started(held, fetched, processes, now) do
-      cells = Map.new(proved ++ started, &{&1.name, &1})
-      {:ok, %{held | cells: cells}, chrome}
-    end
-  end
-
-  # The named contained cells of a connected mount, each with its process started on its
-  # inputs and drawn `loading` until its first proved value (spec/02 §1).
-  defp started(_held, _fetched, [], _now), do: {:ok, []}
-
-  defp started(held, fetched, names, now) do
-    with {:ok, specs} <- specs(held, fetched, names, now, true) do
-      {:ok,
-       Enum.map(specs, fn spec ->
-         inputs =
-           Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
-
-         cell = %{
-           outcome(held, spec, {:ok, spec.assigns})
-           | drawn: :loading,
-             run: Contained.run(inputs)
-         }
-
-         Contained.start(cell, held, limit(held, spec.name))
-       end)}
-    end
-  end
-
-  # Each named cell as `Macaw.Surface.cell/4` builds it, one cell's input at that cell's
-  # cost (spec/07 §6): `{:ok, [spec]}` in the order named. A contained cell is built without
-  # its value (`values:`), which its proof or its process builds.
-  defp specs(held, fetched, names, now, contained) do
-    renv = render_env(held.env, held.state, now)
-    validated = held.validated
-
-    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, specs} ->
-      env = if contained, do: Keyword.put(renv, :values, %{name => nil}), else: renv
-
-      case Macaw.Surface.cell(validated, name, fetched, env) do
-        {:ok, spec} -> {:cont, {:ok, [measured_context(held, name, spec) | specs]}}
-        {:error, faults} -> {:halt, {:error, faults}}
-      end
-    end)
-    |> case do
-      {:ok, specs} -> {:ok, Enum.reverse(specs)}
-      {:error, faults} -> {:error, faults}
-    end
-  end
-
-  # What the client measured, in the cell's context (spec/05 §7): its size with `measured:
-  # true`, the display's pixel ratio its hook reported, and the page's root font size. A
-  # cell the client never measured keeps its declared size.
-  defp measured_context(held, name, %{assigns: %{context: context} = assigns} = spec) do
-    context =
-      case Map.fetch(held.sizes, name) do
-        {:ok, size} -> %{context | size: size, measured: true}
-        :error -> context
-      end
-
-    context =
-      case Map.fetch(held.ratios, name) do
-        {:ok, ratio} -> %{context | ratio: ratio}
-        :error -> context
-      end
-
-    context = if held.font, do: %{context | root_font_size: held.font}, else: context
-    %{spec | assigns: %{assigns | context: context}}
-  end
+  # A surface's mount: `Macaw.Live.Page.Mount.build/5`.
+  defdelegate build(page, validated, state, env, now), to: Mount
 
   @doc false
   # What fetch/2 and readers/2 read of a mounted surface's env.
@@ -390,204 +232,20 @@ defmodule Macaw.Live.Page do
   end
 
   @doc false
-  # The named cells of a held surface built from `fetched` at `now` and proved, each in a
-  # process of its own and several at once (spec/01 §3.3): `{:ok, [cell]}` in the order
-  # named, each with its proved assigns or its crash. The page's process builds only what
-  # runs no component code: a contained cell's value is built in its proof by
-  # `Macaw.Live.Proof.contained/4`'s path, as render/3 builds it. A pure cell whose assigns
-  # equal the ones it last tried keeps its outcome and is not proved again (spec/01 §3.3:
-  # the same assigns would fail the same way).
-  @spec proved(map(), map(), [String.t()], DateTime.t()) ::
-          {:ok, [cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def proved(_held, _fetched, [], _now), do: {:ok, []}
-
-  def proved(held, fetched, names, now) do
-    validated = held.validated
-    {contained, pure} = Enum.split_with(names, &contained?(validated, &1))
-
-    with {:ok, pure_specs} <- specs(held, fetched, pure, now, false),
-         {:ok, contained_specs} <- specs(held, fetched, contained, now, true) do
-      {tried, untried} =
-        Enum.split_with(pure_specs, fn spec ->
-          case Map.fetch(held.cells, spec.name) do
-            {:ok, cell} -> cell.assigns == spec.assigns
-            :error -> false
-          end
-        end)
-
-      proofs =
-        Enum.map(untried, &{&1.name, thunk(&1), proof_opts(held, &1.name)}) ++
-          Enum.map(contained_specs, fn spec ->
-            inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
-            {spec.name, contained_thunk(held, spec, inputs), proof_opts(held, spec.name)}
-          end)
-
-      outcomes = proofs |> Macaw.Live.Proof.many(tasks(held.env)) |> Map.new()
-
-      built =
-        Map.new(tried, &{&1.name, Map.fetch!(held.cells, &1.name)})
-        |> Map.merge(
-          Map.new(untried, &{&1.name, outcome(held, &1, Map.fetch!(outcomes, &1.name))})
-        )
-        |> Map.merge(
-          Map.new(contained_specs, fn spec ->
-            inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
-            cell = outcome(held, spec, Map.fetch!(outcomes, spec.name))
-            {spec.name, %{cell | run: Contained.run(inputs)}}
-          end)
-        )
-
-      {:ok, Enum.map(names, &Map.fetch!(built, &1))}
-    end
-  end
-
-  defp contained?(validated, name),
-    do: Map.fetch!(validated.cells, name).declarations.isolation == :contained
-
-  # A pure cell's proof renders its assigns; a contained cell's builds its value by
-  # render/3's path and renders it, answering the assigns it rendered.
-  defp thunk(spec) do
-    fn ->
-      spec.module.render(spec.kind, spec.assigns) |> Phoenix.HTML.Safe.to_iodata()
-      spec.assigns
-    end
-  end
-
-  defp contained_thunk(held, spec, inputs) do
-    work =
-      Macaw.Live.Proof.contained_thunk(spec.module, spec.kind, %{
-        settings: Map.fetch!(held.validated.cells, spec.name).settings,
-        context: spec.assigns.context,
-        deliveries: inputs.deliveries,
-        bound: Contained.first(inputs).bound,
-        size: inputs.size,
-        assigns: inputs.assigns
-      })
-
-    fn ->
-      {value, _iodata} = work.()
-      Map.put(spec.assigns, :value, value)
-    end
-  end
-
-  defp outcome(held, spec, outcome) do
-    {assigns, drawn} =
-      case outcome do
-        {:ok, assigns} -> {assigns, :ok}
-        {:crashed, reason} -> {spec.assigns, {:crashed, reason}}
-      end
-
-    previous = Map.get(held.cells, spec.name)
-
-    %{
-      name: spec.name,
-      instance: spec.instance,
-      module: spec.module,
-      kind: spec.kind,
-      classes: spec.classes,
-      assigns: assigns,
-      drawn: drawn,
-      seq: if(previous, do: previous.seq, else: 0),
-      pending: nil,
-      pid: nil,
-      restarts: 0,
-      run: nil
-    }
-  end
-
-  defp tasks(env), do: Macaw.Live.Supervisor.child(Keyword.fetch!(env, :live), :tasks)
-
-  # A cell's proof bounds: the env's, its heap the derivation over its slots' budgets
-  # (spec/02 §6).
-  defp proof_opts(held, name) do
-    env = held.env
-
-    [
-      timeout: env[:render_timeout],
-      reductions: env[:render_reductions],
-      heap: limit(held, name)
-    ]
-  end
-
-  # A cell's heap limit, derived from its slots' budgets (spec/02 §6).
-  defp limit(held, name) do
-    env = held.env
-    budgets = for reader <- Map.get(held.readers, name, []), do: budget(reader)
-    Macaw.Live.Cell.limit(budgets, env[:ceiling], env[:max_heap])
-  end
-
-  defp budget(%{reader: {kind, _name, request}}) when kind in [:source, :derived],
-    do: request.budget
-
-  defp budget(_reader), do: 0
+  # The named cells built and proved: `Macaw.Live.Page.Render.proved/4`.
+  defdelegate proved(held, fetched, names, now), to: Render
 
   @doc false
   # The runtime's `:handle_event` hook (spec/01 §5): `"mw-event"` is the runtime's and
   # halts, whatever it carries; every other event continues to the host's own clauses.
-  # Routed by the instance the payload names, read at the page's now; an instance this page
-  # doesn't hold, a payload that can't be read and an event the state refuses are dropped,
-  # changing nothing (the payload is the viewer's).
+  # The runtime's own events are read by `Macaw.Live.Page.Events`, each dropped when it
+  # can't be read, never a raise, and never recorded (spec/05 §6, §7).
   @spec handle_event(String.t(), term(), Phoenix.LiveView.Socket.t()) ::
           {:halt, Phoenix.LiveView.Socket.t()} | {:cont, Phoenix.LiveView.Socket.t()}
-  def handle_event("mw-event", params, socket) do
-    page = get(socket)
-
-    with {:ok, instance} <- Macaw.State.instance(params),
-         {:ok, {surface, _cell}} <- Map.fetch(page.instances, instance),
-         held = Map.fetch!(page.surfaces, surface),
-         now = Macaw.Live.Clock.now(held.env[:clock]),
-         {:ok, event} <- Macaw.State.event(held.validated, params, now),
-         {:ok, socket} <- apply_event(socket, surface, event, now) do
-      {:halt, socket}
-    else
-      _dropped -> {:halt, socket}
-    end
-  end
-
-  # The runtime's own client events (spec/05 §7), read as untrusted input, each dropped
-  # when it can't be read, never a raise, and never recorded.
-  def handle_event("mw-size", params, socket) do
-    read = Macaw.Live.Client.sizes(socket, params)
-    socket = if read.font, do: font(socket, read.font), else: socket
-
-    {:halt,
-     Enum.reduce(read.sizes, socket, fn {instance, size, ratio}, socket ->
-       measured(socket, instance, size, ratio)
-     end)}
-  end
-
-  def handle_event("mw-request", params, socket) do
-    case Macaw.Live.Client.request(socket, params) do
-      {:ok, {instance, "mw:segments", %{token: token, keys: keys}}} ->
-        {:halt, resend(socket, instance, token, keys)}
-
-      {:ok, {instance, name, payload}} ->
-        {:halt, request(socket, instance, name, payload)}
-
-      :error ->
-        {:halt, socket}
-    end
-  end
-
-  def handle_event("mw-shortcut", params, socket) do
-    page = get(socket)
-    held = page.shortcuts
-
-    with {:ok, {id, key}} <- Macaw.Live.Client.shortcut(params),
-         %Macaw.Live.Shortcuts{} = registry <- held.registry,
-         {:ok, preference} <- Macaw.Live.Shortcuts.change(registry, held.preference, id, key) do
-      shortcuts = %{held | preference: preference}
-      mounted = socket.assigns.macaw
-
-      {:halt,
-       socket
-       |> put(%{page | shortcuts: shortcuts})
-       |> Phoenix.Component.assign(:macaw, %{mounted | shortcuts: Macaw.Live.listed(shortcuts)})}
-    else
-      _dropped -> {:halt, socket}
-    end
-  end
-
+  def handle_event("mw-event", params, socket), do: {:halt, Events.event(socket, params)}
+  def handle_event("mw-size", params, socket), do: {:halt, Events.sized(socket, params)}
+  def handle_event("mw-request", params, socket), do: {:halt, Events.requested(socket, params)}
+  def handle_event("mw-shortcut", params, socket), do: {:halt, Events.shortcut(socket, params)}
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
   @doc false
@@ -839,131 +497,40 @@ defmodule Macaw.Live.Page do
   defp down_cell(socket, _page, _ref, _reason), do: {:cont, socket}
 
   @doc false
-  # A hook's request to an instance's contained value (spec/05 §7): passed to its cell in
-  # its next batch, after the batch's other inputs and before its tick. The page reads the
-  # wire (`"mw-request"`, dco-tek/macaw/macaw_live#4) and calls this with what it took; an
-  # instance it doesn't hold, or a pure one, takes nothing.
-  @spec request(Phoenix.LiveView.Socket.t(), String.t(), String.t(), term()) ::
-          Phoenix.LiveView.Socket.t()
-  def request(socket, instance, name, payload) do
-    page = get(socket)
+  # A hook's request to a contained value: `Macaw.Live.Page.Events.request/4`.
+  defdelegate request(socket, instance, name, payload), to: Events
 
-    put(
-      socket,
-      with_cell(page, instance, fn
-        %{run: %{}} = cell, held -> Contained.request(cell, name, payload, held)
-        cell, _held -> cell
-      end)
-    )
-  end
-
+  @doc false
   # The page's joined channel, or nil.
-  defp channel(%__MODULE__{stream: %{pid: pid}}), do: pid
-  defp channel(_page), do: nil
+  @spec channel(t()) :: pid() | nil
+  def channel(%__MODULE__{stream: %{pid: pid}}), do: pid
+  def channel(_page), do: nil
 
   @doc false
-  # The client's ask for segments of a drawing it holds only the keys of (spec/05 §9.4):
-  # re-sent on the page's stream, or rendered as base64 in the cell's markup without one.
-  @spec resend(Phoenix.LiveView.Socket.t(), String.t(), String.t(), [String.t()]) ::
-          Phoenix.LiveView.Socket.t()
-  def resend(socket, instance, token, keys) do
-    page = get(socket)
-    channel = channel(page)
-
-    put(
-      socket,
-      with_cell(page, instance, fn cell, _held -> Contained.resend(cell, token, keys, channel) end)
-    )
-  end
+  # The client's ask for segments: `Macaw.Live.Page.Events.resend/4`.
+  defdelegate resend(socket, instance, token, keys), to: Events
 
   @doc false
-  # A cell's measured size from the client (spec/03 §10, spec/05 §7), and the display's
-  # pixel ratio when its hook reported one: set in the cell's context with `measured:
-  # true`, its readers' budgets recomputed at it, each moved one asked of its monitor (a
-  # budget-honoring source fetching again, another finished from its holding, a narrower
-  # one reduced without a fetch), clamped to the ceiling, a contained cell's heap limit
-  # raised at once, and the cell rendered again: a pure cell's render, a contained cell's
-  # `size/2`. An instance the page doesn't hold, a size that isn't two positive numbers,
-  # and a size and ratio equal to the ones it holds change nothing.
-  @spec measured(Phoenix.LiveView.Socket.t(), String.t(), term(), number() | nil) ::
-          Phoenix.LiveView.Socket.t()
-  def measured(socket, instance, size, ratio \\ nil)
-
-  def measured(socket, instance, {width, height} = size, ratio)
-      when is_number(width) and width > 0 and is_number(height) and height > 0 do
-    page = get(socket)
-
-    with {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
-         held = Map.fetch!(page.surfaces, surface),
-         ratios =
-           if(is_number(ratio) and ratio > 0,
-             do: Map.put(held.ratios, cell, ratio),
-             else: held.ratios
-           ),
-         true <- Map.get(held.sizes, cell) != size or ratios != held.ratios do
-      held = %{held | sizes: Map.put(held.sizes, cell, size), ratios: ratios}
-      socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-      Pulse.ask(socket, surface, [cell])
-    else
-      _unchanged -> socket
-    end
-  end
-
-  def measured(socket, _instance, _size, _ratio), do: socket
+  # A cell's measured size: `Macaw.Live.Page.Events.measured/4`.
+  defdelegate measured(socket, instance, size, ratio \\ nil), to: Events
 
   @doc false
-  # The page's root font size from the client (spec/05 §7): set in every cell's context,
-  # each surface whose font it changes rendered again.
-  @spec font(Phoenix.LiveView.Socket.t(), number()) :: Phoenix.LiveView.Socket.t()
-  def font(socket, px) when is_number(px) and px > 0 do
-    page = get(socket)
-
-    Enum.reduce(page.surfaces, socket, fn {surface, held}, socket ->
-      if held.font == px do
-        socket
-      else
-        page = get(socket)
-        held = %{Map.fetch!(page.surfaces, surface) | font: px}
-        socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-        Pulse.ask(socket, surface, held.order)
-      end
-    end)
-  end
+  # The page's root font size: `Macaw.Live.Page.Events.font/2`.
+  defdelegate font(socket, px), to: Events
 
   @doc false
-  # Each contained cell's heap limit derived again from the surface's readers (spec/02 §6),
-  # after its budgets moved: a raised limit set at once, a lowered one at the next start.
-  @spec limits(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
-  def limits(socket, surface) do
-    held = Map.fetch!(get(socket).surfaces, surface)
-    limits(socket, surface, held.order)
-  end
+  # Each contained cell's heap limit derived again: `Macaw.Live.Page.Render.limits/2`.
+  defdelegate limits(socket, surface), to: Render
 
-  # The named cells' limits alone, so an event costs the cells it moves (spec/07 §6).
   @doc false
-  @spec limits(Phoenix.LiveView.Socket.t(), String.t(), [String.t()]) ::
-          Phoenix.LiveView.Socket.t()
-  def limits(socket, surface, names) do
-    page = get(socket)
-    held = Map.fetch!(page.surfaces, surface)
+  # The named cells' limits alone: `Macaw.Live.Page.Render.limits/3`.
+  defdelegate limits(socket, surface, names), to: Render
 
-    cells =
-      Enum.reduce(names, held.cells, fn name, cells ->
-        case Map.fetch(cells, name) do
-          {:ok, %{run: %{limit: limit}} = cell} when is_integer(limit) ->
-            Map.put(cells, name, Contained.limit(cell, limit(held, name)))
-
-          _other ->
-            cells
-        end
-      end)
-
-    put(socket, %{page | surfaces: Map.put(page.surfaces, surface, %{held | cells: cells})})
-  end
-
+  @doc false
   # The page with one instance's cell changed by `fun.(cell, held)`, and its process's
   # monitor indexed; an instance it no longer holds changes nothing.
-  defp with_cell(page, instance, fun) do
+  @spec with_cell(t(), String.t(), (cell(), surface() -> cell())) :: t()
+  def with_cell(page, instance, fun) do
     case Map.fetch(page.instances, instance) do
       {:ok, {surface, name}} ->
         held = Map.fetch!(page.surfaces, surface)
@@ -987,44 +554,12 @@ defmodule Macaw.Live.Page do
   @doc false
   # The runtime's `:handle_params` hook, attached when a surface persists in the URL: the
   # params a visit arrived with are kept, as persistence writes into them, and each
-  # surface persisted in the URL restores its state from them. Before the socket connects
-  # the restored cells are the mount's first render; after, a change is a pulse.
+  # surface persisted in the URL restores its state from them
+  # (`Macaw.Live.Page.Events.params/2`). Before the socket connects the restored cells are
+  # the mount's first render; after, a change is a pulse.
   @spec handle_params(map(), String.t(), Phoenix.LiveView.Socket.t()) ::
           {:cont, Phoenix.LiveView.Socket.t()}
-  def handle_params(params, _uri, socket) do
-    page = %{get(socket) | params: params}
-    socket = put(socket, page)
-
-    socket =
-      Enum.reduce(page.surfaces, socket, fn {name, held}, socket ->
-        if Keyword.get(held.env[:persistence] || [], :module) == Macaw.State.Persistence.Url,
-          do: restored(socket, name, held, params),
-          else: socket
-      end)
-
-    {:cont, put(socket, %{get(socket) | params_done: true})}
-  end
-
-  defp restored(socket, name, held, params) do
-    {state, _dropped} =
-      Macaw.Live.Scopes.restore(held.state, @carried, Macaw.State.Persistence.Url, params)
-
-    changed =
-      for {key, value} <- state.values, Map.get(held.state.values, key) != value, do: key
-
-    case changed do
-      [] ->
-        socket
-
-      changed ->
-        page = get(socket)
-
-        socket =
-          put(socket, %{page | surfaces: Map.put(page.surfaces, name, %{held | state: state})})
-
-        Pulse.event(socket, name, Enum.sort(changed), Macaw.Live.Clock.now(held.env[:clock]))
-    end
-  end
+  def handle_params(params, _uri, socket), do: {:cont, Events.params(socket, params)}
 
   # Whether the page has rendered to a connected client, so a change goes to a cell's
   # component by send_update/3. Before it, a change is part of the first render: fetched in
@@ -1040,191 +575,16 @@ defmodule Macaw.Live.Page do
   end
 
   @doc false
-  # An event applied to a mounted surface by §5's path from its step 3 (spec/01 §5): the
-  # state's change, persisted, and its pulse. `{:ok, socket}`, or the state's faults with
-  # nothing changed. A change of nothing stops here: nothing is fetched, rendered or sent.
-  @spec apply_event(Phoenix.LiveView.Socket.t(), String.t(), Macaw.Data.Event.t(), DateTime.t()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def apply_event(socket, surface, event, now) do
-    page = get(socket)
-    held = Map.fetch!(page.surfaces, surface)
-
-    # The scopes this process holds (spec/04 §5): a :shared state is its owner's (§4) and
-    # a :session state the visit's, the event sent to each, applied in its arrival order
-    # and carried back as an edge, so no page applies their writes itself.
-    case Macaw.State.apply(held.state, event, scopes: Macaw.Live.Scopes.held(Edges.role(page))) do
-      {:ok, _state, []} ->
-        :ok = Mirrors.forward(page, surface, event)
-        :ok = Scopes.forward(page, surface, event)
-        {:ok, socket}
-
-      {:ok, state, changed} ->
-        :ok = Mirrors.forward(page, surface, event)
-        :ok = Scopes.forward(page, surface, event)
-        held = %{held | state: state}
-        socket = put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-
-        {:ok,
-         socket
-         |> persisted(surface, held)
-         |> Scopes.changed(surface, changed, now)
-         |> Pulse.event(surface, changed, now)}
-
-      {:error, faults} ->
-        {:error, faults}
-    end
-  end
-
-  # The changed state written to the host's persistence (spec/01 §5 step 4): the URL through
-  # push_patch to the host's path, a session handed to the host, which alone can write it.
-  defp persisted(socket, surface, held) do
-    case held.env[:persistence] do
-      nil ->
-        socket
-
-      persistence ->
-        case Keyword.fetch!(persistence, :module) do
-          Macaw.State.Persistence.Url ->
-            params =
-              Macaw.Live.Scopes.persist(
-                held.state,
-                @carried,
-                Macaw.State.Persistence.Url,
-                get(socket).params
-              )
-
-            Phoenix.LiveView.push_patch(socket, to: Keyword.fetch!(persistence, :to).(params))
-
-          Macaw.State.Persistence.None ->
-            socket
-
-          module ->
-            send(
-              self(),
-              {:macaw_live, :session, surface,
-               Macaw.Live.Scopes.persist(held.state, @carried, module, %{})}
-            )
-
-            socket
-        end
-    end
-  end
+  # An event applied to a mounted surface: `Macaw.Live.Page.Events.apply_event/4`.
+  defdelegate apply_event(socket, surface, event, now), to: Events
 
   @doc false
-  # The named cells of a surface rendered at the page's now with their deliveries as held,
-  # `fetched` replacing those just answered, each proved, and each whose outcome moved sent
-  # to its component with the next sequence, in reading order (spec/01 §3.2, §5).
-  @spec rendered(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], map()) ::
-          Phoenix.LiveView.Socket.t()
-  def rendered(socket, _surface, [], _fetched), do: socket
+  # The named cells of a surface rendered: `Macaw.Live.Page.Render.rendered/4`.
+  defdelegate rendered(socket, surface, names, fetched), to: Render
 
-  def rendered(socket, surface, names, fetched) do
-    page = get(socket)
-    held = Map.fetch!(page.surfaces, surface)
-    names = names |> Enum.uniq() |> Enum.sort_by(&Map.fetch!(held.positions, &1))
-
-    # Only the named cells' entries are read: the rest of the surface costs nothing here
-    # (spec/07 §6).
-    fetched =
-      Map.new(names, fn name ->
-        {name, Map.get_lazy(fetched, name, fn -> held_entry(Map.fetch!(held.cells, name)) end)}
-      end)
-
-    {processes, rest} =
-      if Phoenix.LiveView.connected?(socket),
-        do: Enum.split_with(names, &contained?(held.validated, &1)),
-        else: {[], names}
-
-    with {:ok, cells} <- proved(held, fetched, rest, page.now),
-         {:ok, specs} <- specs(held, fetched, processes, page.now, true) do
-      connected? = live?(socket)
-
-      {cells, socket} =
-        Enum.map_reduce(cells, socket, &updated(&1, &2, held, surface, connected?))
-
-      # A connected contained cell takes its new inputs as a batch (spec/02 §3).
-      batched =
-        Enum.map(specs, fn spec ->
-          inputs =
-            Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
-
-          Contained.put(Map.fetch!(held.cells, spec.name), inputs, held)
-        end)
-
-      held = %{held | cells: Map.merge(held.cells, Map.new(cells ++ batched, &{&1.name, &1}))}
-      put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
-    else
-      {:error, _faults} -> socket
-    end
-  end
-
-  # What a cell holds of its last fetch: a pure cell's deliveries are its assigns', a
-  # contained cell's its latest inputs'.
   @doc false
-  @spec held_entry(cell()) :: map()
-  def held_entry(%{run: %{inputs: inputs}}),
-    do: %{deliveries: inputs.deliveries, drawn: inputs.assigns.drawn}
-
-  def held_entry(cell), do: %{deliveries: cell.assigns.deliveries, drawn: cell.assigns.drawn}
-
-  # A cell's new outcome reaches its component only when it moved: connected, by
-  # send_update/3 with the next sequence; before the socket connects, as the mounted
-  # surface's init, which the first render reads.
-  defp updated(cell, socket, held, surface, connected?) do
-    old = Map.fetch!(held.cells, cell.name)
-
-    cond do
-      cell.assigns == old.assigns and cell.drawn == old.drawn ->
-        {old, socket}
-
-      connected? ->
-        cell = %{cell | seq: old.seq + 1}
-
-        Phoenix.LiveView.send_update(Macaw.Live.CellComponent,
-          id: cell.instance,
-          update: %{
-            module: cell.module,
-            kind: cell.kind,
-            assigns: cell.assigns,
-            seq: cell.seq,
-            drawn: cell.drawn
-          }
-        )
-
-        {cell, socket}
-
-      true ->
-        {cell, remounted(socket, surface, cell)}
-    end
-  end
-
-  defp remounted(socket, surface, cell) do
-    mounted = socket.assigns.macaw
-    entry = Map.fetch!(mounted.surfaces, surface)
-
-    cells =
-      Enum.map(entry.cells, fn
-        %{instance: instance} = placed when instance == cell.instance ->
-          %{
-            placed
-            | init: %{
-                module: cell.module,
-                kind: cell.kind,
-                assigns: cell.assigns,
-                seq: cell.seq,
-                drawn: cell.drawn
-              }
-          }
-
-        placed ->
-          placed
-      end)
-
-    Phoenix.Component.assign(socket, :macaw, %{
-      mounted
-      | surfaces: Map.put(mounted.surfaces, surface, %{entry | cells: cells})
-    })
-  end
+  # What a cell holds of its last fetch: `Macaw.Live.Page.Render.held_entry/1`.
+  defdelegate held_entry(cell), to: Render
 
   @doc false
   # The runtime's present state (spec/01 §6): per surface its state values, per cell its
