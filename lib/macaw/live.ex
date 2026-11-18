@@ -144,8 +144,8 @@ defmodule Macaw.Live do
   Mounts a page (spec/01 §8): `{:ok, socket}`, or `{:error, faults}` with nothing kept.
   `page` is a `%Macaw.Page{}`; `env` is `mount/3`'s, plus `surfaces:` (required, the
   surfaces its regions may name, by name) and `pages:` (the pages its `navigate` actions
-  may name), as `Macaw.Page.validate/3` takes them. The page's path is the `:page`
-  instance unless `page:` gives one.
+  may name, `%{}` by default), the host's pages as `validate_pages/1` validated them once,
+  at boot or load. The page's path is the `:page` instance unless `page:` gives one.
 
   What it does, in order: judges `env` as `mount/3` does; validates the page with
   `Macaw.Page.validate/3`, which builds its DAG across every process the runtime will
@@ -167,14 +167,16 @@ defmodule Macaw.Live do
   event's renders (spec/01 §9, `Macaw.Live.Navigation`).
 
   Its faults, every one at once: `{[], {:type, :keyword}}` for an `env` that isn't a keyword
-  list, `{[:page], {:type, :page}}` for a page that isn't one; `mount/3`'s for the env;
-  then `Macaw.Page.validate/3`'s; then `{[:page], :mounted}` for a socket that mounts a page
+  list, `{[:page], {:type, :page}}` for a page that isn't one; `mount/3`'s for the env, with
+  `{[:pages], {:type, :map}}` for `pages:` that aren't a map and `{[:pages, name], {:type,
+  :validated_page}}` for one that isn't `validate_pages/1`'s under its own name; then
+  `Macaw.Page.validate/3`'s; then `{[:page], :mounted}` for a socket that mounts a page
   already; then each surface's `mount/3` faults at `[:regions, region, i | path]`.
   """
   @spec mount_page(Phoenix.LiveView.Socket.t(), term(), term()) ::
           {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def mount_page(%Phoenix.LiveView.Socket{} = socket, page, env) do
-    with {:ok, page, given, judged, env} <- page_env(page, env),
+    with {:ok, page, given, judged, env, pages} <- page_env(page, env),
          {:ok, validated} <- Macaw.Page.validate(page, judged[:registry], given),
          :ok <- unplaced(socket) do
       # Each surface mounts with the env as given, which mount/3 judges.
@@ -182,8 +184,8 @@ defmodule Macaw.Live do
       transport = if Phoenix.LiveView.connected?(socket), do: socket.transport_pid
       held = Page.get(socket) || %Page{}
       place = Macaw.Live.Page.Edges.page(validated, env, transport)
-      # What a target page validates with, as this one did (`Macaw.Live.Navigation.follow/3`).
-      place = Map.put(place, :given, Keyword.put(given, :registry, judged[:registry]))
+      # The host's validated targets, which `Macaw.Live.Navigation.follow/3` reads.
+      place = Map.put(place, :pages, pages)
       held = %{held | place: place}
 
       held =
@@ -212,16 +214,23 @@ defmodule Macaw.Live do
   end
 
   # The page judged and the env split: the keys `Macaw.Page.validate/3` takes, with the
-  # env's sources, and the rest, judged as mount/3 judges it and as given.
+  # env's sources and the validated targets' pages, the rest, judged as mount/3 judges it
+  # and as given, and the validated targets.
   defp page_env(page, env) do
     page_faults = if match?(%Macaw.Page{}, page), do: [], else: [{[:page], {:type, :page}}]
 
     if is_list(env) and Keyword.keyword?(env) do
       {given, rest} = Keyword.split(env, [:surfaces, :pages])
+      {pages, pages_faults} = targets(Keyword.get(given, :pages, %{}))
 
-      case {page_faults, Env.judge(rest)} do
+      case {page_faults ++ pages_faults, Env.judge(rest)} do
         {[], {:ok, judged}} ->
-          {:ok, page, Keyword.put(given, :sources, judged[:sources]), judged, rest}
+          given =
+            given
+            |> Keyword.put(:pages, Map.new(pages, fn {name, v} -> {name, v.page} end))
+            |> Keyword.put(:sources, judged[:sources])
+
+          {:ok, page, given, judged, rest, pages}
 
         {faults, {:ok, _rest}} ->
           {:error, faults}
@@ -231,6 +240,95 @@ defmodule Macaw.Live do
       end
     else
       {:error, [{[], {:type, :keyword}}] ++ page_faults}
+    end
+  end
+
+  # A mount's `pages:`, `validate_pages/1`'s answer: each a validated page under its name.
+  defp targets(%{} = pages) when not is_struct(pages) do
+    faults =
+      for {name, value} <- Enum.sort(pages),
+          not match?(%Macaw.Page.Validated{page: %Macaw.Page{name: ^name}}, value),
+          do: {[:pages, name], {:type, :validated_page}}
+
+    {pages, faults}
+  end
+
+  defp targets(_other), do: {%{}, [{[:pages], {:type, :map}}]}
+
+  @doc """
+  The host's pages validated once (spec/01 §9), at boot or when they load, for
+  `mount_page/3`'s `pages:`: `{:ok, %{name => %Macaw.Page.Validated{}}}`, or `{:error,
+  faults}`, every page's at once. A host holds the answer and passes it to each mount, so
+  no navigation validates a page again (`Macaw.Live.Navigation.follow/3`), and nothing of
+  it is global.
+
+  `env` holds `pages:` (required, a map of name to `%Macaw.Page{}`, each under its own
+  name), `surfaces:` (required, the surfaces their regions may name, by name), `sources:`
+  (required) and `registry:` (the built-in registry unless given), as `mount_page/3` takes
+  them. Each page is validated with `Macaw.Page.validate/3` against the others as its
+  `navigate` targets, as macaw spec/07 §2 validates a document when it loads.
+
+  Its faults: `{[], {:type, :keyword}}` for an `env` that isn't a keyword list; `{[key],
+  :required}` and `{[key], {:type, :map}}` for `pages:`, `surfaces:` and `sources:`;
+  `{[:registry], {:type, :registry}}`; `{[key], :unknown_key}` for any other key; then each
+  page's validation faults at `[:pages, name | path]`.
+  """
+  @spec validate_pages(term()) ::
+          {:ok, %{String.t() => Macaw.Page.Validated.t()}}
+          | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def validate_pages(env) do
+    with {:ok, pages, given, registry} <- pages_env(env) do
+      Enum.reduce(Enum.sort(pages), {%{}, []}, fn {name, page}, {done, faults} ->
+        case Macaw.Page.validate(page, registry, given) do
+          {:ok, validated} ->
+            {Map.put(done, name, validated), faults}
+
+          {:error, more} ->
+            {done, faults ++ for({path, reason} <- more, do: {[:pages, name | path], reason})}
+        end
+      end)
+      |> case do
+        {validated, []} -> {:ok, validated}
+        {_validated, faults} -> {:error, faults}
+      end
+    end
+  end
+
+  @pages_env [:pages, :surfaces, :sources, :registry]
+
+  defp pages_env(env) do
+    if is_list(env) and Keyword.keyword?(env) do
+      unknown = for {key, _value} <- env, key not in @pages_env, do: {[key], :unknown_key}
+      maps = for key <- [:pages, :surfaces, :sources], fault <- map(env, key), do: fault
+
+      registry =
+        case Keyword.fetch(env, :registry) do
+          {:ok, %Macaw.Registry{} = registry} -> {:ok, registry}
+          {:ok, _other} -> {:error, [{[:registry], {:type, :registry}}]}
+          :error -> {:ok, Macaw.Registry.from_config!([])}
+        end
+
+      case {unknown ++ maps, registry} do
+        {[], {:ok, registry}} ->
+          given = Keyword.take(env, [:pages, :surfaces, :sources])
+          {:ok, env[:pages], given, registry}
+
+        {faults, {:ok, _registry}} ->
+          {:error, Macaw.Layers.Fault.sort(faults)}
+
+        {faults, {:error, more}} ->
+          {:error, Macaw.Layers.Fault.sort(faults ++ more)}
+      end
+    else
+      {:error, [{[], {:type, :keyword}}]}
+    end
+  end
+
+  defp map(env, key) do
+    case Keyword.fetch(env, key) do
+      {:ok, %{} = map} when not is_struct(map) -> []
+      {:ok, _other} -> [{[key], {:type, :map}}]
+      :error -> [{[key], :required}]
     end
   end
 

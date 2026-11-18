@@ -32,10 +32,13 @@ defmodule Macaw.Live.NavigationTest do
   # Measured 2026-11-18 and pinned, each counted (`Macaw.Live.Test.Work.gate/1`) in a process
   # of its own: a pick that selects and navigates costs the runtime 4,240 reductions on the
   # handler's path to the step sent (the event read and applied, its pulse and update,
-  # `Macaw.Page.steps/2` and the message), and the host's `follow/3` of it 31,500, the
-  # target page validated for its plan.
+  # `Macaw.Page.steps/2` and the message), and the host's `follow/3` of it 260, the target
+  # looked up, its params checked (`Macaw.Page.href/2`) and its validated plan compared.
+  # It cost 31,470 when it validated the target for its plan: 31,200 of them
+  # `Macaw.Page.validate/3`, the target's four surfaces 22,250, its template stack 3,700
+  # and its graph, exports and fills the rest (macaw_live#57).
   @step 8_000
-  @follow 60_000
+  @follow 600
 
   # test: live-proc-navigate
   @tag verifies: ["spec/01-processes.md#live-proc-navigate"]
@@ -110,5 +113,104 @@ defmodule Macaw.Live.NavigationTest do
     info = Macaw.Live.info(ask(view, & &1))
     assert info.surfaces["home"].navigation == [{[:navigate, "twin"], :closed}]
     assert info.surfaces["home"].state["focus"] == "api"
+  end
+
+  # test: live-proc-navigate-once
+  @tag verifies: ["spec/01-processes.md#live-proc-navigate-once"]
+  test "follow/3 to a target of one surface and to one of forty costs the same pinned reductions, its params' check and a lookup, never a validation; validate_pages/1 answers each page validated or every page's faults at once by its name, and a mount's pages: that aren't its answer are refused",
+       context do
+    # Its body is a function of its own: a fun in a test this long names an atom too long.
+    navigate_once(context)
+  end
+
+  defp navigate_once(context) do
+    # The host validated its targets once, `wide` among them at one surface and at forty;
+    # each follow is counted on its own path over the page's socket.
+    spent =
+      for n <- [1, 40] do
+        {:ok, view, _html} = visit_page(context, :home, wide: n)
+        settle(view)
+        socket = ask(view, & &1)
+        params = %{"service" => "db"}
+
+        {spent, followed} =
+          Work.gate(fn -> Macaw.Live.Navigation.follow(socket, "wide", params) end)
+
+        assert followed == {:ok, %{href: "/wide/db", live: false}}
+        assert spent <= @follow
+        spent
+      end
+
+    [one, forty] = spent
+    assert forty <= one * 1.01
+
+    # Each page validated, by its name, or every page's faults at once.
+    paned = Macaw.Live.Test.Paned
+    surfaces = paned.surfaces()
+    sources = Macaw.Live.Test.Fixtures.sources()
+    registry = Macaw.Live.Test.Regions.registry()
+    twin = paned.page(:twin)
+    detail = paned.page(:detail)
+    env = [pages: %{"twin" => twin, "detail" => detail}, surfaces: surfaces, sources: sources]
+
+    assert {:ok, %{"twin" => %Macaw.Page.Validated{page: ^twin}, "detail" => validated}} =
+             Macaw.Live.validate_pages([registry: registry] ++ env)
+
+    assert validated.page == detail
+
+    assert {:ok, ^validated} =
+             Macaw.Page.validate(
+               detail,
+               registry,
+               Keyword.put(env, :pages, %{"twin" => twin, "detail" => detail})
+             )
+
+    # Surfaces missing: both pages' faults at once, each at its name.
+    assert {:error, faults} =
+             Macaw.Live.validate_pages(
+               registry: registry,
+               pages: %{"twin" => twin, "detail" => detail},
+               surfaces: Map.delete(surfaces, "side_note"),
+               sources: sources
+             )
+
+    assert Enum.any?(faults, &match?({[:pages, "detail" | _], _reason}, &1))
+    assert Enum.any?(faults, &match?({[:pages, "twin" | _], _reason}, &1))
+
+    assert Macaw.Live.validate_pages(:nope) == {:error, [{[], {:type, :keyword}}]}
+
+    assert Macaw.Live.validate_pages(pages: [], registry: :nope, other: 1) ==
+             {:error,
+              [
+                {[:other], :unknown_key},
+                {[:pages], {:type, :map}},
+                {[:registry], {:type, :registry}},
+                {[:sources], :required},
+                {[:surfaces], :required}
+              ]}
+
+    # A mount's pages: that aren't validate_pages/1's answer are refused, nothing kept.
+    {page, mount_env} = paned.mount(:home, context.live, clock: {Manual, context.clock})
+
+    assert {:error, [{[:pages, "twin"], {:type, :validated_page}}]} =
+             Macaw.Live.mount_page(
+               %Phoenix.LiveView.Socket{},
+               page,
+               Keyword.put(mount_env, :pages, %{"twin" => twin})
+             )
+
+    assert {:error, [{[:pages, "twin"], {:type, :validated_page}}]} =
+             Macaw.Live.mount_page(
+               %Phoenix.LiveView.Socket{},
+               page,
+               Keyword.put(mount_env, :pages, %{"twin" => validated})
+             )
+
+    assert {:error, [{[:pages], {:type, :map}}]} =
+             Macaw.Live.mount_page(
+               %Phoenix.LiveView.Socket{},
+               page,
+               Keyword.put(mount_env, :pages, [])
+             )
   end
 end

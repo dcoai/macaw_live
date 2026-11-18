@@ -10,7 +10,12 @@ defmodule Macaw.Live.Test.Paned do
   #     is contained);
   #   * `side_note` in the sidebar;
   #   * pages: `home` (`/home`), `twin` (`/twin/:service`, the same surfaces, so the same
-  #     plan) and `detail` (`/detail/:service`, `overview_pane` alone, another plan).
+  #     plan) and `detail` (`/detail/:service`, `overview_pane` alone, another plan);
+  #     `wide` (`/wide/:service`, `wide(n)`'s n surfaces of five cells each) is a target
+  #     as large as a test asks.
+  #
+  # The host validates its targets once with `Macaw.Live.validate_pages/1` (`pages/2`) and
+  # passes them to each mount as `pages:`.
 
   alias Macaw.Surface
 
@@ -81,14 +86,44 @@ defmodule Macaw.Live.Test.Paned do
         cells: [label("shown_x", %{"label" => {:state, "x"}})]
       )
 
+  # `n` surfaces of five labels each, `wide_1` to `wide_<n>`.
+  def wide(n) do
+    for i <- 1..n do
+      Surface.build!("wide_#{i}",
+        state: %{"note" => %{type: :text, initial: "w#{i}"}},
+        cells: for(j <- 1..5, do: label("shown_#{j}", %{"label" => {:state, "note"}}))
+      )
+    end
+  end
+
   def surfaces,
     do: Map.new([home(), overview(), logs(), side_note()], &{&1.name, &1})
+
+  # The host's targets, validated once: the named pages, each with `extra` surfaces beside
+  # the fixture's.
+  def pages(pages, extra \\ []) do
+    {:ok, validated} =
+      Macaw.Live.validate_pages(
+        pages: Map.new(pages, &{&1.name, &1}),
+        surfaces: Map.merge(surfaces(), Map.new(extra, &{&1.name, &1})),
+        sources: Macaw.Live.Test.Fixtures.sources(),
+        registry: Macaw.Live.Test.Regions.registry()
+      )
+
+    validated
+  end
 
   def page(:home), do: page("home", "/home", ["home"], %{})
   def page(:twin), do: page("twin", "/twin/:service", ["home"], %{"service" => %{type: :text}})
 
   def page(:detail),
     do: page("detail", "/detail/:service", ["overview_pane"], %{"service" => %{type: :text}})
+
+  def page({:wide, n}),
+    do:
+      page("wide", "/wide/:service", Enum.map(1..n, &"wide_#{&1}"), %{
+        "service" => %{type: :text}
+      })
 
   def page(:cycle) do
     {:ok, page} =
@@ -119,12 +154,17 @@ defmodule Macaw.Live.Test.Paned do
     page
   end
 
-  # A page's mount: its document and the env `Macaw.Live.mount_page/3` takes.
+  # A page's mount: its document and the env `Macaw.Live.mount_page/3` takes. The override
+  # `wide: n` adds the target `wide` of n surfaces, which a session's cookie can't carry.
   def mount(key, live, overrides) do
+    {n, overrides} = Keyword.pop(overrides, :wide)
+    extra = if n, do: wide(n), else: []
+    targets = [page(:twin), page(:detail)] ++ if(n, do: [page({:wide, n})], else: [])
+
     surfaces =
       if key == :cycle,
         do: %{"loop_a" => loop("loop_a", "loop_b"), "loop_b" => loop("loop_b", "loop_a")},
-        else: surfaces()
+        else: Map.merge(surfaces(), Map.new(extra, &{&1.name, &1}))
 
     env =
       [
@@ -133,7 +173,7 @@ defmodule Macaw.Live.Test.Paned do
         registry: Macaw.Live.Test.Regions.registry(),
         ceiling: 1_000,
         surfaces: surfaces,
-        pages: %{"twin" => page(:twin), "detail" => page(:detail)}
+        pages: pages(targets, extra)
       ]
       |> Keyword.merge(overrides)
 

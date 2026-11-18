@@ -51,9 +51,10 @@ defmodule Macaw.Live.Navigation do
   (`Macaw.Page.href/2`) and `live` whether the target's plan equals this page's, so a live
   navigation can carry it; else a full load.
 
-  The page itself is always live. Another target is validated as the page was, with the
-  mount's registry, surfaces, sources and pages; one that doesn't validate is a full load,
-  whose request answers the target's own faults.
+  The page itself is always live. Another target's plan is its validated value's, as the
+  host validated it once with `Macaw.Live.validate_pages/1` and passed it to the mount's
+  `pages:`, so a navigation costs the params' check and a lookup, never a validation: its
+  cost is the same whatever the target page holds.
 
   Its faults: a socket that mounts no page, `{[:page], :not_mounted}`; a target the page's
   actions don't name, `{[:target], {:unknown_page, target}}`; params the target refuses,
@@ -63,18 +64,18 @@ defmodule Macaw.Live.Navigation do
           {:ok, %{href: String.t(), live: boolean()}} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def follow(%Phoenix.LiveView.Socket{} = socket, target, params) do
     case Page.get(socket) do
-      %Page{place: %{holder: :page, validated: %Macaw.Page.Validated{} = validated} = place} ->
-        followed(validated, place, target, params)
+      %Page{place: %{holder: :page, validated: %Macaw.Page.Validated{} = validated, pages: pages}} ->
+        followed(validated, pages, target, params)
 
       _other ->
         {:error, [{[:page], :not_mounted}]}
     end
   end
 
-  defp followed(validated, place, target, params) do
+  defp followed(validated, pages, target, params) do
     with {:ok, page} <- target(validated, target),
          {:ok, href} <- href(page, params) do
-      {:ok, %{href: href, live: live?(validated, place, page)}}
+      {:ok, %{href: href, live: live?(validated, pages, page)}}
     end
   end
 
@@ -95,14 +96,11 @@ defmodule Macaw.Live.Navigation do
     end
   end
 
-  # The page itself shares its own plan; another target's is its validation's.
-  defp live?(validated, _place, %Macaw.Page{name: name}) when name == validated.page.name,
+  # The page itself shares its own plan; another target's is its validated value's, which
+  # the mount's `pages:` holds for every target but the page.
+  defp live?(validated, _pages, %Macaw.Page{name: name}) when name == validated.page.name,
     do: true
 
-  defp live?(validated, place, page) do
-    case Macaw.Page.validate(page, place.given[:registry], Keyword.delete(place.given, :registry)) do
-      {:ok, other} -> other.plan == validated.plan
-      {:error, _faults} -> false
-    end
-  end
+  defp live?(validated, pages, %Macaw.Page{name: name}),
+    do: Map.fetch!(pages, name).plan == validated.plan
 end
