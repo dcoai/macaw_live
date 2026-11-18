@@ -107,10 +107,10 @@ a response with max-age is answered from the cache until it expires and fetched 
             | {:error, :too_large | :timeout | term()}
 ```
 
-`opts` carries `max_bytes:` and `timeout:`. **`Macaw.Live.Proxy.Fetcher.Httpc`**, the default, is OTP's `:httpc` verifying the peer's certificate against the system's roots with hostname checking, following no redirect, streaming the body and stopping at `max_bytes:` (`{:error, :too_large}`), within `timeout:` (visualize's `TileProxy.Fetcher.Httpc`). A test passes a fetcher of its own; nothing in the proxy's suite reaches the network.
+`opts` carries `max_bytes:` and `timeout:`. **`Macaw.Live.Proxy.Fetcher.Httpc`**, the default, is OTP's `:httpc` verifying the peer's certificate against the system's roots with hostname checking, following no redirect, streaming the body and stopping at `max_bytes:` (`{:error, :too_large}`), within `timeout:` (visualize's `TileProxy.Fetcher.Httpc`). Its argument's `transport:`, `{module, arg}`, is what it performs its I/O through, **`Macaw.Live.Proxy.Fetcher.Httpc.Transport`**: `request(arg, request, http_options, options) :: {:ok, ref} | {:error, term}`, `:httpc`'s asynchronous `GET` whose answer comes to the caller as `:httpc`'s `{:http, {ref, ...}}` messages, and `cancel(arg, ref) :: :ok`. **`.Inets`**, OTP's `:httpc`, is the default. The fetcher builds everything else (its `ssl` options, no redirect, the headers, the cap and the timeout), so its test drives it over a recording transport that opens no socket; the real handshake against a local TLS server is an opt-in test (`--include tls`) the default suite excludes. A test passes a fetcher of its own; nothing in the proxy's suite reaches the network.
 
 ```test:live-assets-proxy-fetcher-rule
-the default fetcher verifies the peer, follows no redirect and stops at the byte cap against a local test server; the proxy's suite passes with a test fetcher and no network
+over a recording transport and no socket, the default fetcher asks the peer verified by roots and hostname, no redirect and exact headers, keeps no cookie and stops at the byte cap and timeout; the proxy suite uses a test fetcher and no network
 ```
 
 ## 2. Generated stylesheets {#live-assets-stylesheets}

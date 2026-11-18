@@ -1,7 +1,8 @@
 defmodule Macaw.Live.Test.Https do
   @moduledoc false
-  # A local HTTPS server for the default fetcher's test (spec/06 §1.6), so it reaches no
-  # network: a certificate authority of the test's own, a server certificate for
+  # A local HTTPS server for the opt-in `:tls` test of the default fetcher over OTP's
+  # httpc (spec/06 §1.6; the default suite drives the fetcher over a transport of its own and
+  # opens no socket): a certificate authority of the test's own, a server certificate for
   # `host` (localhost unless given), and a handful of answers by path. Each request is
   # reported to the test as `{:hit, path, request_head}`.
 

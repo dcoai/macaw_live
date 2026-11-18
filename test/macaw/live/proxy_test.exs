@@ -552,71 +552,91 @@ defmodule Macaw.Live.ProxyTest do
   end
 
   # live-assets-proxy-fetcher-rule
-  # (The refused handshakes log at notice level; the test captures them.)
-  @tag :capture_log
+  # The fetcher's I/O is its transport's (`Macaw.Live.Proxy.Fetcher.Httpc.Transport`): this
+  # test gives it one of its own, so everything the fetcher decides is checked and no socket
+  # opens. A real handshake on localhost made the test depend on the machine's load: its
+  # first fetch outlasted its 5 s timeout under the stress run (macaw_live#49). The real
+  # stack is the opt-in `:tls` test below.
   @tag verifies: ["spec/06-assets.md#live-assets-proxy-fetcher-rule"]
-  test "the default fetcher verifies the peer, follows no redirect and stops at the byte cap against a local test server; the proxy's suite passes with a test fetcher and no network",
+  test "over a recording transport and no socket, the default fetcher asks the peer verified by roots and hostname, no redirect and exact headers, keeps no cookie and stops at the byte cap and timeout; the proxy suite uses a test fetcher and no network",
        context do
-    fetcher(context)
+    traced_fetcher(context)
+  end
+
+  defp traced_fetcher(context) do
+    {:ok, calls} = Macaw.Live.Test.Sockets.traced(fn -> fetcher(context) end)
+    assert calls == []
   end
 
   defp fetcher(context) do
     alias Macaw.Live.Proxy.Fetcher.Httpc
-    alias Macaw.Live.Test.Https
 
-    server = Https.start()
-    base = "https://localhost:#{server.port}"
-    trusted = [cacerts: server.cacerts]
+    base = "https://tiles.example"
+    roots = ["a root of the test's own"]
+    transport = {Macaw.Live.Test.Transport, self()}
+    arg = [cacerts: roots, transport: transport]
     opts = [max_bytes: 1_000, timeout: 5_000]
     headers = [{"user-agent", "macaw-live-proxy"}, {"authorization", "Bearer host"}]
 
-    # A trusted peer of the right name: fetched, with exactly the headers given.
+    # Fetched, the answer streamed, with exactly the headers given.
     assert {:ok, %{status: 200, body: "PNG", headers: answered}} =
-             Httpc.fetch(trusted, base <> "/ok.png", headers, opts)
+             Httpc.fetch(arg, base <> "/ok.png", headers, opts)
 
     assert {"content-type", "image/png"} in answered
-    assert_received {:hit, "/ok.png", head}
-    assert head =~ "user-agent: macaw-live-proxy"
-    assert head =~ "authorization: Bearer host"
+    assert_received {:transport, :request, _ref, {url, sent}, http, options}
+    assert url == ~c"https://tiles.example/ok.png"
+    assert sent == [{~c"user-agent", ~c"macaw-live-proxy"}, {~c"authorization", ~c"Bearer host"}]
+    assert options == [sync: false, stream: :self, body_format: :binary]
 
-    # No cookie is kept: the upstream's set-cookie never comes back.
-    {:ok, _} = Httpc.fetch(trusted, base <> "/ok.png", headers, opts)
-    assert_received {:hit, "/ok.png", head}
-    refute head =~ ~r/cookie/i
+    # The peer is verified against the roots given, with the hostname check for the URL's
+    # host; no redirect is followed; the request is bounded by the timeout.
+    assert http[:ssl] == [
+             verify: :verify_peer,
+             cacerts: roots,
+             server_name_indication: ~c"tiles.example",
+             customize_hostname_check: [
+               match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+             ]
+           ]
 
-    # The peer is verified: the system's roots don't know the test's authority, and a
-    # certificate for another name fails the hostname check.
-    # (A server of its own: httpc keeps a verified connection alive, so each refusal is
-    # shown on a connection never opened.)
-    fresh = Https.start()
+    assert http[:autoredirect] == false
+    assert {http[:timeout], http[:connect_timeout]} == {5_000, 5_000}
 
-    assert {:error, _reason} =
-             Httpc.fetch([], "https://localhost:#{fresh.port}/ok.png", headers, opts)
+    # With no roots given, the system's.
+    {:ok, _} = Httpc.fetch([transport: transport], base <> "/ok.png", headers, opts)
+    assert_received {:transport, :request, _ref, _request, http, _options}
+    assert http[:ssl][:cacerts] == :public_key.cacerts_get()
 
-    other = Https.start("other.example")
+    # No cookie is kept: after an answer that set one, the next request carries exactly
+    # the headers given.
+    {:ok, _} = Httpc.fetch(arg, base <> "/ok.png", headers, opts)
+    assert_received {:transport, :request, _ref, {_url, ^sent}, _http, _options}
 
-    assert {:error, _reason} =
-             Httpc.fetch(
-               [cacerts: other.cacerts],
-               "https://localhost:#{other.port}/ok.png",
-               headers,
-               opts
-             )
+    # A peer that fails verification is an error.
+    assert {:error, {:failed_connect, _}} = Httpc.fetch(arg, base <> "/unverified", headers, opts)
+    assert_received {:transport, :request, _ref, _request, _http, _options}
 
-    refute_received {:hit, _path, _head}
+    # No redirect is followed: the 302 is answered as it came, and nothing else is asked.
+    assert {:ok, %{status: 302}} = Httpc.fetch(arg, base <> "/redirect", headers, opts)
+    assert_received {:transport, :request, _ref, _request, _http, _options}
+    refute_received {:transport, :request, _ref, _request, _http, _options}
 
-    # No redirect is followed: the 302 is answered as it came.
-    assert {:ok, %{status: 302}} = Httpc.fetch(trusted, base <> "/redirect", headers, opts)
-    assert_received {:hit, "/redirect", _head}
-    refute_received {:hit, "/ok.png", _head}
+    # It stops reading at the byte cap: the request canceled, and what it had sent dropped.
+    assert Httpc.fetch(arg, base <> "/big.png", headers, opts) == {:error, :too_large}
+    assert_received {:transport, :request, ref, _request, _http, _options}
+    assert_received {:transport, :cancel, ^ref}
+    refute_received {:http, {^ref, _message}}
+    refute_received {:http, {^ref, _message, _more}}
 
-    # It stops reading at the byte cap, and answers within its timeout.
-    assert Httpc.fetch(trusted, base <> "/big.png", headers, opts) == {:error, :too_large}
-
-    assert Httpc.fetch(trusted, base <> "/hang", headers, max_bytes: 1_000, timeout: 200) ==
+    # It answers within its timeout, the request canceled.
+    assert Httpc.fetch(arg, base <> "/hang", headers, max_bytes: 1_000, timeout: 1) ==
              {:error, :timeout}
 
-    # Through the proxy: the local server's tile, and its redirect refused.
+    assert_received {:transport, :request, ref, _request, http, _options}
+    assert {http[:timeout], http[:connect_timeout]} == {1, 1}
+    assert_received {:transport, :cancel, ^ref}
+
+    # Through the proxy: the tile, and its redirect and oversized body refused.
     route = %{name: "tiles", url: base <> "/{y}", types: ["image/png"]}
     {:ok, _} = Assets.put_route(context.live, "test.mapped", route)
 
@@ -624,7 +644,7 @@ defmodule Macaw.Live.ProxyTest do
       Proxy.config!(
         live: context.live,
         origins: %{base => []},
-        fetcher: {Httpc, trusted},
+        fetcher: {Httpc, arg},
         max_bytes: 1_000,
         clock: {Macaw.Live.Clock.Manual, context.clock}
       )
@@ -635,12 +655,72 @@ defmodule Macaw.Live.ProxyTest do
     assert call(proxy, :get, path(route, "y=redirect")).status == 502
     assert call(proxy, :get, path(route, "y=big.png")).status == 502
 
-    # Every other test of the proxy passes a fetcher of its own: none names httpc.
+    # Every other test of the proxy passes a fetcher of its own, and this one the default
+    # fetcher over a transport of its own: none reaches the network.
     source = File.read!(__ENV__.file)
-    [_, others] = String.split(source, "defp fetcher(context) do", parts: 2)
-    [before, _] = String.split(source, "defp fetcher(context) do", parts: 2)
+    [before, others] = String.split(source, "defp fetcher(context) do", parts: 2)
+    [_this, real] = String.split(others, "defp real_tls(context) do", parts: 2)
     assert before =~ "fetcher: {Macaw.Live.Test.Fetcher, self()}"
-    assert others =~ "fetcher: {Httpc, trusted}"
+    refute before =~ "Httpc.fetch("
+    refute before =~ "fetcher: {Macaw.Live.Proxy.Fetcher.Httpc"
+    assert others =~ "fetcher: {Httpc, arg}"
+    assert real =~ "transport: {Macaw.Live.Proxy.Fetcher.Httpc.Transport.Inets, nil}"
+    :ok
+  end
+
+  # The default transport, OTP's `:httpc`, against a real TLS server on localhost: opt-in
+  # (`mix test --include tls`), since a handshake and its sockets depend on the machine's
+  # load and network stack (macaw_live#49); the default suite excludes it.
+  @tag :tls
+  @tag :capture_log
+  @tag verifies: ["spec/06-assets.md#live-assets-proxy-fetcher"]
+  test "with --include tls, the default fetcher over OTP's httpc refuses a peer the roots don't know or of another name, follows no redirect and stops at the byte cap against a real TLS server on localhost",
+       context do
+    real_tls(context)
+  end
+
+  defp real_tls(_context) do
+    alias Macaw.Live.Proxy.Fetcher.Httpc
+    alias Macaw.Live.Test.Https
+
+    server = Https.start()
+    base = "https://localhost:#{server.port}"
+    inets = {Macaw.Live.Proxy.Fetcher.Httpc.Transport.Inets, nil}
+    trusted = [cacerts: server.cacerts, transport: inets]
+    opts = [max_bytes: 1_000, timeout: 5_000]
+    headers = [{"user-agent", "macaw-live-proxy"}]
+
+    assert {:ok, %{status: 200, body: "PNG"}} =
+             Httpc.fetch(trusted, base <> "/ok.png", headers, opts)
+
+    assert_received {:hit, "/ok.png", _head}
+
+    # A server of its own for each refusal: httpc keeps a verified connection alive, so
+    # each is shown on a connection never opened.
+    fresh = Https.start()
+
+    assert {:error, _reason} =
+             Httpc.fetch(
+               [transport: inets],
+               "https://localhost:#{fresh.port}/ok.png",
+               headers,
+               opts
+             )
+
+    other = Https.start("other.example")
+
+    assert {:error, _reason} =
+             Httpc.fetch(
+               [cacerts: other.cacerts, transport: inets],
+               "https://localhost:#{other.port}/ok.png",
+               headers,
+               opts
+             )
+
+    refute_received {:hit, _path, _head}
+
+    assert {:ok, %{status: 302}} = Httpc.fetch(trusted, base <> "/redirect", headers, opts)
+    assert Httpc.fetch(trusted, base <> "/big.png", headers, opts) == {:error, :too_large}
   end
 
   defp flush do

@@ -13,8 +13,13 @@ defmodule Macaw.Live.Proxy.Fetcher.Httpc do
     * it answers within `timeout:` milliseconds, `{:error, :timeout}`;
     * it sends exactly the headers it is given, and keeps no cookie.
 
-  Its argument is a keyword list, `[]` by default; `cacerts:` replaces the system's roots.
+  Its argument is a keyword list, `[]` by default; `cacerts:` replaces the system's roots,
+  and `transport:`, `{module, arg}`, is what it performs its I/O through
+  (`Macaw.Live.Proxy.Fetcher.Httpc.Transport`), OTP's `:httpc` by default. A test gives
+  it a transport of its own, so the fetcher's own logic runs and no socket opens.
   """
+
+  alias Macaw.Live.Proxy.Fetcher.Httpc.Transport
 
   @behaviour Macaw.Live.Proxy.Fetcher
 
@@ -22,7 +27,9 @@ defmodule Macaw.Live.Proxy.Fetcher.Httpc do
   def fetch(arg, url, headers, opts) when is_binary(url) and is_list(headers) do
     max = Keyword.fetch!(opts, :max_bytes)
     timeout = Keyword.fetch!(opts, :timeout)
-    cacerts = Keyword.get(arg || [], :cacerts) || :public_key.cacerts_get()
+    arg = arg || []
+    cacerts = Keyword.get(arg, :cacerts) || :public_key.cacerts_get()
+    transport = Keyword.get(arg, :transport, {Transport.Inets, nil})
 
     request =
       {String.to_charlist(url),
@@ -40,16 +47,22 @@ defmodule Macaw.Live.Proxy.Fetcher.Httpc do
       ]
     ]
 
-    case :httpc.request(:get, request, http, sync: false, stream: :self, body_format: :binary) do
-      {:ok, ref} -> receive_answer(ref, max, System.monotonic_time(:millisecond) + timeout)
-      {:error, reason} -> {:error, reason}
+    {module, transport_arg} = transport
+    options = [sync: false, stream: :self, body_format: :binary]
+
+    case module.request(transport_arg, request, http, options) do
+      {:ok, ref} ->
+        receive_answer(transport, ref, max, System.monotonic_time(:millisecond) + timeout)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp receive_answer(ref, max, deadline) do
+  defp receive_answer(transport, ref, max, deadline) do
     receive do
       {:http, {^ref, :stream_start, headers}} ->
-        stream(ref, max, deadline, strings(headers), [], 0)
+        stream(transport, ref, max, deadline, strings(headers), [], 0)
 
       {:http, {^ref, {{_version, status, _reason}, headers, body}}} ->
         if byte_size(body) > max,
@@ -59,18 +72,18 @@ defmodule Macaw.Live.Proxy.Fetcher.Httpc do
       {:http, {^ref, {:error, reason}}} ->
         {:error, reason}
     after
-      left(deadline) -> cancel(ref, :timeout)
+      left(deadline) -> cancel(transport, ref, :timeout)
     end
   end
 
-  defp stream(ref, max, deadline, headers, chunks, size) do
+  defp stream(transport, ref, max, deadline, headers, chunks, size) do
     receive do
       {:http, {^ref, :stream, chunk}} ->
         size = size + byte_size(chunk)
 
         if size > max,
-          do: cancel(ref, :too_large),
-          else: stream(ref, max, deadline, headers, [chunk | chunks], size)
+          do: cancel(transport, ref, :too_large),
+          else: stream(transport, ref, max, deadline, headers, [chunk | chunks], size)
 
       {:http, {^ref, :stream_end, _trailers}} ->
         body = chunks |> Enum.reverse() |> IO.iodata_to_binary()
@@ -79,14 +92,14 @@ defmodule Macaw.Live.Proxy.Fetcher.Httpc do
       {:http, {^ref, {:error, reason}}} ->
         {:error, reason}
     after
-      left(deadline) -> cancel(ref, :timeout)
+      left(deadline) -> cancel(transport, ref, :timeout)
     end
   end
 
   defp left(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
-  defp cancel(ref, reason) do
-    :ok = :httpc.cancel_request(ref)
+  defp cancel({module, arg}, ref, reason) do
+    :ok = module.cancel(arg, ref)
     flush(ref)
     {:error, reason}
   end

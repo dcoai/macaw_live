@@ -1,4 +1,6 @@
-ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter], exclude: [:bench])
+# `:tls` is the default fetcher over a real TLS server on localhost, opt-in: a test of the
+# default suite opens no socket (macaw_live#49).
+ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter], exclude: [:bench, :tls])
 
 # The routed test LiveView logs each request at debug; the suite reads its own output.
 Logger.configure(level: :info)
