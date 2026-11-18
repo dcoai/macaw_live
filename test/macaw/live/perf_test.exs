@@ -108,7 +108,7 @@ defmodule Macaw.Live.PerfTest do
 
   # live-perf-affected-rule
   @tag verifies: ["spec/07-performance.md#live-perf-affected-rule"]
-  test "on a 40-cell surface an event bound into one cell renders and proves it once and no other, and the diff holds one component; an event bound into a fetched slot renders that cell once, after its fetch answers",
+  test "on a 40-cell surface an event bound into one cell renders it once, in its proof, and no other, and the diff holds one component; an event bound into a fetched slot renders that cell once, after its fetch answers",
        context do
     affected(context)
   end
@@ -126,8 +126,9 @@ defmodule Macaw.Live.PerfTest do
         settle(view)
       end)
 
-    # Its proof and its component: once each; no other cell rendered or transitioned.
-    assert reports(:rendered, "#{s}-bound") == 2
+    # Rendered once, in its proof, which its component places; no other cell rendered or
+    # transitioned.
+    assert reports(:rendered, "#{s}-bound") == 1
 
     others =
       for cell <- order -- ["bound"], (n = reports(:rendered, "#{s}-#{cell}")) > 0, do: {cell, n}
@@ -143,7 +144,7 @@ defmodule Macaw.Live.PerfTest do
     assert reports(:rendered, "#{s}-fetched") == 0
     Macaw.Live.Test.Gate.release(gate)
     settle(view)
-    assert reports(:rendered, "#{s}-fetched") == 2
+    assert reports(:rendered, "#{s}-fetched") == 1
     for cell <- order -- ["fetched"], do: assert(reports(:rendered, "#{s}-#{cell}") == 0)
   end
 

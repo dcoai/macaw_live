@@ -158,8 +158,9 @@ the first render, its wrapper and LiveView's data-phx attributes removed, equals
 
 **Each cell is a `Macaw.Live.CellComponent`**, a `Phoenix.LiveComponent` whose id is the cell's instance id (`"<surface>-<cell>"`), so **the diff a change costs is that cell's alone** (visualize spec/15 §9.1).
 - **Its root** is the cell's `div` with the layout's classes and the instance's id, as `render/3` writes it; LiveView adds its `data-phx-component` there.
-- **Its assigns** are the component's seven ([macaw_component 02 §1](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-assigns)): `context`, `settings`, `declarations`, `drawn`, `deliveries` (a pure component), `value` (a contained one) and `prepared` (what the component's `prepare/2` built for the placement), with the module, kind and the sequence number of the last update it took.
-- **It renders the component as a function component is called:** `module.render(kind, assigns)` with the seven assigns and LiveView's change tracking passed through, so an expression that reads only unchanged assigns is not evaluated and not sent, a nested read (`@value.segments`) is tracked by its own value, and **a keyed comprehension sends only the entries that changed**. A component that keeps a part as its own key of its value (visualize D-205) gets that part's economy with no help from the runtime.
+- **It places what the proof rendered** (§3.3): a pure cell's update carries its proof's placed render, which the component places in its root **without calling the component's render again**, so a change renders a pure cell once. A safe value is placed whole. A HEEx render (`%Phoenix.LiveView.Rendered{}`) is placed as the proof answered it, with LiveView's change tracking: LiveView evaluates of it only what that tracking finds changed, and **a keyed comprehension sends only the entries that changed**, an entry whose variables equal those LiveView last sent evaluated not at all.
+- **A connected contained cell is rendered by its component**, its process having proved the render ([02 §4](02-contained-cells.md#live-cells-proof)): as a function component is called, `module.render(kind, assigns)` with the seven assigns ([macaw_component 02 §1](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-assigns)), `context`, `settings`, `declarations`, `drawn`, `deliveries`, `value` and `prepared` (what the component's `prepare/2` built for the placement), and LiveView's change tracking passed through, so an expression that reads only unchanged assigns is not evaluated and not sent, a nested read (`@value.segments`) is tracked by its own value, and a keyed comprehension sends only the entries that changed. A component that keeps a part as its own key of its value (visualize D-205) gets that part's economy with no help from the runtime, and its value crosses from its process once, as itself ([07 §5](07-performance.md#live-perf-boundary)).
+- **Its assigns** are the placed render, or for a connected contained cell the seven, with the module, kind and the sequence number of the last update it took.
 - **It takes its first assigns from `init`** and later ones only by `send_update/3` from the page carrying a sequence number greater than the one it holds. A re-render of the parent passes `init` again, and the component ignores it.
 - **A cell whose markup couldn't be proved** renders `Macaw.Component.Drawn.render(:crashed, context)` in its root in place of the component's render.
 
@@ -169,21 +170,28 @@ an update to one cell's component sends only that component in the diff; an upda
 
 ### 3.3 Proved renders {#live-proc-proof}
 
-**No component's render runs first in the page's process.** A component's raise is its host's to take ([macaw 06 §3.6](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-render)), and a raise in the page's process would take down the page that carries the visitor's state and observation ([macaw 05 §4](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-states)). So every cell's markup is **proved** in a process of its own before the page renders it, and the page then renders exactly the assigns that were proved:
-- **A render is a pure function of its assigns** ([macaw_component 02 §7](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-contained); a render reads no clock and holds no process), so assigns that rendered whole in one process render, whole or in part, in another. That is what makes the proof sound; the page never renders assigns that were not proved.
-- **A pure cell** is proved by `Macaw.Live.Proof.pure/4`: `Macaw.Data.Bounded.run/2` of the render written out to iodata (`Phoenix.HTML.Safe.to_iodata/1`), under `render_timeout:` and `render_reductions:`, the process's heap limited as a contained cell's is ([02 §6](02-contained-cells.md#live-cells-heap)). Several affected pure cells are proved concurrently.
-- **A contained cell** is proved in its own process after each batch ([02 §4](02-contained-cells.md#live-cells-proof)). Before the socket connects, where no cell process exists, `Macaw.Live.Proof.contained/4` runs the value's whole path (`init/2`, every delivery in slot order, every bound value in name order, then `size/2`, as `render/3` builds it) and the proof in one bounded process, and answers the value with the markup.
+**No component's render runs first in the page's process.** A component's raise is its host's to take ([macaw 06 §3.6](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-render)), and a raise in the page's process would take down the page that carries the visitor's state and observation ([macaw 05 §4](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-states)). So every cell's markup is **proved** in a process of its own before the page places it, and **the markup proved is the markup placed**: a proof answers what it rendered, and the page places that, never rendering the same assigns again:
+- **A render is a pure function of its assigns** ([macaw_component 02 §7](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-contained); a render reads no clock and holds no process), so assigns that rendered whole in one process render, whole or in part, in another. That is what makes the proof sound; the page never places or renders assigns that were not proved.
+- **What a proof renders** is `Macaw.Live.Proof.render/3`, run in the proof's process: a safe value written out (`Phoenix.HTML.Safe.to_iodata/1`) to one binary, `{:safe, binary}`, which the proof's answer and the component's update copy by reference; or a `%Phoenix.LiveView.Rendered{}`, written out whole there, which proves it, and answered as it is, so its change tracking is kept: the page's LiveView evaluates of it only the expressions that tracking finds changed, the same assigns' expressions, which rendered whole in the proof. (Evaluating it into a tree of values instead was measured on a 1,000-row keyed table: the proof cost 16% more and the tree copied about 420,000 words into the page and again through the update, against LiveView's tracked evaluation of one changed row at about 46,000 reductions.)
+- **A pure cell** is proved by `Macaw.Live.Proof.pure/4`: `Macaw.Data.Bounded.run/2` of `render/3`, under `render_timeout:` and `render_reductions:`, the process's heap limited as a contained cell's is ([02 §6](02-contained-cells.md#live-cells-heap)). Several affected pure cells are proved concurrently. Its answer is what it rendered, never the assigns, which the page holds.
+- **A contained cell** is proved in its own process after each batch ([02 §4](02-contained-cells.md#live-cells-proof)), and its component renders the proved value with change tracking (§3.2). Before the socket connects, where no cell process exists, `Macaw.Live.Proof.contained/4` runs the value's whole path (`init/2`, every delivery in slot order, every bound value in name order, then `size/2`, as `render/3` builds it) and the proof in one bounded process, and answers the value with what it rendered, which the page places.
 - **What a failed proof answers:** `{:crashed, reason}`, `reason` one of `{:raised, module}` (the exception's module, never its message, which may hold data), `:killed` (its heap limit), `:hung` and `{:reductions, spent}`. The cell is drawn `crashed` (§3.2) and the reason is in `info/1` (§6).
 - **A pure cell is tried again on its next change**, never on a timer: its render is a function of its assigns, so the same assigns would fail the same way. A contained cell is restarted with its backoff ([02 §5](02-contained-cells.md#live-cells-restart)).
 
 ```elixir
-@spec pure(module(), atom(), map(), keyword()) :: {:ok, iodata()} | {:crashed, reason}
+@type placed :: {:safe, binary()} | Phoenix.LiveView.Rendered.t()
+@spec render(module(), atom(), map()) :: placed
+@spec pure(module(), atom(), map(), keyword()) :: {:ok, placed} | {:crashed, reason}
 @spec contained(module(), atom(), inputs :: map(), keyword()) ::
-        {:ok, value :: term(), iodata()} | {:crashed, reason}
+        {:ok, value :: term(), placed} | {:crashed, reason}
 ```
 
 ```test:live-proc-proof-rule
 a pure component raising in render, looping and growing its heap is drawn crashed with its reason, the page process alive and every other cell drawn; the reason names the exception's module and no message; the same assigns are not tried again, and the next change of the cell's inputs is; a component that renders is drawn from exactly the proved assigns
+```
+
+```test:live-proc-proof-placed
+a changed pure cell renders once per change, in its proof; what the proof answers is placed with the markup rendering in the component gives, for every built-in fixture and a HEEx render with a keyed comprehension, whose diff still sends only the entries that changed; a safe render crosses from the proof and through its component's update as one referenced binary
 ```
 
 ```test:live-proc-proof-socketless
@@ -230,7 +238,7 @@ a contained cell, a turn and a proof each crashing leave the page and every othe
 
 | Field | Holds |
 |---|---|
-| `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns, its pending inputs, its process and restarts |
+| `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns and what they rendered, its pending inputs, its process and restarts |
 | `monitors` | one `Macaw.Data.Monitor` per source the page reads, over every mounted surface's readers of it ([03 §2](03-live-data.md#live-data-monitor)) |
 | `derived` | the page's `Macaw.Data.Derived.Engine`, when any derived source is declared ([03 §3](03-live-data.md#live-data-pulses)) |
 | `mirrors` | the values of other processes' nodes this page reads, each with its sequence ([04 §1](04-cross-process.md#live-edges-protocol)) |

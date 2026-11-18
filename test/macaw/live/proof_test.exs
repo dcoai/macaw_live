@@ -58,7 +58,7 @@ defmodule Macaw.Live.ProofTest do
       assigns: Map.take(spec.assigns, [:context, :settings, :declarations, :drawn])
     }
 
-    assert {:ok, value, iodata} = Proof.contained(spec.module, spec.kind, inputs)
+    assert {:ok, value, {:safe, html}} = Proof.contained(spec.module, spec.kind, inputs)
     assert value == built.assigns.value
 
     assert value.log == [
@@ -69,7 +69,7 @@ defmodule Macaw.Live.ProofTest do
              {:size, spec.assigns.context.size}
            ]
 
-    assert IO.iodata_to_binary(iodata) =~ "<p>Hello: 3 rows at "
+    assert html =~ "<p>Hello: 3 rows at "
 
     # A raise in init, a transition or the render is a crash with the exception's module.
     capture_log(fn ->

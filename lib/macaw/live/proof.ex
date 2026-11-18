@@ -9,9 +9,11 @@ defmodule Macaw.Live.Proof do
   process render in another; the page renders exactly the assigns that were proved, and a
   component's raise, loop or runaway heap takes down only its proof.
 
-  A proof is `Macaw.Data.Bounded.run/2` of the render written out to iodata
-  (`Phoenix.HTML.Safe.to_iodata/1`), under a timeout and a reduction cap, its process's
-  heap limited with `kill: true`. A failed proof answers `{:crashed, reason}`:
+  **The markup proved is the markup placed** (spec/01 §3.3): a proof answers what it
+  rendered, `t:placed/0`, and the page places it without rendering the component again.
+  A proof is `Macaw.Data.Bounded.run/2` of `render/3`, under a timeout and a reduction
+  cap, its process's heap limited with `kill: true`. A failed proof answers
+  `{:crashed, reason}`:
 
     * `{:raised, module}`, the exception's module, never its message, which may hold data
       (`:throw` for a throw and `:exit` for an exit, which have none);
@@ -21,24 +23,58 @@ defmodule Macaw.Live.Proof do
   """
 
   alias Macaw.Data.Bounded
+  alias Phoenix.LiveView.Rendered
+
+  @typedoc """
+  What a proof rendered, as the page places it (`render/3`): a safe value written out to
+  one binary, or the `%Phoenix.LiveView.Rendered{}` a HEEx render answered, proved whole.
+  """
+  @type placed :: {:safe, binary()} | Rendered.t()
 
   @typedoc "Why a proof failed."
   @type reason ::
           {:raised, module() | :throw | :exit} | :killed | :hung | {:reductions, pos_integer()}
 
   @doc """
-  A pure cell's render proved (spec/01 §3.3): `{:ok, iodata}`, the markup it rendered, or
-  `{:crashed, reason}`. `opts`: `timeout:` (ms, `1_000`), `reductions:` (`50_000_000`) and
-  `heap:` (the process's heap limit in words, none by default).
+  A pure cell's render proved (spec/01 §3.3): `{:ok, placed}`, what it rendered as
+  `render/3` answers it, or `{:crashed, reason}`. `opts`: `timeout:` (ms, `1_000`),
+  `reductions:` (`50_000_000`) and `heap:` (the process's heap limit in words, none by
+  default).
   """
-  @spec pure(module(), atom(), map(), keyword()) :: {:ok, iodata()} | {:crashed, reason()}
+  @spec pure(module(), atom(), map(), keyword()) :: {:ok, placed()} | {:crashed, reason()}
   def pure(module, kind, assigns, opts \\ [])
       when is_atom(module) and is_atom(kind) and is_map(assigns),
-      do: run(fn -> module.render(kind, assigns) |> Phoenix.HTML.Safe.to_iodata() end, opts)
+      do: run(fn -> render(module, kind, assigns) end, opts)
+
+  @doc """
+  A component's render, whole, as the page places it (spec/01 §3.3). It is the proof's
+  work, run in the proof's process; whatever it raises fails the proof.
+
+    * **A safe value** is written out (`Phoenix.HTML.Safe.to_iodata/1`) to one binary,
+      `{:safe, binary}`, which the page places whole: the proof's answer and the
+      component's update copy its reference, never the markup.
+    * **A `%Phoenix.LiveView.Rendered{}`** (a HEEx render) is written out whole, which
+      proves it, and answered as it is, so LiveView's change tracking is kept: placed, it
+      evaluates in the page only what that tracking finds changed (a keyed comprehension
+      its changed entries, an entry whose variables equal those it last sent not at all),
+      the same assigns' expressions, which rendered whole here.
+  """
+  @spec render(module(), atom(), map()) :: placed()
+  def render(module, kind, assigns) when is_atom(module) and is_atom(kind) and is_map(assigns) do
+    case module.render(kind, assigns) do
+      %Rendered{} = rendered ->
+        _proved = Phoenix.HTML.Safe.to_iodata(rendered)
+        rendered
+
+      html ->
+        {:safe, html |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()}
+    end
+  end
 
   @doc """
   A contained cell's value built and its render proved before the socket connects (spec/01
-  §3.3), where no cell process exists: `{:ok, value, iodata}`, or `{:crashed, reason}`.
+  §3.3), where no cell process exists: `{:ok, value, placed}` (`render/3`'s), or
+  `{:crashed, reason}`.
   One bounded process runs the value's whole path as `Macaw.Surface.render/3` builds it,
   `init/2`, every delivery in slot order, every bound value in name order (the handed
   selection last), then `size/2`, and renders it with the seven assigns. It never ticks.
@@ -49,18 +85,18 @@ defmodule Macaw.Live.Proof do
   assigns `context`, `settings`, `declarations`, `drawn` and `prepared`). `opts` are `pure/4`'s.
   """
   @spec contained(module(), atom(), map(), keyword()) ::
-          {:ok, term(), iodata()} | {:crashed, reason()}
+          {:ok, term(), placed()} | {:crashed, reason()}
   def contained(module, kind, inputs, opts \\ [])
       when is_atom(module) and is_atom(kind) and is_map(inputs) do
     case run(contained_thunk(module, kind, inputs), opts) do
-      {:ok, {value, iodata}} -> {:ok, value, iodata}
+      {:ok, {value, placed}} -> {:ok, value, placed}
       {:crashed, reason} -> {:crashed, reason}
     end
   end
 
   @doc false
-  # `contained/4`'s work as a thunk, `{value, iodata}`, for `many/2`.
-  @spec contained_thunk(module(), atom(), map()) :: (-> {term(), iodata()})
+  # `contained/4`'s work as a thunk, `{value, placed}`, for `many/2`.
+  @spec contained_thunk(module(), atom(), map()) :: (-> {term(), placed()})
   def contained_thunk(module, kind, inputs) do
     fn ->
       value = Macaw.Component.init(module, inputs.settings, inputs.context)
@@ -72,7 +108,7 @@ defmodule Macaw.Live.Proof do
         |> Map.put(:deliveries, %{})
         |> Map.put(:value, value)
 
-      {value, module.render(kind, assigns) |> Phoenix.HTML.Safe.to_iodata()}
+      {value, render(module, kind, assigns)}
     end
   end
 

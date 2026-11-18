@@ -83,7 +83,7 @@ defmodule Macaw.Live.EventsTest do
     assert values(view, s)["sort"] == "host"
     assert Diffs.components(diffs) == [cids["#{s}-table_services"]]
     refute Diffs.parent?(diffs)
-    # Rendered twice, its proof and its component, and no other cell at all.
+    # Rendered once, in its proof, and no other cell at all.
     assert renders(cells) == %{
              "#{s}-table_services" => 0,
              "#{s}-label" => 0,
@@ -211,8 +211,8 @@ defmodule Macaw.Live.EventsTest do
     render(view)
     assert Macaw.Live.info(ask(view, & &1)).turn == :idle
 
-    # The count, affected by all three, rendered once (its proof and its component).
-    assert renders(["#{s}-count_metrics"]) == %{"#{s}-count_metrics" => 2}
+    # The count, affected by all three, rendered once, in its proof.
+    assert renders(["#{s}-count_metrics"]) == %{"#{s}-count_metrics" => 1}
 
     assert page(view).surfaces[s].cells["count_metrics"].assigns.deliveries["rows"].served.params ==
              %{"agg" => "max"}
@@ -402,8 +402,8 @@ defmodule Macaw.Live.EventsTest do
       Macaw.Live.Test.Label.render(:content, held.assigns) |> Phoenix.HTML.safe_to_string()
 
     assert html =~ ~s(id="#{s}-raises">#{expected}</div>)
-    # Its proof and its component: two renders of the new assigns.
-    assert renders(["#{s}-raises"]) == %{"#{s}-raises" => 3}
+    # One render of the new assigns, its proof, which its component places.
+    assert renders(["#{s}-raises"]) == %{"#{s}-raises" => 2}
   end
 
   # live-proc-stable-assigns
@@ -491,6 +491,7 @@ defmodule Macaw.Live.EventsTest do
                :name,
                :pending,
                :pid,
+               :placed,
                :restarts,
                :run,
                :seq

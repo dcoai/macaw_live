@@ -35,10 +35,10 @@ on the reference grid, a data move and an interaction move each cost at most 5,0
 
 ## 2. Only affected cells re-render {#live-perf-affected}
 
-**An event re-renders exactly the cells it affects** ([01 §5](01-processes.md#live-proc-events)). On a surface of 40 counting cells, an event changing a state bound into one cell's settings renders that cell once, proves it once, transitions no contained cell it doesn't bind, and the diff holds one component.
+**An event re-renders exactly the cells it affects** ([01 §5](01-processes.md#live-proc-events)). On a surface of 40 counting cells, an event changing a state bound into one cell's settings renders that cell once, in its proof, whose markup its component places ([01 §3.3](01-processes.md#live-proc-proof)), transitions no contained cell it doesn't bind, and the diff holds one component.
 
 ```test:live-perf-affected-rule
-on a 40-cell surface an event bound into one cell renders and proves it once and no other, and the diff holds one component; an event bound into a fetched slot renders that cell once, after its fetch answers
+on a 40-cell surface an event bound into one cell renders it once, in its proof, and no other, and the diff holds one component; an event bound into a fetched slot renders that cell once, after its fetch answers
 ```
 
 ## 3. An unchanged component sends nothing {#live-perf-unchanged}

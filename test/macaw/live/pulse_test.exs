@@ -115,9 +115,9 @@ defmodule Macaw.Live.PulseTest do
     html = render(view)
     assert html =~ "Services: 4 rows" and html =~ "Metrics: 5 rows" and html =~ "Events: 3 rows"
 
-    for cell <- ~w(services events), do: assert(renders("#{s}-#{cell}") == 2)
+    for cell <- ~w(services events), do: assert(renders("#{s}-#{cell}") == 1)
     # The bound count reads metrics too, and renders once in the pulse.
-    assert renders("#{s}-metrics") == 2 and renders("#{s}-bound") == 2
+    assert renders("#{s}-metrics") == 1 and renders("#{s}-bound") == 1
     # Nothing after the first stage writes state.
     assert page(view).surfaces[s].state == state
 
@@ -133,7 +133,7 @@ defmodule Macaw.Live.PulseTest do
     settle(view)
     # Its request moved, the reader left the pushed pool for one fetched afresh.
     assert render(view) =~ "Moved: 4 rows"
-    assert renders("#{s}-bound") == 2
+    assert renders("#{s}-bound") == 1
     # Each reader asked once: the moved request's pool fetched once.
     assert [{:fetched, "metrics", %{"agg" => "max"}, _}] = flush(:fetched)
 
@@ -218,8 +218,8 @@ defmodule Macaw.Live.PulseTest do
     assert Engine.runs(engine.())[["both"]] == runs[["both"]] + 1
     assert Engine.runs(engine.())[["total"]] == runs[["total"]] + 1
     assert render(view) =~ "Rows: 9 rows"
-    # Each reading cell rendered once, after it: its proof and its component.
-    assert renders("#{s}-both") == 2 and renders("#{s}-total") == 2
+    # Each reading cell rendered once, after it, in its proof.
+    assert renders("#{s}-both") == 1 and renders("#{s}-total") == 1
 
     # A failing derived source keeps its last output and marks no reader: the source
     # reading it doesn't run, and the cell reading it keeps its rows, drawn stale.
@@ -268,7 +268,7 @@ defmodule Macaw.Live.PulseTest do
     settle(view)
     assert page(view).turned > turned
     assert render(view) =~ "Services: 53 rows"
-    assert renders("#{s}-count_services") == 2
+    assert renders("#{s}-count_services") == 1
     assert flush(:fetched) == []
 
     # Each reader of the source's pool finished for itself: the count's own budget.

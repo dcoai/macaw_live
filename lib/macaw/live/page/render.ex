@@ -63,11 +63,11 @@ defmodule Macaw.Live.Page.Render do
   @doc false
   # The named cells of a held surface built from `fetched` at `now` and proved, each in a
   # process of its own and several at once (spec/01 §3.3): `{:ok, [cell]}` in the order
-  # named, each with its proved assigns or its crash. The page's process builds only what
-  # runs no component code: a contained cell's value is built in its proof by
-  # `Macaw.Live.Proof.contained/4`'s path, as render/3 builds it. A pure cell whose assigns
-  # equal the ones it last tried keeps its outcome and is not proved again (spec/01 §3.3:
-  # the same assigns would fail the same way).
+  # named, each with what its proof rendered (`placed`, which its component places) or its
+  # crash. The page's process builds only what runs no component code: a contained cell's
+  # value is built in its proof by `Macaw.Live.Proof.contained/4`'s path, as render/3
+  # builds it. A pure cell whose assigns equal the ones it last tried keeps its outcome and
+  # is not proved again (spec/01 §3.3: the same assigns would fail the same way).
   @spec proved(map(), map(), [String.t()], DateTime.t()) ::
           {:ok, [Page.cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def proved(_held, _fetched, [], _now), do: {:ok, []}
@@ -98,12 +98,14 @@ defmodule Macaw.Live.Page.Render do
       built =
         Map.new(tried, &{&1.name, Map.fetch!(held.cells, &1.name)})
         |> Map.merge(
-          Map.new(untried, &{&1.name, outcome(held, &1, Map.fetch!(outcomes, &1.name))})
+          Map.new(untried, fn spec ->
+            {spec.name, outcome(held, spec, answered(spec, Map.fetch!(outcomes, spec.name)))}
+          end)
         )
         |> Map.merge(
           Map.new(contained_specs, fn spec ->
             inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
-            cell = outcome(held, spec, Map.fetch!(outcomes, spec.name))
+            cell = outcome(held, spec, answered_value(spec, Map.fetch!(outcomes, spec.name)))
             {spec.name, %{cell | run: Contained.run(inputs)}}
           end)
         )
@@ -118,41 +120,44 @@ defmodule Macaw.Live.Page.Render do
   def contained?(validated, name),
     do: Map.fetch!(validated.cells, name).declarations.isolation == :contained
 
-  # A pure cell's proof renders its assigns; a contained cell's builds its value by
-  # render/3's path and renders it, answering the assigns it rendered.
-  defp thunk(spec) do
-    fn ->
-      spec.module.render(spec.kind, spec.assigns) |> Phoenix.HTML.Safe.to_iodata()
-      spec.assigns
-    end
-  end
+  # A pure cell's proof renders its assigns and answers what it rendered, never the assigns,
+  # which the page holds; a contained cell's builds its value by render/3's path and renders
+  # it, answering the value and what it rendered.
+  defp thunk(spec), do: fn -> Macaw.Live.Proof.render(spec.module, spec.kind, spec.assigns) end
+
+  defp answered(spec, {:ok, placed}), do: {:ok, spec.assigns, placed}
+  defp answered(_spec, {:crashed, reason}), do: {:crashed, reason}
+
+  defp answered_value(spec, {:ok, {value, placed}}),
+    do: {:ok, Map.put(spec.assigns, :value, value), placed}
+
+  defp answered_value(_spec, {:crashed, reason}), do: {:crashed, reason}
 
   defp contained_thunk(held, spec, inputs) do
-    work =
-      Macaw.Live.Proof.contained_thunk(spec.module, spec.kind, %{
-        settings: Map.fetch!(held.validated.cells, spec.name).settings,
-        context: spec.assigns.context,
-        deliveries: inputs.deliveries,
-        bound: Contained.first(inputs).bound,
-        size: inputs.size,
-        assigns: inputs.assigns
-      })
-
-    fn ->
-      {value, _iodata} = work.()
-      Map.put(spec.assigns, :value, value)
-    end
+    Macaw.Live.Proof.contained_thunk(spec.module, spec.kind, %{
+      settings: Map.fetch!(held.validated.cells, spec.name).settings,
+      context: spec.assigns.context,
+      deliveries: inputs.deliveries,
+      bound: Contained.first(inputs).bound,
+      size: inputs.size,
+      assigns: inputs.assigns
+    })
   end
 
   @doc false
   # A cell as the page holds it from its spec and its proof's outcome, keeping the sequence
-  # its component last took.
-  @spec outcome(map(), map(), {:ok, map()} | {:crashed, term()}) :: Page.cell()
+  # its component last took: `{:ok, assigns, placed}`, the assigns proved and what they
+  # rendered (`nil` for a contained cell whose process renders it), or the crash.
+  @spec outcome(
+          map(),
+          map(),
+          {:ok, map(), Macaw.Live.Proof.placed() | nil} | {:crashed, term()}
+        ) :: Page.cell()
   def outcome(held, spec, outcome) do
-    {assigns, drawn} =
+    {assigns, placed, drawn} =
       case outcome do
-        {:ok, assigns} -> {assigns, :ok}
-        {:crashed, reason} -> {spec.assigns, {:crashed, reason}}
+        {:ok, assigns, placed} -> {assigns, placed, :ok}
+        {:crashed, reason} -> {spec.assigns, nil, {:crashed, reason}}
       end
 
     previous = Map.get(held.cells, spec.name)
@@ -164,6 +169,7 @@ defmodule Macaw.Live.Page.Render do
       kind: spec.kind,
       classes: spec.classes,
       assigns: assigns,
+      placed: placed,
       drawn: drawn,
       seq: if(previous, do: previous.seq, else: 0),
       pending: nil,

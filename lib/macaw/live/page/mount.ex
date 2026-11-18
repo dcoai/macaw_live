@@ -169,7 +169,7 @@ defmodule Macaw.Live.Page.Mount do
            Contained.inputs(held.validated, held.state, spec, Map.fetch!(fetched, spec.name))
 
          cell = %{
-           Render.outcome(held, spec, {:ok, spec.assigns})
+           Render.outcome(held, spec, {:ok, spec.assigns, nil})
            | drawn: :loading,
              run: Contained.run(inputs)
          }

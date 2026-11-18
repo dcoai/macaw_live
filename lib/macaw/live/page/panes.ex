@@ -262,13 +262,19 @@ defmodule Macaw.Live.Page.Panes do
   end
 
   @doc false
-  # A cell's first render as its component takes it, with the panes it shows.
+  # A cell's render as its component takes it, with the panes it shows: what its proof
+  # rendered (`placed`), which the component places, or, with none, the six assigns its
+  # component renders or draws its notice from (spec/01 §3.2). A placed cell's assigns
+  # aren't carried: its component reads none of them.
   @spec init(Page.t(), map(), Page.cell()) :: map()
   def init(page, held, cell) do
+    placed = cell.placed
+
     %{
       module: cell.module,
       kind: cell.kind,
-      assigns: cell.assigns,
+      placed: placed,
+      assigns: if(placed, do: %{}, else: cell.assigns),
       seq: cell.seq,
       drawn: cell.drawn,
       panes: of(page, held, cell.name)

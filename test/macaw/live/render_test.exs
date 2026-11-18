@@ -128,7 +128,14 @@ defmodule Macaw.Live.RenderTest do
       ask(view, fn socket ->
         {surface, cell} = Page.get(socket).instances[instance]
         held = Page.get(socket).surfaces[surface].cells[cell]
-        Phoenix.LiveView.send_update(CellComponent, id: instance, update: change.(held))
+        # The changed assigns proved, as the page proves them, and what they rendered placed.
+        changed = change.(held)
+        placed = Proof.render(changed.module, changed.kind, changed.assigns)
+
+        Phoenix.LiveView.send_update(CellComponent,
+          id: instance,
+          update: %{changed | placed: placed}
+        )
       end)
 
       # The update is in the view's mailbox ahead of this round trip.
@@ -352,8 +359,8 @@ defmodule Macaw.Live.RenderTest do
       %{settings: %{"mode" => mode, "label" => "x"}, context: %{instance: "p"}}
     end
 
-    assert {:ok, iodata} = Proof.pure(Macaw.Live.Test.Label, :content, assigns.("ok"))
-    assert IO.iodata_to_binary(iodata) == "<p>x</p>"
+    assert Proof.pure(Macaw.Live.Test.Label, :content, assigns.("ok")) ==
+             {:ok, {:safe, "<p>x</p>"}}
 
     assert Proof.pure(Macaw.Live.Test.Label, :content, assigns.("raise")) ==
              {:crashed, {:raised, ArgumentError}}
@@ -372,5 +379,96 @@ defmodule Macaw.Live.RenderTest do
     assert Macaw.Live.Cell.limit([nil, 10], 100, 25_000_000) == 1_000_000 + 4_096 * 110
     assert Macaw.Live.Cell.limit([100_000], 5_000, 25_000_000) == 1_000_000 + 4_096 * 5_000
     assert Macaw.Live.Cell.limit([5_000, 5_000], 5_000, 25_000_000) == 25_000_000
+  end
+
+  # Every built-in on one surface, its containers drawing their panes' markers.
+  defp builtins do
+    pane = fn names ->
+      for n <- names, do: %{name: n, label: String.upcase(n), surface: "p" <> n}
+    end
+
+    Surface.build!("builtins",
+      cells: [
+        {"macaw.table", source: "services"},
+        {"macaw.status_grid",
+         source: "services", fields: %{"name" => "host", "status" => "host", "detail" => "v"}},
+        {"macaw.stat", source: "services", fields: %{"value" => "v"}},
+        {"macaw.meter", source: "services", settings: %{"max" => 10}, fields: %{"value" => "v"}},
+        {"macaw.record", source: "services", fields: %{"fields" => ["host", "v"]}},
+        {"macaw.feed", source: "services", fields: %{"t" => "t", "title" => "host"}},
+        {"macaw.tabs", settings: %{"label" => "Views"}, panes: pane.(~w(a b))},
+        {"macaw.drawer", settings: %{"label" => "More"}, panes: pane.(~w(a))},
+        {"macaw.accordion", panes: pane.(~w(a b))},
+        {"macaw.split", panes: pane.(~w(a b))}
+      ]
+    )
+  end
+
+  defp markup(html), do: html |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+
+  # The renders a test component reported for `instance` since it listened.
+  defp reported(instance, n \\ 0) do
+    receive do
+      {:rendered, ^instance, _settings, _pid} -> reported(instance, n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # live-proc-proof-placed
+  @tag verifies: ["spec/01-processes.md#live-proc-proof-placed"]
+  test "a changed pure cell renders once per change, in its proof; what the proof answers is placed with the markup rendering in the component gives, for every built-in fixture and a HEEx render with a keyed comprehension, whose diff still sends only the entries that changed; a safe render crosses from the proof and through its component's update as one referenced binary",
+       context do
+    proof_placed(context)
+  end
+
+  defp proof_placed(context) do
+    # The markup placed is the markup rendering in the component gives: every built-in and
+    # every fixture surface, the keyed fixture's HEEx render among them.
+    surfaces = [builtins() | Enum.map(@fixtures, &Fixtures.surface/1)]
+
+    for surface <- surfaces do
+      {:ok, validated} = Surface.validate(surface, Fixtures.registry(), Fixtures.sources())
+      fetched = Surface.fetch(validated, env())
+      {:ok, cells} = Surface.cells(validated, fetched, env())
+
+      for cell <- cells do
+        placed = Proof.render(cell.module, cell.kind, cell.assigns)
+        assert markup(placed) == markup(cell.module.render(cell.kind, cell.assigns))
+
+        case placed do
+          {:safe, html} -> assert is_binary(html)
+          %Phoenix.LiveView.Rendered{} -> assert cell.module == Macaw.Live.Test.Keyed
+        end
+      end
+    end
+
+    # A changed pure cell renders once, in its proof, and its component places that.
+    {:ok, view, _html} = visit(context, [{:wide, []}, {:status, []}])
+    # Settled first: the mount's own work (the visit joined, the sizes measured) done.
+    settle(view)
+    Macaw.Live.Test.Reports.listen("wide-bound")
+
+    mw =
+      JSON.encode!(%{
+        "instance" => "wide-bound",
+        "name" => "pick",
+        "value" => %{"label" => "Once"}
+      })
+
+    render_hook(view, "mw-event", %{"mw" => mw})
+    settle(view)
+    html = render(view)
+    assert html =~ ~s(id="wide-bound"><p>Once</p>)
+    assert reported("wide-bound") == 1
+
+    # A safe render crosses as one referenced binary: the proof's answer and the update
+    # carry its reference, a few words whatever the markup's bytes.
+    table = page(view).surfaces["status"].cells["table_services"]
+    assert {:safe, html} = table.placed
+    assert byte_size(html) > 64 and :erts_debug.flat_size(table.placed) <= 16
+
+    init = Macaw.Live.Page.Panes.init(page(view), page(view).surfaces["status"], table)
+    assert init.assigns == %{} and :erts_debug.flat_size(init.placed) <= 16
   end
 end
