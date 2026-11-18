@@ -182,8 +182,10 @@ defmodule Macaw.Live.EventsTest do
     Gate.hold(gate)
     # The first event starts a turn, held at the gate.
     hook(view, mw("#{s}-label", "pick", %{"label" => "one", "agg" => "max"}))
-    assert_receive {:held, "metrics"}
-    assert_receive {:fetched, "metrics", %{"agg" => "max"}, _now}
+    # Waited on with no bound of its own: the turn's task still has to run, ask and reach
+    # the gate. The fetch reports itself before it tells the gate, so it is here already.
+    receive do: ({:held, "metrics"} -> :ok)
+    assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
     assert %{turn: %{running: running, waiting: waiting}} = Macaw.Live.info(ask(view, & &1))
     assert Map.keys(running) == ["metrics"]
     assert waiting == [{s, "count_metrics"}]
@@ -196,9 +198,15 @@ defmodule Macaw.Live.EventsTest do
     refute_received {:fetched, "metrics", _params, _now}
 
     # The turn answers; what the two moved is asked once, in the turn after.
+    # The fetch after the gate opens is the next turn's (macaw_live#48): the held turn's
+    # task answers the page, the page takes that answer and starts the turn asked
+    # meanwhile, and that turn's task fetches. Each is a process the scheduler runs in
+    # turn, so under load the chain outlasted assert_receive's 100 ms. The test waits on
+    # it as settle/1 does: each turn's `:DOWN`, the page asked again between them. The
+    # fetch is sent before its turn ends, so it is here once settle answers.
     Gate.release(gate)
-    assert_receive {:fetched, "metrics", %{"agg" => "max"}, _now}
     settle(view)
+    assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
     refute_received {:fetched, "metrics", _params, _now}
     render(view)
     assert Macaw.Live.info(ask(view, & &1)).turn == :idle

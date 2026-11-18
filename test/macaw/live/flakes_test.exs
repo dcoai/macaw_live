@@ -77,6 +77,47 @@ defmodule Macaw.Live.FlakesTest do
     assert render(view) =~ "<p>x</p>"
   end
 
+  test "the fetch after a held turn's gate opens is the next turn's, started once the page takes the held turn's answer: waited on through the turns, never a receive's 100 ms (the events test's event order, under load, macaw_live#48)",
+       context do
+    s = unique("late")
+    {:ok, gate} = Gate.start_link(self())
+    {:ok, view, _html} = visit(context, [{{:status, s}, [gate: gate, notify: self()]}])
+    settle(view)
+    flush_fetches()
+
+    Gate.hold(gate)
+    render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "one", "agg" => "max"}))
+    receive do: ({:held, "metrics"} -> :ok)
+    assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
+    render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "two", "agg" => "mean"}))
+    render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "three", "agg" => "max"}))
+    [turn] = Map.values(page(view).turn)
+
+    # The held turn's task held still, as a loaded scheduler holds it: its gate open, its
+    # answer not yet sent, so the page can't start the turn whose fetch the test waits for.
+    # The old wait, `assert_receive` with its 100 ms, failed here every time; the wait on
+    # the turns watches the held task for as long as it is held.
+    true = :erlang.suspend_process(turn.pid)
+    Gate.release(gate)
+    settler = Task.async(fn -> settle(view) end)
+    assert watching(settler.pid, turn.pid) == :watching
+    refute_received {:fetched, "metrics", _params, _now}
+
+    true = :erlang.resume_process(turn.pid)
+    assert Task.await(settler, :infinity) == :ok
+    assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
+    refute_received {:fetched, "metrics", _params, _now}
+    assert page(view).turn == %{}
+  end
+
+  defp flush_fetches do
+    receive do
+      {:fetched, _name, _params, _now} -> flush_fetches()
+    after
+      0 -> :ok
+    end
+  end
+
   test "settle waits for a turn's task of the page still ending after the page has its answer, whose exit would cost the idle page reductions later (the perf test's idle page, under load)",
        context do
     {:ok, view, _html} = visit(context, [{{:status, "ending"}, [debounce: 0]}])
