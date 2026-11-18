@@ -37,12 +37,18 @@ defmodule Macaw.Live do
   socket decide them), plus the runtime's keys: `live:` (required, the supervisor's name),
   `host:`, `persistence:`, `clock:`, `debounce:`, `tick:`, `stale_after:`, `first_wait:`,
   `max_heap:`, `cell_timeout:`, `render_timeout:`, `render_reductions:`, `navigation:`,
-  `shared_key:` and `derived:`, a `Macaw.Data.Derived.Engine` whose sources, each by the
+  `shared_key:`, `page:` and `viewer_id:` (the instances of the `:page` and `:viewer`
+  scopes), `session_persistence:` and `viewer_persistence:` (each `[module: module,
+  carrier: carrier]`, the host's persistence of `:session` and `:viewer` state, spec/04
+  §5), and `derived:`, a `Macaw.Data.Derived.Engine` whose sources, each by the
   name of its one-element path, the surface binds as any other source and the page runs in
   its pulses (spec/03 §3 stage 4).
 
   What it does, in order: reads `env`; builds and validates the surface against the
-  registry and sources; builds the state (`state:`, else `Macaw.State.new/2` with `host:`);
+  registry and sources; builds the state (`state:`, else `Macaw.State.new/2` with `host:`
+  and `instances:`); puts its `:viewer` values from the host's carrier, its `:session`
+  values from its transport's `Macaw.Live.Visit` (or the carrier, before the socket
+  connects) and, connected, its `:page` values the page's (spec/04 §5);
   fetches once with `Macaw.Surface.fetch/2` at the clock's now and builds each cell; attaches
   its hooks, once per socket however many surfaces it mounts (`:handle_event`,
   `:handle_info`, and `:handle_params` when a surface's persistence is `Url`), each halting
@@ -73,8 +79,12 @@ defmodule Macaw.Live do
 
     with {:ok, surface, env} <- read(socket, surface, env),
          {:ok, validated} <- validate(surface, env),
-         {:ok, state} <- initial_state(validated, env),
+         {:ok, state} <- initial_state(validated, env, socket),
          :ok <- unmounted(page, surface.name),
+         # Its :viewer, :session and :page owners' values, put before the first render
+         # (spec/04 §5).
+         {page, state} =
+           Macaw.Live.Page.Scopes.mounted(page, surface.name, state, env, socket),
          # Its `:shared` owner's values, put before the first render (spec/04 §4).
          {state, shared} =
            Macaw.Live.Page.Mirrors.joined(
@@ -379,11 +389,17 @@ defmodule Macaw.Live do
     do: Surface.validate(surface, env[:registry], env[:sources])
 
   # `state:` when given, of this surface; else every source at its initial value with the
-  # host's values.
-  defp initial_state(validated, env) do
+  # host's values, and the instance of each scope the page knows (spec/04 §5).
+  defp initial_state(validated, env, socket) do
     case env[:state] do
-      nil -> Macaw.State.new(validated, host: env[:host])
-      state -> Macaw.State.resolve(validated, state)
+      nil ->
+        Macaw.State.new(validated,
+          host: env[:host],
+          instances: Macaw.Live.Page.Scopes.instances(env, socket)
+        )
+
+      state ->
+        Macaw.State.resolve(validated, state)
     end
   end
 

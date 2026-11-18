@@ -87,7 +87,7 @@ end
 | `sources:`, `registry:`, `ceiling:`, `viewer:`, `theme:`, `heading_level:`, `width:`, `row_height:`, `timeout:`, `links:`, `state:` | as `show/2` | as `show/2` ([macaw 06 §3.7](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-show)); `ceiling:` and `sources:` required; `timeout:` is the liveness bound of the first render's fetches ([03 §9](03-live-data.md#live-data-first)) |
 | `live:` | required | the `Macaw.Live.Supervisor`'s name (§1) |
 | `host:` | `%{}` | the host's values for `{:host, key}` initials, as `Macaw.State.new/2` takes them |
-| `persistence:` | `nil` | `nil` for none, or `[module: module, to: fun]`: a `Macaw.State.Persistence` module and, for `Url`, the host's function from params to a path, which the runtime `push_patch`es after a change (§5) |
+| `persistence:` | `nil` | `nil` for none, or `[module: module, to: fun]`: a `Macaw.State.Persistence` module and, for `Url`, the host's function from params to a path, which the runtime `push_patch`es after a change (§5); it carries every held scope but `:session` and `:viewer`, which go through their own carriers ([04 §5](04-cross-process.md#live-edges-scopes)), so neither reaches a URL |
 | `clock:` | `{Macaw.Live.Clock.System, nil}` | the clock (§7) |
 | `debounce:` | `250` | milliseconds a data-driven pulse waits for more marks ([03 §3](03-live-data.md#live-data-pulses)) |
 | `tick:` | `1_000` | milliseconds between two turns while a reader polls or a window slides ([03 §2](03-live-data.md#live-data-monitor)) |
@@ -98,6 +98,9 @@ end
 | `render_timeout:`, `render_reductions:` | `1_000`, `50_000_000` | the bounds of a proof (§3.3) |
 | `navigation:` | `{Macaw.Live.Navigation.Message, nil}` | the navigation behavior (§9) |
 | `shared_key:` | `nil` | the instance of the surface's `:shared` scope beside its name ([04 §4](04-cross-process.md#live-edges-shared)) |
+| `page:`, `viewer_id:` | `nil` | the instances of the `:page` scope (the page's path; the LiveView's module when not given) and the `:viewer` scope (the host's id for the viewer), each a non-empty string ([04 §5](04-cross-process.md#live-edges-scopes)) |
+| `session_persistence:` | `nil` | `nil` for none, or `[module: module, carrier: carrier]`: the host's persistence of `:session` state, which the visit restores at its start and writes after each change; the first page of a transport gives it ([04 §5](04-cross-process.md#live-edges-scopes)) |
+| `viewer_persistence:` | `nil` | `nil` for none, or `[module: module, carrier: carrier]`: the host's persistence of `:viewer` state, one that knows the viewer, which the page restores at mount and writes after each change ([04 §5](04-cross-process.md#live-edges-scopes)) |
 
 **What it does,** in order:
 1. reads `env` and answers every fault at once (below);
@@ -109,7 +112,7 @@ end
 
 **Several surfaces in one LiveView** are several calls; each is held under its name. They share the page's monitors, so slots of two surfaces reading one source with one request pool ([03 §5](03-live-data.md#live-data-pool-page)).
 
-**Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
+**Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, then the scope keys' ([04 §5](04-cross-process.md#live-edges-scopes)): `{[:page], {:type, :string}}`, `{[:viewer_id], {:type, :string}}`, and `{[key], {:type, :keyword}}`, `{[key, :module], {:type, :persistence}}`, `{[key, :module], :required}` and `{[key, name], :unknown_key}` for `session_persistence:` and `viewer_persistence:`; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
 
 ```test:live-proc-mount-rule
 a surface mounts with one call and renders with its function component; the host's own handle_event, handle_info and handle_params clauses still run for events and messages that aren't the runtime's; two surfaces mount in one LiveView and a third under a mounted name is {:mounted, name}

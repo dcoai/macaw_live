@@ -21,6 +21,10 @@ defmodule Macaw.Live.Env do
     render_reductions: 50_000_000,
     navigation: {Macaw.Live.Navigation.Message, nil},
     shared_key: nil,
+    page: nil,
+    viewer_id: nil,
+    session_persistence: nil,
+    viewer_persistence: nil,
     derived: nil,
     viewer: nil,
     width: 1200,
@@ -263,7 +267,60 @@ defmodule Macaw.Live.Env do
       end
 
     live ++
-      numbers ++ stale ++ debounce ++ clock ++ navigation ++ persistence(env) ++ host ++ derived
+      numbers ++
+      stale ++
+      debounce ++
+      clock ++
+      navigation ++
+      persistence(env) ++ host ++ derived ++ instances(env) ++ carriers(env)
+  end
+
+  # The instances of the scopes the page knows (spec/04 §5): `page:`, the page's path, and
+  # `viewer_id:`, the host's id for the viewer, each `nil` or a non-empty string.
+  defp instances(env) do
+    for key <- [:page, :viewer_id],
+        value = Keyword.get(env, key),
+        value != nil,
+        not (is_binary(value) and value != ""),
+        do: {[key], {:type, :string}}
+  end
+
+  # The host's persistence of `:session` and `:viewer` state (spec/04 §5): each `nil` or
+  # `[module: module, carrier: carrier]`, a Macaw.State.Persistence and its carrier.
+  defp carriers(env) do
+    Enum.flat_map([:session_persistence, :viewer_persistence], fn key ->
+      case Keyword.get(env, key) do
+        nil ->
+          []
+
+        opts when is_list(opts) ->
+          if Keyword.keyword?(opts), do: carrier(key, opts), else: [{[key], {:type, :keyword}}]
+
+        _other ->
+          [{[key], {:type, :keyword}}]
+      end
+    end)
+  end
+
+  defp carrier(key, opts) do
+    unknown =
+      for {name, _value} <- opts, name not in [:module, :carrier], do: {[key, name], :unknown_key}
+
+    module =
+      case Keyword.fetch(opts, :module) do
+        {:ok, module} when is_atom(module) ->
+          if exports?(module, load: 2, store: 3),
+            do: [],
+            else: [{[key, :module], {:type, :persistence}}]
+
+        {:ok, _other} ->
+          [{[key, :module], {:type, :persistence}}]
+
+        :error ->
+          [{[key, :module], :required}]
+      end
+
+    unknown ++ module
   end
 
   # `nil`, or `[module: module, to: fun]`: a Macaw.State.Persistence and, for Url, the host's

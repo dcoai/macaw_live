@@ -11,5 +11,6 @@ defmodule Macaw.Live.Test.Router do
   scope "/" do
     pipe_through(:browser)
     live("/host", Macaw.Live.Test.HostLive)
+    live("/visit", Macaw.Live.Test.VisitLive)
   end
 end

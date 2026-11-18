@@ -41,6 +41,10 @@ defmodule Macaw.Live.Test.Host do
     do: live(Pages.conn(session(context, mounts)), path)
 
   @doc false
+  # A visit to `path` with a session of the test's own, connected: `{:ok, view, html}`.
+  def visit_with(session, path), do: live(Pages.conn(session), path)
+
+  @doc false
   # A visit in two steps: the HTTP request's render, then `between.()`, then the socket's
   # connection: `{:ok, view, html}`. A test holds a gate or takes the static render's
   # messages between them.

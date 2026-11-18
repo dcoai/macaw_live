@@ -186,6 +186,40 @@ defmodule Macaw.Live.Test.Fixtures do
   # a second version of it, one more cell.
   def surface(:wall, name), do: wall(name, [])
 
+  # A surface of the scopes past :shared (spec/04 §5): `menu` the visit's, `filter` the
+  # page's, `unit` the viewer's, `note` the surface's own, and `hover` the browser's alone;
+  # a label shows each held one, and a picker per held one sets it from its event's `v`.
+  def surface(:scoped, name) do
+    held = [{"menu", :session}, {"filter", :page}, {"unit", :viewer}, {"note", :surface}]
+
+    Surface.build!(name,
+      state: %{
+        "menu" => %{type: :text, values: ["closed", "open"], initial: "closed", scope: :session},
+        "filter" => %{type: :text, initial: "all", scope: :page},
+        "unit" => %{
+          type: :text,
+          values: ["metric", "imperial"],
+          initial: "metric",
+          scope: :viewer
+        },
+        "note" => %{type: :text, initial: "none"},
+        "hover" => %{type: :time, scope: :local}
+      },
+      cells:
+        for(
+          {state, _scope} <- held,
+          do: {"test.label", name: "shown_#{state}", settings: %{"label" => {:state, state}}}
+        ) ++
+          for(
+            {state, _scope} <- held,
+            do:
+              {"test.label",
+               name: "picker_#{state}",
+               actions: [%{on: "pick", set: state, value: {:event, [:value, "v"]}}]}
+          )
+    )
+  end
+
   def surface(:wall2, name),
     do: wall(name, [{"test.label", name: "extra", settings: %{"label" => "v2"}}])
 

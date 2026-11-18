@@ -56,11 +56,12 @@ defmodule Macaw.Live.MixProject do
   defp deps do
     [
       # git until macaw releases readers/2, cells/3, cell/4, affected/2 indexed, the
-      # selection and its move onto macaw_data 0.18 and macaw_component 0.12 (macaw !142);
-      # Hex `~>` then.
+      # selection and its move onto macaw_data 0.18 and macaw_component 0.12 (macaw !142),
+      # and the seven state scopes with instances:, values/2, identity/2, held_scopes/0,
+      # Macaw.Region and follow/3 (macaw#365, main at 7f3c9c4, macaw_live#32); Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "327377723749aeff6a4c7f06c5fe625565500084"},
+       ref: "7f3c9c4c79faa6991359c6412ca06fa8f39c7063"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).
