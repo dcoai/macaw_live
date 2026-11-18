@@ -83,8 +83,14 @@ defmodule Macaw.Live do
   # pane, which reaches the template through its container's cell, not `@macaw`'s
   # surfaces.
   defp mount_surface(socket, surface, env, opts) do
-    page = Page.get(socket) || %Page{}
+    with {:ok, page, held} <- held(socket, Page.get(socket) || %Page{}, surface, env, opts),
+         do: built(socket, page, held, opts)
+  end
 
+  # A surface's mount up to its state (spec/01 §2): read, validated and its state as it
+  # first renders, its scopes' owners' values put (spec/04 §4, §5). `{:ok, page, held}`,
+  # the page holding what the scopes joined, or the mount's faults.
+  defp held(socket, page, surface, env, opts) do
     with {:ok, surface, env} <- read(socket, surface, env),
          env = Keyword.put(env, :containers, Keyword.get(opts, :containers, %{})),
          {:ok, validated} <- validate(surface, env),
@@ -101,8 +107,18 @@ defmodule Macaw.Live do
              state,
              env,
              Phoenix.LiveView.connected?(socket)
-           ),
-         {:ok, sheets} <- Macaw.Live.Assets.register(env[:live], validated, env),
+           ) do
+      {:ok, page, %{name: name, validated: validated, env: env, state: state, shared: shared}}
+    end
+  end
+
+  # A surface's mount from its state on (spec/01 §2 steps 3-5): its sheets, shortcuts,
+  # cells and hooks, the surface held by the page and listed in `@macaw` unless `opts` say
+  # not.
+  defp built(socket, page, %{name: name, validated: validated, env: env} = held, opts) do
+    %{state: state, shared: shared} = held
+
+    with {:ok, sheets} <- Macaw.Live.Assets.register(env[:live], validated, env),
          {:ok, shortcuts} <-
            shortcuts(
              page.shortcuts,
@@ -359,8 +375,16 @@ defmodule Macaw.Live do
         | place: Map.put(page.place, :panes, Macaw.Live.Page.Panes.parents(containers))
       })
 
+    if Phoenix.LiveView.connected?(socket),
+      do: mount_entries(socket, entries, &mount_entry(&1, &2, env, containers)),
+      else: socketless(socket, validated, entries, env, containers)
+  end
+
+  # Each entry mounted in turn by `mount`, mount/3's steps; on an entry's faults, every
+  # surface mounted before it is unmounted again.
+  defp mount_entries(socket, entries, mount) do
     Enum.reduce_while(entries, {:ok, socket, []}, fn entry, {:ok, socket, done} ->
-      case mount_entry(socket, entry, env, containers) do
+      case mount.(socket, entry) do
         {:ok, socket} ->
           {:cont, {:ok, socket, [entry.surface | done]}}
 
@@ -374,6 +398,60 @@ defmodule Macaw.Live do
       {:ok, socket, _done} -> {:ok, Macaw.Live.Page.Panes.remounted(socket)}
       {:error, faults} -> {:error, faults}
     end
+  end
+
+  # The page's surfaces before the socket connects (spec/01 §8): every entry's state built
+  # first, as its mount builds it, the page's pulse run once over them
+  # (`Macaw.Page.Pulse.new/3`), a persistent region's surfaces at their initial values,
+  # and each entry then built from the state the pulse answers, so every mirror holds its
+  # export's value in the first render. Nothing runs that a connected mount would start.
+  defp socketless(socket, validated, entries, env, containers) do
+    with {:ok, page, held} <- states(socket, entries, env, containers),
+         {:ok, filled} <- pulsed(socket, page, validated, held, env) do
+      held =
+        Map.new(held, fn {_entry, h} -> {h.name, %{h | state: Map.fetch!(filled, h.name)}} end)
+
+      mount = fn socket, entry -> built_entry(socket, entry, Map.fetch!(held, entry.surface)) end
+      mount_entries(Page.put(socket, page), entries, mount)
+    end
+  end
+
+  # Each entry's state as its mount builds it, the page threaded through, or the first
+  # entry's faults at its path.
+  defp states(socket, entries, env, containers) do
+    Enum.reduce_while(entries, {:ok, Page.get(socket), []}, fn entry, {:ok, page, done} ->
+      opts = [containers: Map.get(containers, entry.surface, %{})]
+
+      case held(socket, page, entry.validated, env, opts) do
+        {:ok, page, held} ->
+          {:cont, {:ok, page, done ++ [{entry, held}]}}
+
+        {:error, faults} ->
+          {:halt, {:error, for({path, reason} <- faults, do: {entry.at ++ path, reason})}}
+      end
+    end)
+  end
+
+  # The page's pulse run once over its surfaces' states (macaw spec/03 §6.3): this
+  # process's, and each persistent region's surface at its initial values, as the region
+  # holds nothing until the socket connects. Each state as the pulse answers it, by name.
+  defp pulsed(socket, page, validated, held, env) do
+    own = Map.new(held, fn {_entry, h} -> {h.name, h.state} end)
+    others = for %{surface: name} = e <- validated.surfaces, not Map.has_key?(own, name), do: e
+
+    with {:ok, judged} <- Env.judge(env),
+         {:ok, states} <- initial_states(others, judged, socket, page, own),
+         {:ok, pulse} <- Macaw.Page.Pulse.new(validated, states) do
+      {:ok, Macaw.Page.Pulse.states(pulse)}
+    end
+  end
+
+  # Each entry's initial state, as its own mount would start it, added to `states`.
+  defp initial_states([], _env, _socket, _page, states), do: {:ok, states}
+
+  defp initial_states([entry | entries], env, socket, page, states) do
+    with {:ok, state} <- initial_state(entry.validated, env, socket, page),
+         do: initial_states(entries, env, socket, page, Map.put(states, entry.surface, state))
   end
 
   @doc false
@@ -396,6 +474,19 @@ defmodule Macaw.Live do
     ]
 
     mount_surface(socket, entry.validated, env, opts)
+  end
+
+  # An entry whose state is built already (`socketless/5`): built from it, its page the
+  # socket's, by mount_entry/4's options.
+  defp built_entry(socket, entry, held) do
+    page = Page.get(socket)
+
+    opts = [
+      closed: not Macaw.Live.Page.Panes.open?(page, page.place.panes, entry.surface),
+      listed: entry.container == nil
+    ]
+
+    built(socket, page, held, opts)
   end
 
   @doc """

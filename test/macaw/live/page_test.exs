@@ -151,4 +151,49 @@ defmodule Macaw.Live.PageTest do
     open(view, "logs")
     assert render(view) =~ ~r/id="logs_pane-shown_level"[^>]*>.*error/s
   end
+
+  # test: live-proc-page-socketless
+  @tag verifies: ["spec/01-processes.md#live-proc-page-socketless"]
+  test "before the socket connects, a surface mirroring another's export renders the export's value, and the restored value when persistence restores the exported state",
+       context do
+    # Its body is a function of its own: a fun in a test this long names an atom too long.
+    socketless_mirrors(context)
+  end
+
+  defp socketless_mirrors(context) do
+    # home's `noted` mirrors the closed logs_pane's export `level`, initially "warn".
+    assert noted(static_page(context, [])) == "warn"
+
+    # The viewer's carrier restores `level` at mount: the mirror shows the restored value.
+    restored = [
+      level: :viewer,
+      viewer_id: "v1",
+      viewer_persistence: [
+        module: Macaw.State.Persistence.Session,
+        carrier: %{"logs_pane" => %{"level" => "error"}}
+      ]
+    ]
+
+    assert noted(static_page(context, restored)) == "error"
+
+    # A value the export's state refuses is not restored, and the mirror keeps the initial.
+    refused =
+      put_in(restored, [:viewer_persistence, :carrier], %{"logs_pane" => %{"level" => 7}})
+
+    assert noted(static_page(context, refused)) == "warn"
+  end
+
+  # The HTTP request's first render of the page, before any socket connects.
+  defp static_page(context, overrides) do
+    overrides = [clock: {Manual, context.clock}] ++ overrides
+    session = %{"live" => context.live, "page" => {:home, overrides}, "test" => self()}
+    Macaw.Live.Test.Pages.static(session, "/page")
+  end
+
+  # The text the label `home-shown_noted` renders.
+  defp noted(html) do
+    [_before, rest] = String.split(html, ~s(id="home-shown_noted"), parts: 2)
+    [_match, text] = Regex.run(~r/^[^>]*><p>([^<]*)<\/p>/, rest)
+    text
+  end
 end

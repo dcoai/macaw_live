@@ -55,9 +55,10 @@ defmodule Macaw.Live.Test.Paned do
   def overview,
     do: Surface.build!("overview_pane", cells: [label("hello", %{"label" => "Overview here"})])
 
-  def logs do
+  # `level` at `scope`, `:surface` unless a test restores it through the viewer's carrier.
+  def logs(scope \\ :surface) do
     Surface.build!("logs_pane",
-      state: %{"level" => %{type: :text, initial: "warn"}},
+      state: %{"level" => %{type: :text, initial: "warn", scope: scope}},
       exports: %{"level" => "level"},
       cells: [
         label("shown_level", %{"label" => {:state, "level"}}),
@@ -96,16 +97,16 @@ defmodule Macaw.Live.Test.Paned do
     end
   end
 
-  def surfaces,
-    do: Map.new([home(), overview(), logs(), side_note()], &{&1.name, &1})
+  def surfaces(scope \\ :surface),
+    do: Map.new([home(), overview(), logs(scope), side_note()], &{&1.name, &1})
 
   # The host's targets, validated once: the named pages, each with `extra` surfaces beside
   # the fixture's.
-  def pages(pages, extra \\ []) do
+  def pages(pages, extra \\ [], scope \\ :surface) do
     {:ok, validated} =
       Macaw.Live.validate_pages(
         pages: Map.new(pages, &{&1.name, &1}),
-        surfaces: Map.merge(surfaces(), Map.new(extra, &{&1.name, &1})),
+        surfaces: Map.merge(surfaces(scope), Map.new(extra, &{&1.name, &1})),
         sources: Macaw.Live.Test.Fixtures.sources(),
         registry: Macaw.Live.Test.Regions.registry()
       )
@@ -155,16 +156,18 @@ defmodule Macaw.Live.Test.Paned do
   end
 
   # A page's mount: its document and the env `Macaw.Live.mount_page/3` takes. The override
-  # `wide: n` adds the target `wide` of n surfaces, which a session's cookie can't carry.
+  # `wide: n` adds the target `wide` of n surfaces, which a session's cookie can't carry;
+  # `level: scope` declares `logs_pane`'s `level` at that scope.
   def mount(key, live, overrides) do
     {n, overrides} = Keyword.pop(overrides, :wide)
+    {scope, overrides} = Keyword.pop(overrides, :level, :surface)
     extra = if n, do: wide(n), else: []
     targets = [page(:twin), page(:detail)] ++ if(n, do: [page({:wide, n})], else: [])
 
     surfaces =
       if key == :cycle,
         do: %{"loop_a" => loop("loop_a", "loop_b"), "loop_b" => loop("loop_b", "loop_a")},
-        else: Map.merge(surfaces(), Map.new(extra, &{&1.name, &1}))
+        else: Map.merge(surfaces(scope), Map.new(extra, &{&1.name, &1}))
 
     env =
       [
@@ -173,7 +176,7 @@ defmodule Macaw.Live.Test.Paned do
         registry: Macaw.Live.Test.Regions.registry(),
         ceiling: 1_000,
         surfaces: surfaces,
-        pages: pages(targets, extra)
+        pages: pages(targets, extra, scope)
       ]
       |> Keyword.merge(overrides)
 
