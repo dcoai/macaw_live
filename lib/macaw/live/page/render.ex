@@ -12,7 +12,7 @@ defmodule Macaw.Live.Page.Render do
   # renders a surface's moved cells with `rendered/4`.
 
   alias Macaw.Live.Page
-  alias Macaw.Live.Page.Contained
+  alias Macaw.Live.Page.{Contained, Panes}
 
   @doc false
   # Each named cell as `Macaw.Surface.cell/4` builds it, one cell's input at that cell's
@@ -26,6 +26,8 @@ defmodule Macaw.Live.Page.Render do
 
     Enum.reduce_while(names, {:ok, []}, fn name, {:ok, specs} ->
       env = if contained, do: Keyword.put(renv, :values, %{name => nil}), else: renv
+      # A container cell of a page's surface is handed a marker for each pane it shows.
+      env = Keyword.merge(env, Panes.markers(held, name))
 
       case Macaw.Surface.cell(validated, name, fetched, env) do
         {:ok, spec} -> {:cont, {:ok, [measured_context(held, name, spec) | specs]}}
@@ -241,7 +243,13 @@ defmodule Macaw.Live.Page.Render do
   def rendered(socket, surface, names, fetched) do
     page = Page.get(socket)
     held = Map.fetch!(page.surfaces, surface)
-    names = names |> Enum.uniq() |> Enum.sort_by(&Map.fetch!(held.positions, &1))
+
+    # A closed pane's cells aren't built: nothing of it renders until it opens.
+    names =
+      names
+      |> Enum.uniq()
+      |> Enum.filter(&Map.has_key?(held.cells, &1))
+      |> Enum.sort_by(&Map.fetch!(held.positions, &1))
 
     # Only the named cells' entries are read: the rest of the surface costs nothing here
     # (spec/07 §6).
@@ -272,7 +280,12 @@ defmodule Macaw.Live.Page.Render do
         end)
 
       held = %{held | cells: Map.merge(held.cells, Map.new(cells ++ batched, &{&1.name, &1}))}
-      Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+      socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+
+      # A pane's cells reach the first render through their container's init.
+      if connected? or Map.has_key?(socket.assigns.macaw.surfaces, surface),
+        do: socket,
+        else: Panes.remounted(socket)
     else
       {:error, _faults} -> socket
     end
@@ -302,47 +315,40 @@ defmodule Macaw.Live.Page.Render do
 
         Phoenix.LiveView.send_update(Macaw.Live.CellComponent,
           id: cell.instance,
-          update: %{
-            module: cell.module,
-            kind: cell.kind,
-            assigns: cell.assigns,
-            seq: cell.seq,
-            drawn: cell.drawn
-          }
+          update: Panes.init(Page.get(socket), held, cell)
         )
 
         {cell, socket}
 
       true ->
-        {cell, remounted(socket, surface, cell)}
+        {cell, remounted(socket, surface, held, cell)}
     end
   end
 
-  defp remounted(socket, surface, cell) do
+  # A pane's surface isn't in the assign: `rendered/4` writes its container's init again.
+  defp remounted(socket, surface, held, cell) do
     mounted = socket.assigns.macaw
-    entry = Map.fetch!(mounted.surfaces, surface)
 
-    cells =
-      Enum.map(entry.cells, fn
-        %{instance: instance} = placed when instance == cell.instance ->
-          %{
-            placed
-            | init: %{
-                module: cell.module,
-                kind: cell.kind,
-                assigns: cell.assigns,
-                seq: cell.seq,
-                drawn: cell.drawn
-              }
-          }
+    case Map.fetch(mounted.surfaces, surface) do
+      {:ok, entry} ->
+        init = Panes.init(Page.get(socket), held, cell)
 
-        placed ->
-          placed
-      end)
+        cells =
+          Enum.map(entry.cells, fn
+            %{instance: instance} = placed when instance == cell.instance ->
+              %{placed | init: init}
 
-    Phoenix.Component.assign(socket, :macaw, %{
-      mounted
-      | surfaces: Map.put(mounted.surfaces, surface, %{entry | cells: cells})
-    })
+            placed ->
+              placed
+          end)
+
+        Phoenix.Component.assign(socket, :macaw, %{
+          mounted
+          | surfaces: Map.put(mounted.surfaces, surface, %{entry | cells: cells})
+        })
+
+      :error ->
+        socket
+    end
   end
 end

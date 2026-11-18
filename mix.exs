@@ -59,11 +59,12 @@ defmodule Macaw.Live.MixProject do
       # selection and its move onto macaw_data 0.18 and macaw_component 0.12 (macaw !142),
       # and the seven state scopes with instances:, values/2, identity/2, held_scopes/0,
       # Macaw.Region and follow/3 (macaw#365), Macaw.Page, templates with persistent regions,
-      # exports, mirrors and the page DAG (macaw#366-#368, main at cb9e794, macaw_live#33);
+      # exports, mirrors and the page DAG (macaw#366-#368, macaw_live#33), and containers
+      # with their panes (macaw#369, main at ece289d, macaw_live#34);
       # Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "cb9e794884c047f422d4dbdaeec39fe4d50a55bc"},
+       ref: "ece289dcc24e0d8eec8e89b29834c6a04c21c5cf"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).

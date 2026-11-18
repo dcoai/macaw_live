@@ -45,11 +45,11 @@ defmodule Macaw.Live.Page.Edges do
   # transport pid, or `nil` before the socket connects.
   @spec page(Macaw.Page.Validated.t(), keyword(), pid() | nil) :: map()
   def page(validated, env, transport) do
+    # Each surface's region, a pane's its container's (macaw spec/05 §5.1).
     homes =
-      for {region, list} <- validated.regions,
-          v <- list,
+      for %{surface: name, at: [:regions, region | _]} <- validated.surfaces,
           into: %{},
-          do: {v.surface.name, region}
+          do: {name, region}
 
     place(:page, env[:live], transport)
     |> Map.merge(%{
@@ -466,6 +466,9 @@ defmodule Macaw.Live.Page.Edges do
               %{
                 region: region,
                 surfaces: Map.get(validated.regions, name, []),
+                # Its surfaces with their panes, in page order (macaw spec/05 §5.1).
+                entries: for(%{at: [:regions, ^name | _]} = e <- validated.surfaces, do: e),
+                validated: validated,
                 env: place.env,
                 graph: place.graph,
                 path: place.path
@@ -519,13 +522,20 @@ defmodule Macaw.Live.Page.Edges do
 
     %{
       page
-      | place: %{
-          place
-          | page: %{pid: pid, ref: page_ref},
-            graph: content.graph,
-            region: content.region,
-            path: content.path
-        }
+      | place:
+          %{
+            place
+            | page: %{pid: pid, ref: page_ref},
+              graph: content.graph,
+              region: content.region,
+              path: content.path,
+              # The page validated, whose `navigate` actions its cells' steps read.
+              validated: content.validated
+          }
+          |> Map.put(
+            :panes,
+            Macaw.Live.Page.Panes.parents(Macaw.Live.Page.Panes.containers(content.entries))
+          )
     }
   end
 

@@ -14,7 +14,7 @@ defmodule Macaw.Live.GuardsTest do
   # pages and regions, and the libraries under it. A component's or a source's package is
   # never named
   # (spec/00 §1); the core's built-ins are components too.
-  @allowed ~w(Macaw.Live Macaw.Surface Macaw.State Macaw.Registry Macaw.Page Macaw.Region
+  @allowed ~w(Macaw.Live Macaw.Surface Macaw.State Macaw.Registry Macaw.Page Macaw.Region Macaw.Container
               Macaw.Component Macaw.Data Macaw.Layers)
 
   # Every module a source file names, by alias or remote call: [Macaw.Data.Table, ...].

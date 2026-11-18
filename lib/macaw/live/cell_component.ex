@@ -20,6 +20,12 @@ defmodule Macaw.Live.CellComponent do
     `Macaw.Component.Drawn.render(:crashed, context)` in its root in place of the
     component's render, and a contained cell whose process hasn't answered yet
     `Macaw.Component.Drawn.render(:loading, context)` (spec/02 §1, spec/03 §9).
+  - **A container showing panes** (spec/01 §8) takes each shown pane's entry with its
+    update, `panes`, by the pane's surface, as `%Macaw.Live.Mounted{}` holds a surface's.
+    Its markup is the container's render with each pane's marker
+    (`<!--mw-pane:<surface>-->`, the markup the page hands the container for it) replaced
+    by the pane rendered as `Macaw.Live.surface/1` renders a surface, one
+    `Macaw.Live.CellComponent` per cell, so a pane's cell changes by its own update.
   - **A contained value that draws segments** (spec/05 §9.3) has its stream rendered after
     the component's render, inside the root: `<div data-mw-stream="<instance>"
     data-mw-token="<token>" hidden>` holding one `<i data-k="<key>" data-t="<token>">` per
@@ -64,12 +70,41 @@ defmodule Macaw.Live.CellComponent do
       kind: cell.kind,
       seq: cell.seq,
       notice: notice(cell.drawn),
-      stream: Map.get(cell.assigns, :stream)
+      stream: Map.get(cell.assigns, :stream),
+      panes: Map.get(cell, :panes, %{})
     )
     |> assign(Map.take(cell.assigns, @six))
   end
 
   @impl true
+  # A container showing panes (spec/01 §8): its markup with each pane's marker replaced by
+  # the pane rendered as a mounted surface is, its cells components of their own.
+  def render(%{panes: panes, notice: nil} = assigns) when map_size(panes) > 0 do
+    parts =
+      for part <-
+            Macaw.Live.Page.Panes.split(
+              assigns
+              |> Map.take([:module, :kind, :notice | @six])
+              |> Map.put(:__changed__, nil)
+              |> cell()
+              |> Phoenix.HTML.Safe.to_iodata()
+            ) do
+        case part do
+          {:pane, surface} ->
+            {:pane, surface, %Macaw.Live.Mounted{surfaces: Map.take(panes, [surface])}}
+
+          {:html, html} ->
+            {:html, Phoenix.HTML.raw(html)}
+        end
+      end
+
+    assigns = assign(assigns, :parts, parts)
+
+    ~H"""
+    <div class={@classes} id={@id}><%= for part <- @parts do %><%= case part do %><% {:html, html} -> %>{html}<% {:pane, surface, macaw} -> %><Macaw.Live.surface macaw={macaw} name={surface} /><% end %><% end %></div>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <div class={@classes} id={@id}><.cell module={@module} kind={@kind} notice={@notice} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /><.stream :if={@stream && !@notice} instance={@id} token={@stream.token} entries={@stream.entries} /></div>

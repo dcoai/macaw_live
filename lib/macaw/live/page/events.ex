@@ -236,7 +236,7 @@ defmodule Macaw.Live.Page.Events do
       {:ok, _state, []} ->
         :ok = Mirrors.forward(page, surface, event)
         :ok = Scopes.forward(page, surface, event)
-        {:ok, socket}
+        {:ok, navigated(socket, held, event)}
 
       {:ok, state, changed} ->
         :ok = Mirrors.forward(page, surface, event)
@@ -248,11 +248,54 @@ defmodule Macaw.Live.Page.Events do
          socket
          |> persisted(surface, held)
          |> Scopes.changed(surface, changed, now)
-         |> Pulse.event(surface, changed, now)}
+         |> Pulse.event(surface, changed, now)
+         |> navigated(held, event)}
 
       {:error, faults} ->
         {:error, faults}
     end
+  end
+
+  # The event's navigation steps (spec/01 §5 step 7, §9), after its state's changes are
+  # rendered: each `navigate` action of its cell, as `Macaw.Page.steps/2` answers them for
+  # the page `mount_page/3` mounted, handed in order to the navigation behavior. A
+  # behavior's faults, or the steps', leave the page where it is and are kept for
+  # `info/1`; a page with no `navigate` action takes none.
+  defp navigated(socket, held, event) do
+    case Page.get(socket) do
+      # A cell of the page's own: a surface the host mounted beside the page has no steps.
+      %Page{place: %{validated: %Macaw.Page.Validated{navigations: navigations} = validated}}
+      when is_map_key(navigations, event.instance) ->
+        case Macaw.Page.steps(validated, event) do
+          {:ok, []} -> socket
+          {:ok, steps} -> Enum.reduce(steps, socket, &step(&2, held, &1))
+          {:error, faults} -> reported(socket, held, faults)
+        end
+
+      _other ->
+        socket
+    end
+  end
+
+  defp step(socket, held, %{to: target, params: params}) do
+    {module, arg} = held.env[:navigation]
+
+    case module.navigate(arg, socket, target, params) do
+      {:ok, %Phoenix.LiveView.Socket{} = socket} -> reported(socket, held, [])
+      {:error, faults} when is_list(faults) -> reported(socket, held, faults)
+    end
+  end
+
+  defp reported(socket, held, faults) do
+    page = Page.get(socket)
+    surface = held.validated.surface.name
+
+    navigation =
+      if faults == [],
+        do: Map.delete(page.navigation, surface),
+        else: Map.put(page.navigation, surface, faults)
+
+    Page.put(socket, %{page | navigation: navigation})
   end
 
   # The changed state written to the host's persistence (spec/01 §5 step 4): the URL through

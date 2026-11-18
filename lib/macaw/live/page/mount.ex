@@ -40,7 +40,9 @@ defmodule Macaw.Live.Page.Mount do
         derived: Macaw.Live.Env.derived(env),
         sizes: %{},
         ratios: %{},
-        font: nil
+        font: nil,
+        containers: Keyword.get(env, :containers, %{}),
+        closed: false
       }
 
       {page, fetched} =
@@ -51,6 +53,43 @@ defmodule Macaw.Live.Page.Mount do
       with {:ok, held, chrome} <- built(held, fetched, chrome, now) do
         {:ok, page, held, chrome}
       end
+    end
+  end
+
+  @doc false
+  # A closed pane's surface mounted (spec/01 §8): its state held, its derived sources run
+  # and nothing else. It has no cells, so no readers, no components and no contained
+  # processes until it opens (`Macaw.Live.Page.Panes.open/2` builds it then, by `build/5`).
+  @spec closed(Page.t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
+          {:ok, Page.t(), map()}
+  def closed(page, validated, state, env, now) do
+    held = %{
+      validated: validated,
+      state: state,
+      env: env,
+      readers: %{},
+      order: [],
+      positions: %{},
+      cells: %{},
+      now: now,
+      derived: Macaw.Live.Env.derived(env),
+      sizes: %{},
+      ratios: %{},
+      font: nil,
+      containers: Keyword.get(env, :containers, %{}),
+      closed: true
+    }
+
+    if env[:mode] == :live do
+      page = %{configured(page, env) | now: now}
+      name = validated.surface.name
+      page = %{page | surfaces: Map.put(page.surfaces, name, held)}
+      {page, keys} = engine(page, name, held)
+      page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
+      page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
+      {:ok, page |> Pulse.shown_engine(name) |> Pulse.topics(), held}
+    else
+      {:ok, page, held}
     end
   end
 
@@ -73,10 +112,14 @@ defmodule Macaw.Live.Page.Mount do
   end
 
   # A surface's derived sources' engine held by the page (spec/03 §3 stage 4), and its
-  # readers of the sources it reads put in their monitors.
-  defp engine(page, name, held) do
+  # readers of the sources it reads put in their monitors. A pane opening keeps the engine
+  # it ran while closed.
+  defp engine(%Page{derived: running} = page, name, held) do
     case held.env[:derived] do
       nil ->
+        {page, MapSet.new()}
+
+      _engine when is_map_key(running, name) ->
         {page, MapSet.new()}
 
       engine ->

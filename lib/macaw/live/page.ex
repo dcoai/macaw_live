@@ -28,6 +28,7 @@ defmodule Macaw.Live.Page do
   | `turned` | the reductions its turns have spent, summed (spec/07 §0) |
   | `shortcuts` | the shortcuts each mounted instance declares, the page's registry built from them and the viewer's `shortcuts` preference (spec/05 §6) |
   | `stream` | a connected page's binary stream: its topic and token, and the joined channel's pid and monitor, or nil before it connects (spec/05 §9) |
+  | `navigation` | by surface, the faults of the last navigation step of one of its cells that its behavior or `Macaw.Page.steps/2` refused, gone once one succeeds (spec/01 §9) |
 
   **It holds no copy of a value another place holds:** a state's values are its
   `Macaw.State`'s, a delivery is its monitor's or, once proved, its cell's assigns'.
@@ -62,7 +63,8 @@ defmodule Macaw.Live.Page do
             params_done: false,
             hooks: [],
             shortcuts: %{declared: %{}, registry: nil, preference: %{}},
-            stream: nil
+            stream: nil,
+            navigation: %{}
 
   @typedoc """
   A cell as the page holds it: its name, instance, module, kind and classes, the assigns it
@@ -136,7 +138,8 @@ defmodule Macaw.Live.Page do
               pid: pid() | nil,
               ref: reference() | nil
             }
-            | nil
+            | nil,
+          navigation: %{String.t() => [Macaw.Layers.Fault.t(), ...]}
         }
 
   @key :macaw_live
@@ -335,6 +338,20 @@ defmodule Macaw.Live.Page do
         {:halt, Mirrors.received(socket, key, seq, values)}
 
       nil ->
+        {:cont, socket}
+    end
+  end
+
+  # A navigation step a persistent region's cell took, sent on to the page it sits on, so
+  # the host reads every step in its page's `handle_info/2` (spec/01 §9); the page's own
+  # continues to the host.
+  def handle_info({:macaw_live, :navigate, _target, _params} = message, socket) do
+    case get(socket) do
+      %__MODULE__{place: %{holder: {:region, _name}, page: %{pid: pid}}} ->
+        send(pid, message)
+        {:halt, socket}
+
+      _other ->
         {:cont, socket}
     end
   end
@@ -599,6 +616,8 @@ defmodule Macaw.Live.Page do
           {name,
            %{
              state: Macaw.State.values(surface.state),
+             shown: not Map.get(surface, :closed, false),
+             navigation: Map.get(page.navigation, name, []),
              cells:
                Map.new(surface.cells, fn {cell, held} ->
                  {cell,

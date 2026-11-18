@@ -13,5 +13,6 @@ defmodule Macaw.Live.Test.Router do
     live("/host", Macaw.Live.Test.HostLive)
     live("/visit", Macaw.Live.Test.VisitLive)
     live("/regions", Macaw.Live.Test.RegionsLive)
+    live("/page", Macaw.Live.Test.PageLive)
   end
 end

@@ -109,9 +109,13 @@ defmodule Macaw.Live.Pulse do
           Phoenix.LiveView.Socket.t()
   def event(socket, surface, changed, now) do
     page = %{Page.get(socket) | now: now}
-    socket = Page.put(socket, page)
     held = Map.fetch!(page.surfaces, surface)
     affected = Macaw.State.affected(held.state, changed)
+
+    # The panes the containers it renders show opened and the rest closed first, so each
+    # container renders with them (spec/01 §8); a closed pane's cells are rendered and
+    # asked by neither.
+    socket = socket |> Page.put(page) |> Macaw.Live.Page.Panes.reconcile(surface, affected.render)
     fetching = affected.fetch |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
 
     socket
@@ -237,10 +241,19 @@ defmodule Macaw.Live.Pulse do
   def ask(socket, surface, names) do
     page = Page.get(socket)
     held = Map.fetch!(page.surfaces, surface)
+    # A closed pane's cells aren't built, so none of them is asked (spec/01 §8).
+    names = Enum.filter(names, &Map.has_key?(held.cells, &1))
 
-    if held.env[:mode] == :live,
-      do: socket |> moved(surface, names) |> waiting(surface, names, :asked) |> ready(),
-      else: fetched_now(socket, surface, MapSet.new(names))
+    cond do
+      names == [] ->
+        socket
+
+      held.env[:mode] == :live ->
+        socket |> moved(surface, names) |> waiting(surface, names, :asked) |> ready()
+
+      true ->
+        fetched_now(socket, surface, MapSet.new(names))
+    end
   end
 
   # Before the socket connects, what the first render shows is fetched in the request,

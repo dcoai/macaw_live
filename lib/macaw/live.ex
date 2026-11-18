@@ -74,10 +74,19 @@ defmodule Macaw.Live do
   @spec mount(Phoenix.LiveView.Socket.t(), surface, keyword()) ::
           {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
         when surface: Surface.t() | {:ok, Surface.t()} | {:error, list()} | keyword() | map()
-  def mount(%Phoenix.LiveView.Socket{} = socket, surface, env) do
+  def mount(%Phoenix.LiveView.Socket{} = socket, surface, env),
+    do: mount_surface(socket, surface, env, [])
+
+  # A surface mounted: by mount/3, or as a page's (`mount_page/3`) with `opts`:
+  # `containers:`, its container cells' panes; `closed: true` for a pane its container
+  # doesn't show, its state held and nothing built (spec/01 §8); `listed: false` for a
+  # pane, which reaches the template through its container's cell, not `@macaw`'s
+  # surfaces.
+  defp mount_surface(socket, surface, env, opts) do
     page = Page.get(socket) || %Page{}
 
     with {:ok, surface, env} <- read(socket, surface, env),
+         env = Keyword.put(env, :containers, Keyword.get(opts, :containers, %{})),
          {:ok, validated} <- validate(surface, env),
          name = validated.surface.name,
          {:ok, state} <- initial_state(validated, env, socket, page),
@@ -100,16 +109,20 @@ defmodule Macaw.Live do
              Map.put(page.shortcuts.declared, name, declared(validated))
            ),
          {:ok, page, held, chrome} <-
-           build(page, validated, state, env, Phoenix.LiveView.connected?(socket)) do
+           build(page, validated, state, env, Phoenix.LiveView.connected?(socket), opts) do
       page = page |> Page.put_surface(name, held) |> Map.put(:now, held.now)
       page = Macaw.Live.Page.Mirrors.put(page, shared)
       page = %{page | shortcuts: shortcuts}
       mounted = socket.assigns[:macaw] || %Mounted{}
 
-      entry = %{
-        chrome: chrome,
-        cells: Enum.map(held.order, &mounted_cell(Map.fetch!(held.cells, &1)))
-      }
+      surfaces =
+        if Keyword.get(opts, :listed, true),
+          do:
+            Map.put(mounted.surfaces, name, %{
+              chrome: chrome,
+              cells: Macaw.Live.Page.Panes.cells(page, held)
+            }),
+          else: mounted.surfaces
 
       {socket, page} = hooks(socket, page, env)
       page = stream(socket, page)
@@ -119,7 +132,7 @@ defmodule Macaw.Live do
        |> Page.put(page)
        |> Phoenix.Component.assign(:macaw, %{
          mounted
-         | surfaces: Map.put(mounted.surfaces, name, entry),
+         | surfaces: surfaces,
            shortcuts: listed(shortcuts),
            sheets: mounted.sheets ++ [{name, sheets}],
            stream: page.stream && Map.take(page.stream, [:topic, :token])
@@ -138,15 +151,20 @@ defmodule Macaw.Live do
   `Macaw.Page.validate/3`, which builds its DAG across every process the runtime will
   place its nodes in and refuses a cycle, a cycle through a persistent region among them,
   naming it (`{:cycle, nodes}`, macaw spec/03 §6.2); connected, registers the page by its
-  transport in the supervisor's `Registry` (spec/04 §3); mounts each surface of each region
-  that isn't persistent in this process, regions in name order and surfaces in flow order,
-  by `mount/3`; then, connected, puts each export its own mirrors read into them, opens its
+  transport in the supervisor's `Registry` (spec/04 §3); mounts every surface of each
+  region that isn't persistent in this process, panes among them, in page order
+  (`Macaw.Page.surfaces/1`), by `mount/3`'s steps, a pane its container doesn't show
+  mounted closed: its state held and its exports published, no cell built until it opens
+  (spec/01 §8); then, connected, puts each export its own mirrors read into them, opens its
   exports edge to the persistent regions' mirrors, joins the exports of each persistent
   region it reads, and tells each persistent region of the transport that it is there.
 
   A persistent region is a `Macaw.Live.Region` of its own process, which the page's
   template renders with `Macaw.Live.Region.live_render/2`; it asks the page for its content
-  and joins its edges (spec/04 §3). Only exports cross processes (spec/04 §6).
+  and joins its edges (spec/04 §3). Only exports cross processes (spec/04 §6). A pane
+  reaches the template through its container's cell, never as a surface of `@macaw`. Each
+  `navigate` step a cell's event takes goes to the `navigation:` behavior after the
+  event's renders (spec/01 §9, `Macaw.Live.Navigation`).
 
   Its faults, every one at once: `{[], {:type, :keyword}}` for an `env` that isn't a keyword
   list, `{[:page], {:type, :page}}` for a page that isn't one; `mount/3`'s for the env;
@@ -163,7 +181,10 @@ defmodule Macaw.Live do
       env = if env[:page], do: env, else: Keyword.put(env, :page, page.path)
       transport = if Phoenix.LiveView.connected?(socket), do: socket.transport_pid
       held = Page.get(socket) || %Page{}
-      held = %{held | place: Macaw.Live.Page.Edges.page(validated, env, transport)}
+      place = Macaw.Live.Page.Edges.page(validated, env, transport)
+      # What a target page validates with, as this one did (`Macaw.Live.Navigation.follow/3`).
+      place = Map.put(place, :given, Keyword.put(given, :registry, judged[:registry]))
+      held = %{held | place: place}
 
       held =
         if transport,
@@ -220,35 +241,63 @@ defmodule Macaw.Live do
     end
   end
 
-  # Each region that isn't persistent mounted in this process, its surfaces in flow order;
-  # on a surface's faults, every surface mounted before it unmounted again.
+  # Every surface of each region that isn't persistent mounted in this process, panes
+  # among them, in page order (`Macaw.Page.surfaces/1`), so a container's surface is
+  # held before its panes; a pane its container doesn't show mounted closed (spec/01 §8).
+  # On a surface's faults, every surface mounted before it is unmounted again.
   defp mount_regions(socket, validated, env) do
     persistent =
       for {name, %Macaw.Region{persistent: true}} <- validated.stack.regions, do: name
 
-    placed =
-      for {region, surfaces} <- Enum.sort(validated.regions),
-          region not in persistent,
-          {v, i} <- Enum.with_index(surfaces),
-          do: {region, i, v}
+    entries =
+      for %{at: [:regions, region | _]} = e <- validated.surfaces, region not in persistent, do: e
 
-    Enum.reduce_while(placed, {:ok, socket, []}, fn {region, i, v}, {:ok, socket, done} ->
-      case mount(socket, v, env) do
+    containers = Macaw.Live.Page.Panes.containers(entries)
+    page = Page.get(socket)
+
+    socket =
+      Page.put(socket, %{
+        page
+        | place: Map.put(page.place, :panes, Macaw.Live.Page.Panes.parents(containers))
+      })
+
+    Enum.reduce_while(entries, {:ok, socket, []}, fn entry, {:ok, socket, done} ->
+      case mount_entry(socket, entry, env, containers) do
         {:ok, socket} ->
-          {:cont, {:ok, socket, [v.surface.name | done]}}
+          {:cont, {:ok, socket, [entry.surface | done]}}
 
         {:error, faults} ->
           # Their cells stopped and their edges left; the socket itself is dropped.
           Enum.reduce(done, socket, fn name, socket -> elem(unmount(socket, name), 1) end)
-
-          {:halt,
-           {:error, for({path, reason} <- faults, do: {[:regions, region, i | path], reason})}}
+          {:halt, {:error, for({path, reason} <- faults, do: {entry.at ++ path, reason})}}
       end
     end)
     |> case do
-      {:ok, socket, _done} -> {:ok, socket}
+      {:ok, socket, _done} -> {:ok, Macaw.Live.Page.Panes.remounted(socket)}
       {:error, faults} -> {:error, faults}
     end
+  end
+
+  @doc false
+  # One surface of a page's (`Macaw.Page.surfaces/1`'s entry) mounted by mount/3's steps
+  # in a holder whose place names its panes' containers (`place.panes`): with its own
+  # containers' panes, closed when its container doesn't show it, and listed in `@macaw`'s
+  # surfaces only when it is a region's, a pane reaching the template through its
+  # container's cell (spec/01 §8). The page's own regions and a persistent region's
+  # content mount by it.
+  @spec mount_entry(Phoenix.LiveView.Socket.t(), map(), keyword(), map()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def mount_entry(socket, entry, env, containers) do
+    page = Page.get(socket)
+    name = entry.surface
+
+    opts = [
+      containers: Map.get(containers, name, %{}),
+      closed: not Macaw.Live.Page.Panes.open?(page, page.place.panes, name),
+      listed: entry.container == nil
+    ]
+
+    mount_surface(socket, entry.validated, env, opts)
   end
 
   @doc """
@@ -444,9 +493,11 @@ defmodule Macaw.Live do
   end
 
   @doc """
-  The runtime's present state (spec/01 §6): per surface its state values, and per cell its
-  drawn state, crash reason, process, restarts and last sequence; the monitors' statuses by
-  reader; the turn's state; the edges' sequences, and the values a mirror dropped (spec/04 §1).
+  The runtime's present state (spec/01 §6): per surface its state values, whether it is
+  shown (a closed pane isn't, spec/01 §8), its last navigation step's faults (spec/01 §9),
+  and per cell its drawn state, crash reason, process, restarts and last sequence; the
+  monitors' statuses by reader; the turn's state; the edges' sequences, and the values a
+  mirror dropped (spec/04 §1).
   """
   @spec info(Phoenix.LiveView.Socket.t()) :: map()
   def info(%Phoenix.LiveView.Socket{} = socket), do: Page.info(Page.get(socket) || %Page{})
@@ -540,10 +591,16 @@ defmodule Macaw.Live do
 
   # The surface fetched once at the clock's now, its readers and chrome, and each cell
   # built and proved in reading order (spec/01 §2 step 4, §3.3).
-  defp build(page, validated, state, env, connected?) do
+  defp build(page, validated, state, env, connected?, opts) do
     now = Clock.now(env[:clock])
     env = Keyword.put(env, :mode, if(connected?, do: :live, else: :socketless))
-    Page.build(page, validated, state, env, now)
+
+    if Keyword.get(opts, :closed, false) do
+      {:ok, page, held} = Macaw.Live.Page.Mount.closed(page, validated, state, env, now)
+      {:ok, page, held, nil}
+    else
+      Page.build(page, validated, state, env, now)
+    end
   end
 
   # The page's shortcuts with a surface's added or removed (spec/05 §6): every mounted
@@ -571,20 +628,6 @@ defmodule Macaw.Live do
       active: Macaw.Live.Shortcuts.active(registry, preference),
       off: Macaw.Live.Shortcuts.off(registry, preference)
     }
-
-  defp mounted_cell(cell) do
-    %{
-      instance: cell.instance,
-      classes: cell.classes,
-      init: %{
-        module: cell.module,
-        kind: cell.kind,
-        assigns: cell.assigns,
-        seq: cell.seq,
-        drawn: cell.drawn
-      }
-    }
-  end
 
   # The runtime's hooks, attached once per socket: events and messages always, params once
   # a surface persists in the URL.

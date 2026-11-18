@@ -140,7 +140,8 @@ defmodule Macaw.Live.Region do
     page = Page.get(socket)
     region = content.region
     instances = %{page: content.env[:page] || content.path}
-    wanted = Map.new(content.surfaces, &{&1.surface.name, &1})
+    # Its surfaces and their panes (spec/01 §8).
+    wanted = Map.new(content.entries, &{&1.surface, &1.validated})
 
     # A surface stays when the next page holds it as this one did.
     {staying, leaving} =
@@ -170,15 +171,13 @@ defmodule Macaw.Live.Region do
 
     kept = Enum.map(staying, &elem(&1, 0))
 
-    socket =
-      Enum.reduce(content.surfaces, socket, fn v, socket ->
-        name = v.surface.name
+    containers = Macaw.Live.Page.Panes.containers(content.entries)
 
-        if name in kept do
-          socket
-        else
-          mounted(socket, v, content.env, region, instances)
-        end
+    socket =
+      Enum.reduce(content.entries, socket, fn entry, socket ->
+        if entry.surface in kept,
+          do: socket,
+          else: mounted(socket, entry, content.env, containers, region, instances)
       end)
 
     names =
@@ -187,6 +186,7 @@ defmodule Macaw.Live.Region do
           do: v.surface.name
 
     socket
+    |> Macaw.Live.Page.Panes.remounted()
     |> assign(names: names)
     |> Edges.ready()
     |> Edges.announce()
@@ -195,8 +195,8 @@ defmodule Macaw.Live.Region do
   # A surface mounted in the region: from its old state as a refill keeps it when it
   # returns, else from its initial values. A mount's faults leave it out, kept by name in
   # the `faults` assign.
-  defp mounted(socket, validated, env, region, instances) do
-    name = validated.surface.name
+  defp mounted(socket, entry, env, containers, region, instances) do
+    name = entry.surface
     page = Page.get(socket)
 
     env =
@@ -211,7 +211,7 @@ defmodule Macaw.Live.Region do
           env
       end
 
-    case Macaw.Live.mount(socket, validated, env) do
+    case Macaw.Live.mount_entry(socket, entry, env, containers) do
       {:ok, socket} -> socket
       {:error, faults} -> assign(socket, faults: Map.put(socket.assigns.faults, name, faults))
     end
