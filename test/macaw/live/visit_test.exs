@@ -10,6 +10,7 @@ defmodule Macaw.Live.VisitTest do
   alias Macaw.Live.{Scopes, Visit}
   alias Macaw.Live.Edge.Mirror
   alias Macaw.Live.Test.Fixtures
+  alias Macaw.Live.Test.Work
   alias Macaw.State.Persistence.Session
 
   doctest Macaw.Live.Scopes
@@ -323,6 +324,29 @@ defmodule Macaw.Live.VisitTest do
     assert median.(:session) <= @session_event
     assert median.(:landing) <= @landing
     assert median.(:visit) <= @visit
+  end
+
+  # Measured 2026-11-18 and pinned, counted (`Macaw.Live.Test.Work.gate/1`) on the handler's
+  # path over the page's socket in a process of its own, so nothing else the page process
+  # handles is counted: an event writing session state costs the page 1,210 reductions, the
+  # event read, its own scopes applied (nothing changes there), the core's answer of the
+  # states its actions write (`Macaw.State.writes/2`) and the cast to the visit. Reading
+  # the cell's declared actions from the state's fields, as before macaw_live#52, cost 1,225.
+  @session_forward 2_500
+
+  test "an event writing session state costs the page's handler its pinned reductions, its writes the core's answer",
+       context do
+    s = unique("f")
+    {:ok, parent, _html} = visit_pages(context, [{1, [{{:scoped, s}, []}]}])
+    a = shown(parent, 1)
+    settle(a)
+    socket = ask(a, & &1)
+    params = mw("#{s}-picker_menu", %{"v" => "open"})
+
+    {spent, {:halt, _socket}} =
+      Work.gate(fn -> Macaw.Live.Page.handle_event("mw-event", params, socket) end)
+
+    assert spent <= @session_forward
   end
 
   # The page's state holding `menu`, read from its process's state, asked again after a

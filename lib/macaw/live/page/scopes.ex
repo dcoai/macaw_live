@@ -363,48 +363,40 @@ defmodule Macaw.Live.Page.Scopes do
   # that sets no :session name never crosses processes.
   @spec forward(Page.t(), String.t(), Macaw.Data.Event.t()) :: :ok
   def forward(%Page{} = page, surface, event) do
-    :ok = forward_session(page, surface, event)
-    forward_page(page, surface, event)
+    scopes = written(Map.fetch!(page.surfaces, surface).state, event)
+    :ok = forward_session(page, surface, event, :session in scopes)
+    forward_page(page, surface, event, :page in scopes)
   end
 
   defp forward_session(
-         %Page{scopes: %{visit: %{pid: pid, surfaces: surfaces}}} = page,
+         %Page{scopes: %{visit: %{pid: pid, surfaces: surfaces}}},
          surface,
-         event
+         event,
+         true
        )
        when is_pid(pid) do
-    if surface in surfaces and writes?(Map.fetch!(page.surfaces, surface).state, event, :session),
-      do: Visit.apply(pid, surface, event),
-      else: :ok
+    if surface in surfaces, do: Visit.apply(pid, surface, event), else: :ok
   end
 
-  defp forward_session(_page, _surface, _event), do: :ok
+  defp forward_session(_page, _surface, _event, _writes?), do: :ok
 
   # A region's :page write, the page's to apply (spec/04 §5), sent whatever the value, as
   # a :session write is.
-  defp forward_page(%Page{scopes: %{page: %{pid: pid, mirror: mirror}}} = page, surface, event)
-       when is_pid(pid) do
-    if writes?(Map.fetch!(page.surfaces, surface).state, event, :page),
-      do: Scopes.forward(pid, mirror.key, surface, event),
-      else: :ok
-  end
+  defp forward_page(%Page{scopes: %{page: %{pid: pid, mirror: mirror}}}, surface, event, true)
+       when is_pid(pid),
+       do: Scopes.forward(pid, mirror.key, surface, event)
 
-  defp forward_page(_page, _surface, _event), do: :ok
+  defp forward_page(_page, _surface, _event, _writes?), do: :ok
 
-  # The names an event's actions set (macaw spec/03 §1.3), read from the cell's declared
-  # actions the state holds by instance id, one of them at `scope`.
-  defp writes?(state, event, scope) do
-    session = Macaw.State.values(state, scope)
-
-    case Map.fetch(state.cells, event.instance) do
-      {:ok, %{actions: actions}} ->
-        Enum.any?(actions, fn
-          %{on: on, set: set} -> on == event.name and Map.has_key?(session, set)
-          _other -> false
-        end)
-
-      _none ->
-        false
+  # The scopes an event's actions write (macaw spec/03 §1.5), the core's answer
+  # (`Macaw.State.writes/2`), read by the event's cell and never from the state's fields.
+  # The standard writes, `selection` and `window`, aren't in it: both are `:surface`'s,
+  # never another process's (spec/04 §5). An event no cell of the surface declares writes
+  # nothing to forward; the page's own apply reports it.
+  defp written(state, event) do
+    case Macaw.State.writes(state, event) do
+      {:ok, writes} -> for {scope, _instance, _name} <- writes, uniq: true, do: scope
+      {:error, _faults} -> []
     end
   end
 
