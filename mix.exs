@@ -60,17 +60,32 @@ defmodule Macaw.Live.MixProject do
       # and the seven state scopes with instances:, values/2, identity/2, held_scopes/0,
       # Macaw.Region and follow/3 (macaw#365), Macaw.Page, templates with persistent regions,
       # exports, mirrors and the page DAG (macaw#366-#368, macaw_live#33), and containers
-      # with their panes (macaw#369, macaw_live#34), and writes/2 (macaw#397, main at
-      # cf21efc, macaw_live#52);
-      # Hex `~>` then.
+      # with their panes (macaw#369, macaw_live#34), writes/2 (macaw#397, macaw_live#52),
+      # and Graph.sharing/2 with the `:page` fan-out in Pulse.apply/4 (macaw#416, #426,
+      # macaw_live#62), and the pulse learning what ran from the engine (macaw#433; main at
+      # dc2edc1, in its second performance review); Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "cf21efcf2c7102934464f86043b8825134d0592c"},
+       ref: "dc2edc1064f78fa18001f083ae8ba24caa783b9c"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).
-      {:macaw_component, "~> 0.12.0"},
-      {:macaw_data, "~> 0.18.0"},
+      # git until they release what macaw reads from them (macaw_component's many-row
+      # events and the context's selection, macaw_data's packed-column reads and the fault
+      # for rows with no names); Hex `~>` then. macaw_component at the commit macaw pins.
+      # CI fetches both with the job's token, which each project's job token allowlist must
+      # name this project for.
+      {:macaw_component,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_component.git",
+       ref: "3cbf8a4f53e1f5dd05ece2a82863b0c88612ef81"},
+      # macaw_data past macaw's pin (f409d4d): the push holding's identity index built
+      # lazily and off the heap (macaw_data#373), which keeps a turn's copy of a monitor
+      # independent of the rows held (spec/03, spec/07). macaw pins another commit and
+      # macaw_component asks for Hex ~> 0.18.0, so the resolver needs `override: true`.
+      {:macaw_data,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_data.git",
+       ref: "7a435970e4357f4592f79bf2b80036cc90ebc69a",
+       override: true},
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},
       {:stream_data, "~> 1.1", only: :test},

@@ -100,7 +100,8 @@ defmodule Macaw.Live.Test.Canvas do
   end
 
   # The seam (spec/05 §9.1): the drawing's token and each segment, `{key, token, bytes}`,
-  # in drawing order.
+  # in drawing order. A callback of macaw_component's contract since f246040.
+  @impl true
   def segments(%{bad: true}), do: {"1", [{"", "1", :bytes}, {"c0", "1", ""}, {"c0", "1", ""}]}
 
   def segments(value) do

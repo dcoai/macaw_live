@@ -6,11 +6,11 @@ defmodule Macaw.Live.CellComponent do
 
   - **Its root** is the cell's `div` with the layout's classes and the instance's id, as
     `Macaw.Surface.render/3` writes it; LiveView adds its `data-phx-component` there.
-  - **Its assigns** are the component's six (`context`, `settings`, `declarations`,
-    `drawn`, `deliveries`, `value`), with the module, kind and the sequence number of the
+  - **Its assigns** are the component's seven (`context`, `settings`, `declarations`,
+    `drawn`, `deliveries`, `value`, `prepared`), with the module, kind and the sequence number of the
     last update it took.
   - **It renders the component as a function component is called:** `module.render(kind,
-    assigns)` with the six assigns and LiveView's change tracking passed through, so an
+    assigns)` with the seven assigns and LiveView's change tracking passed through, so an
     expression reading only unchanged assigns is neither evaluated nor sent, and a keyed
     comprehension sends only the entries that changed.
   - **It takes its first assigns from `init`** and later ones only by `send_update/3` from
@@ -35,7 +35,7 @@ defmodule Macaw.Live.CellComponent do
 
   use Phoenix.LiveComponent
 
-  @six [:context, :settings, :declarations, :drawn, :deliveries, :value]
+  @seven [:context, :settings, :declarations, :drawn, :deliveries, :value, :prepared]
 
   @impl true
   def mount(socket), do: {:ok, assign(socket, seq: nil)}
@@ -62,7 +62,7 @@ defmodule Macaw.Live.CellComponent do
   defp newer?(seq, held), do: seq > held
 
   # The cell's render: its module, kind and sequence, the notice it draws in place of the
-  # component's render when it has none proved, and the six.
+  # component's render when it has none proved, and the seven.
   defp take(socket, cell) do
     socket
     |> assign(
@@ -73,7 +73,7 @@ defmodule Macaw.Live.CellComponent do
       stream: Map.get(cell.assigns, :stream),
       panes: Map.get(cell, :panes, %{})
     )
-    |> assign(Map.take(cell.assigns, @six))
+    |> assign(Map.take(cell.assigns, @seven))
   end
 
   @impl true
@@ -84,7 +84,7 @@ defmodule Macaw.Live.CellComponent do
       for part <-
             Macaw.Live.Page.Panes.split(
               assigns
-              |> Map.take([:module, :kind, :notice | @six])
+              |> Map.take([:module, :kind, :notice | @seven])
               |> Map.put(:__changed__, nil)
               |> cell()
               |> Phoenix.HTML.Safe.to_iodata()
@@ -107,7 +107,7 @@ defmodule Macaw.Live.CellComponent do
 
   def render(assigns) do
     ~H"""
-    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} notice={@notice} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} /><.stream :if={@stream && !@notice} instance={@id} token={@stream.token} entries={@stream.entries} /></div>
+    <div class={@classes} id={@id}><.cell module={@module} kind={@kind} notice={@notice} context={@context} settings={@settings} declarations={@declarations} drawn={@drawn} deliveries={@deliveries} value={@value} prepared={@prepared} /><.stream :if={@stream && !@notice} instance={@id} token={@stream.token} entries={@stream.entries} /></div>
     """
   end
 
@@ -119,7 +119,7 @@ defmodule Macaw.Live.CellComponent do
     """
   end
 
-  # The component's render called as a function component: the six assigns and LiveView's
+  # The component's render called as a function component: the seven assigns and LiveView's
   # change tracking (`__changed__`) passed through; the notice for a cell with no proved
   # render. A HEEx render is returned as it is, its own diff tracked; a safe value is placed
   # whole.

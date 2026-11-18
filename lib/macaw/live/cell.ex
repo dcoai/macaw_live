@@ -27,7 +27,7 @@ defmodule Macaw.Live.Cell do
       page → cell   {:macaw_live, :batch, seq, batch}
       cell → page   {:macaw_live, :proved, instance, seq, result}
 
-  `result` is `{:value, assigns}` (the value changed: the six assigns proved),
+  `result` is `{:value, assigns}` (the value changed: the seven assigns proved),
   `{:same, assigns}` (only the render assigns changed: the five proved, without the value)
   or `:unchanged`. A transition or render that raises answers nothing: the cell dies, and
   the page reads its `:DOWN` (spec/02 §5).
@@ -41,12 +41,12 @@ defmodule Macaw.Live.Cell do
   `{:macaw_live, :answers, instance, seq, [{name, answer}]}` before the result.
 
   **The proof** (spec/02 §4): after each batch that changed anything the cell renders
-  `module.render(kind, assigns)` with the six assigns and writes it out to iodata, so the
+  `module.render(kind, assigns)` with the seven assigns and writes it out to iodata, so the
   page renders only assigns that rendered whole.
 
   **Drawing segments** (spec/05 §9.1): when the value moved and its component exports
   `segments/1`, the cell reads its drawing with `Macaw.Live.Stream.segments/2` and hands it
-  beside the six assigns as `segments:`, its binaries crossing by reference; a drawing of
+  beside the seven assigns as `segments:`, its binaries crossing by reference; a drawing of
   no allowed shape stops the cell with `{:segments, faults}`.
   """
 
@@ -316,9 +316,9 @@ defmodule Macaw.Live.Cell do
       result =
         cond do
           moved ->
-            six = Map.put(assigns, :value, value)
-            prove(state, six)
-            {:value, if(drawing, do: Map.put(six, :segments, drawing), else: six)}
+            seven = Map.put(assigns, :value, value)
+            prove(state, seven)
+            {:value, if(drawing, do: Map.put(seven, :segments, drawing), else: seven)}
 
           assigns !== state.assigns ->
             prove(state, Map.put(assigns, :value, value))
@@ -338,7 +338,7 @@ defmodule Macaw.Live.Cell do
   end
 
   # A moved value's drawing segments, read through its component's `segments/1` when it
-  # has one (spec/05 §9.1), carried beside the six assigns: `{:ok, drawing | nil}`, or the
+  # has one (spec/05 §9.1), carried beside the seven assigns: `{:ok, drawing | nil}`, or the
   # error the cell stops with.
   defp drawing(_module, _value, false), do: {:ok, nil}
 

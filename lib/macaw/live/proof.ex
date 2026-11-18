@@ -41,12 +41,12 @@ defmodule Macaw.Live.Proof do
   §3.3), where no cell process exists: `{:ok, value, iodata}`, or `{:crashed, reason}`.
   One bounded process runs the value's whole path as `Macaw.Surface.render/3` builds it,
   `init/2`, every delivery in slot order, every bound value in name order (the handed
-  selection last), then `size/2`, and renders it with the six assigns. It never ticks.
+  selection last), then `size/2`, and renders it with the seven assigns. It never ticks.
 
   `inputs`: `settings:` (the cell's validated settings, each bound parameter at its
   default), `context:`, `deliveries:` (`%{slot => delivery}`), `bound:` (`%{name =>
   value}`, `:selection` for the handed selection), `size:` and `assigns:` (the render
-  assigns `context`, `settings`, `declarations` and `drawn`). `opts` are `pure/4`'s.
+  assigns `context`, `settings`, `declarations`, `drawn` and `prepared`). `opts` are `pure/4`'s.
   """
   @spec contained(module(), atom(), map(), keyword()) ::
           {:ok, term(), iodata()} | {:crashed, reason()}

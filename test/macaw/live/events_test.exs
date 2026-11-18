@@ -499,10 +499,19 @@ defmodule Macaw.Live.EventsTest do
 
     # The same surfaces, events and deliveries rebuild an equal value.
     # A monitor by what it answers: its subscriptions' references are its own.
+    # The visit the surface's preferences are held by without a viewer (macaw spec/03
+    # §1.7.3, at `:session` since macaw#400) is the transport's own: its process, token
+    # and sequence are its, so the value compares the surfaces joined to it.
+    unvisited = fn state -> %{state | instances: Map.delete(state.instances, :session)} end
+
     comparable = fn page ->
       %{
         page
-        | surfaces: Map.new(page.surfaces, fn {n, s} -> {n, Map.drop(s, [:now])} end),
+        | surfaces:
+            Map.new(page.surfaces, fn {n, s} ->
+              {n, s |> Map.drop([:now]) |> Map.update!(:state, unvisited)}
+            end),
+          scopes: Map.update!(page.scopes, :visit, &(&1 && Map.take(&1, [:surfaces, :opts]))),
           monitors:
             Map.new(page.monitors, fn {key, monitor} ->
               {key, {Macaw.Data.Monitor.status(monitor), Macaw.Data.Monitor.deliveries(monitor)}}

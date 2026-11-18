@@ -23,10 +23,15 @@ defmodule Macaw.Live.Page.Scopes do
   #     the next page.
   #   * Two surfaces of one page declaring one name at :page or :viewer hold one value: the
   #     write applied on one is put into the other (macaw spec/03 §2.1); two of one region
-  #     declaring one name at :region, the same.
+  #     declaring one name at :region, the same. A :page write's others are read from the
+  #     page DAG's index (`Macaw.Live.Scopes.sharers/3`, `Macaw.Page.Graph.sharing/2`),
+  #     never a walk of the page's surfaces, for a surface `mount_page/3` placed; a surface
+  #     `mount/3` mounted outside the page's DAG (all of them, on a page of none) is
+  #     `unindexed`, put every :page write, and its own found by a walk.
   #
   # `page.scopes` holds `visit`, the visit's process, monitor, instance, mirror and the
-  # surfaces joined; `owner`, the page's :page owner; `page`, a region's mirror of its
+  # surfaces joined; `owner`, the page's :page owner; `unindexed`, the page's own surfaces
+  # holding :page state that its DAG doesn't hold; `page`, a region's mirror of its
   # page's :page edge, the page's pid and the surfaces joined; `registered`, `:yes` or the monitor
   # of the page process holding the transport's key before this one; `readers`, each
   # joined reader's monitor and surfaces; `carriers`, each surface's viewer carrier; and
@@ -40,6 +45,7 @@ defmodule Macaw.Live.Page.Scopes do
     do: %{
       visit: nil,
       owner: nil,
+      unindexed: MapSet.new(),
       page: nil,
       registered: nil,
       readers: %{},
@@ -92,7 +98,7 @@ defmodule Macaw.Live.Page.Scopes do
           region_paged(scopes, surface, state)
 
         true ->
-          paged(scopes, state, env, socket.transport_pid)
+          paged(scopes, surface, state, env, socket.transport_pid, graph(page))
       end
 
     {%{page | scopes: scopes}, state}
@@ -169,13 +175,25 @@ defmodule Macaw.Live.Page.Scopes do
   defp visit(entry), do: Visit.ensure(entry.live, entry.transport, entry.opts)
 
   # The page registered by its transport and its :page owner made, once; the surface's
-  # :page values joined to the owner's, a name it brings first published to the readers.
-  defp paged(scopes, state, env, transport) do
-    scopes = registered(scopes, env[:live], transport)
+  # :page values joined to the owner's, a name it brings first published to the readers;
+  # the surface noted `unindexed` when the page's DAG doesn't hold its :page state.
+  defp paged(scopes, surface, state, env, transport, graph) do
+    scopes = registered(scopes, env[:live], transport, graph)
     {owner, state, publication} = Scopes.adopt(scopes.owner, state)
     :ok = published(scopes, publication)
-    {%{scopes | owner: owner}, state}
+    names = Map.keys(Macaw.State.values(state, :page))
+
+    unindexed =
+      if Enum.all?(names, &Scopes.indexed?(graph, surface, &1)),
+        do: scopes.unindexed,
+        else: MapSet.put(scopes.unindexed, surface)
+
+    {%{scopes | owner: owner, unindexed: unindexed}, state}
   end
+
+  # The page DAG of a page `mount_page/3` placed, else `nil`.
+  defp graph(%Page{place: %{graph: %Macaw.Page.Graph{} = graph}}), do: graph
+  defp graph(%Page{}), do: nil
 
   @doc false
   # A page registered by its transport with its :page owner made, whether or not a
@@ -183,14 +201,15 @@ defmodule Macaw.Live.Page.Scopes do
   # (`Macaw.Live.mount_page/3`).
   @spec register_page(Page.t(), atom(), pid()) :: Page.t()
   def register_page(page, live, transport),
-    do: %{page | scopes: registered(page.scopes, live, transport)}
+    do: %{page | scopes: registered(page.scopes, live, transport, graph(page))}
 
-  defp registered(%{owner: nil} = scopes, live, transport) do
-    scopes = %{scopes | owner: Scopes.new(:page, {:page, transport})}
+  # The owner fans its writes out by the page's DAG, when it has one.
+  defp registered(%{owner: nil} = scopes, live, transport, graph) do
+    scopes = %{scopes | owner: Scopes.new(:page, {:page, transport}, graph: graph)}
     register(scopes, live, transport)
   end
 
-  defp registered(scopes, _live, _transport), do: scopes
+  defp registered(scopes, _live, _transport, _graph), do: scopes
 
   # The transport's key taken, or the page holding it (the old page of a live navigation,
   # still ending) watched, the key taken when it ends.
@@ -415,11 +434,13 @@ defmodule Macaw.Live.Page.Scopes do
     regioned = Map.take(Macaw.State.values(held.state, :region), changed)
     socket = written(socket, surface, viewed)
 
-    case Map.merge(paged, viewed) do
-      none when none == %{} -> socket
-      values -> socket |> spread(values, surface, now) |> owned(paged, nil)
-    end
-    |> regioned(regioned, surface, held.state.instances[:region], now)
+    if paged == %{} and viewed == %{},
+      do: socket,
+      else:
+        socket
+        |> spread(paged, viewed, surface, now)
+        |> owned(paged, surface)
+        |> regioned(regioned, surface, held.state.instances[:region], now)
   end
 
   # :region values put into every other surface of the same region the process holds,
@@ -451,37 +472,58 @@ defmodule Macaw.Live.Page.Scopes do
     end)
   end
 
-  # Values put into every surface of the page but `except`, each judging them by its own
-  # declaration; each that changed is a pulse at once and writes its viewer state.
-  defp spread(socket, values, except, now) do
+  # :page and :viewer values written on `from` put into the page's other surfaces holding
+  # them, each judging them by its own declaration; each that changed is a pulse at once
+  # and writes its viewer state. A :page write's others are the DAG's sharers the page
+  # holds and its unindexed surfaces; a :viewer write's, which macaw indexes nowhere,
+  # every surface's, and a write from a surface the DAG doesn't hold, the same.
+  defp spread(socket, paged, viewed, from, now) do
     page = Page.get(socket)
 
-    Enum.reduce(page.surfaces, socket, fn
-      {^except, _held}, socket ->
+    targets =
+      case viewed == %{} && Scopes.sharers(graph(page), from, Map.keys(paged)) do
+        {:ok, sharers} ->
+          unindexed = for s <- page.scopes.unindexed, s != from, do: {s, paged}
+
+          for(
+            {name, names} <- sharers,
+            Map.has_key?(page.surfaces, name),
+            do: {name, Map.take(paged, names)}
+          ) ++ unindexed
+
+        _walk ->
+          values = Map.merge(paged, viewed)
+          for {name, _held} <- page.surfaces, name != from, do: {name, values}
+      end
+
+    Enum.reduce(targets, socket, fn {name, values}, socket ->
+      put_spread(socket, name, values, now)
+    end)
+  end
+
+  defp put_spread(socket, name, values, now) do
+    page = Page.get(socket)
+    held = Map.fetch!(page.surfaces, name)
+
+    mine =
+      Map.merge(
+        Scopes.scoped(held.state, :page, values),
+        Scopes.scoped(held.state, :viewer, values)
+      )
+
+    case Macaw.State.put(held.state, mine) do
+      {:ok, _state, [], _dropped} ->
         socket
 
-      {name, held}, socket ->
-        mine =
-          Map.merge(
-            Scopes.scoped(held.state, :page, values),
-            Scopes.scoped(held.state, :viewer, values)
-          )
+      {:ok, state, changed, _dropped} ->
+        held = %{held | state: state}
+        socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, name, held)})
+        viewed = Map.take(Macaw.State.values(state, :viewer), changed)
 
-        case Macaw.State.put(held.state, mine) do
-          {:ok, _state, [], _dropped} ->
-            socket
-
-          {:ok, state, changed, _dropped} ->
-            page = Page.get(socket)
-            held = %{held | state: state}
-            socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, name, held)})
-            viewed = Map.take(Macaw.State.values(state, :viewer), changed)
-
-            socket
-            |> written(name, viewed)
-            |> Pulse.event(name, changed, now)
-        end
-    end)
+        socket
+        |> written(name, viewed)
+        |> Pulse.event(name, changed, now)
+    end
   end
 
   # The :page values published on the page's edge and put into its readers' states.
@@ -559,7 +601,7 @@ defmodule Macaw.Live.Page.Scopes do
          {:ok, owner, values, publication} <- Scopes.apply(owner, surface, event) do
       :ok = published(page.scopes, publication)
       socket = Page.put(socket, %{page | scopes: %{page.scopes | owner: owner}})
-      spread(socket, values, nil, Clock.now(Keyword.fetch!(page.config, :clock)))
+      spread(socket, values, %{}, surface, Clock.now(Keyword.fetch!(page.config, :clock)))
     else
       {:error, faults} ->
         Page.put(socket, %{page | scopes: %{page.scopes | faults: page.scopes.faults ++ [faults]}})
@@ -691,7 +733,11 @@ defmodule Macaw.Live.Page.Scopes do
   # any more, and its viewer carrier dropped.
   @spec leave(Page.t(), String.t()) :: Page.t()
   def leave(page, surface) do
-    scopes = %{page.scopes | carriers: Map.delete(page.scopes.carriers, surface)}
+    scopes = %{
+      page.scopes
+      | carriers: Map.delete(page.scopes.carriers, surface),
+        unindexed: MapSet.delete(page.scopes.unindexed, surface)
+    }
 
     scopes =
       case scopes.page do

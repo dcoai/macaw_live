@@ -381,13 +381,14 @@ defmodule Macaw.Live.CellTest do
     {validated, spec, inputs} = inputs(:contained, "tally")
     pid = start_cell(context, validated, spec, Page.Contained.first(inputs))
     instance = spec.instance
-    assert {:value, six} = proved(instance, 1)
+    assert {:value, seven} = proved(instance, 1)
 
-    assert Map.keys(six) |> Enum.sort() == [
+    assert Map.keys(seven) |> Enum.sort() == [
              :context,
              :declarations,
              :deliveries,
              :drawn,
+             :prepared,
              :settings,
              :value
            ]
@@ -406,13 +407,14 @@ defmodule Macaw.Live.CellTest do
       {:macaw_live, :batch, 3, %{Page.Contained.first(later) | bound: %{"label" => "New"}}}
     )
 
-    assert {:same, five} = proved(instance, 3)
+    assert {:same, six} = proved(instance, 3)
 
-    assert Map.keys(five) |> Enum.sort() == [
+    assert Map.keys(six) |> Enum.sort() == [
              :context,
              :declarations,
              :deliveries,
              :drawn,
+             :prepared,
              :settings
            ]
 

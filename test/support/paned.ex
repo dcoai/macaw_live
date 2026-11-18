@@ -12,7 +12,8 @@ defmodule Macaw.Live.Test.Paned do
   #   * pages: `home` (`/home`), `twin` (`/twin/:service`, the same surfaces, so the same
   #     plan) and `detail` (`/detail/:service`, `overview_pane` alone, another plan);
   #     `wide` (`/wide/:service`, `wide(n)`'s n surfaces of five cells each) is a target
-  #     as large as a test asks.
+  #     as large as a test asks; `{:sharing, n}` (`/sharing`) mounts `sharing(n)`'s n
+  #     surfaces in main, the first three sharing the `:page` state `zoom`.
   #
   # The host validates its targets once with `Macaw.Live.validate_pages/1` (`pages/2`) and
   # passes them to each mount as `pages:`.
@@ -97,6 +98,36 @@ defmodule Macaw.Live.Test.Paned do
     end
   end
 
+  # `n` surfaces, `share_1` to `share_<n>`, at least 4: the first three declare `zoom` at
+  # `:page`, so they hold one value (macaw spec/03 §2.1); the fourth declares `other` at
+  # `:page`, shared by none; each declares its own `note`, and a label and a picker show
+  # and set each of its states.
+  def sharing(n) when n >= 4 do
+    for i <- 1..n do
+      paged =
+        cond do
+          i <= 3 -> %{"zoom" => %{type: :text, initial: "all", scope: :page}}
+          i == 4 -> %{"other" => %{type: :text, initial: "all", scope: :page}}
+          true -> %{}
+        end
+
+      state = Map.put(paged, "note", %{type: :text, initial: "s#{i}"})
+
+      Surface.build!("share_#{i}",
+        state: state,
+        cells:
+          for(s <- Map.keys(state), do: label("shown_#{s}", %{"label" => {:state, s}})) ++
+            for(
+              s <- Map.keys(state),
+              do:
+                {"test.label",
+                 name: "picker_#{s}",
+                 actions: [%{on: "pick", set: s, value: {:event, [:value, "v"]}}]}
+            )
+      )
+    end
+  end
+
   def surfaces(scope \\ :surface),
     do: Map.new([home(), overview(), logs(scope), side_note()], &{&1.name, &1})
 
@@ -125,6 +156,9 @@ defmodule Macaw.Live.Test.Paned do
       page("wide", "/wide/:service", Enum.map(1..n, &"wide_#{&1}"), %{
         "service" => %{type: :text}
       })
+
+  def page({:sharing, n}),
+    do: page("sharing", "/sharing", Enum.map(1..n, &"share_#{&1}"), %{})
 
   def page(:cycle) do
     {:ok, page} =
@@ -165,9 +199,16 @@ defmodule Macaw.Live.Test.Paned do
     targets = [page(:twin), page(:detail)] ++ if(n, do: [page({:wide, n})], else: [])
 
     surfaces =
-      if key == :cycle,
-        do: %{"loop_a" => loop("loop_a", "loop_b"), "loop_b" => loop("loop_b", "loop_a")},
-        else: Map.merge(surfaces(scope), Map.new(extra, &{&1.name, &1}))
+      case key do
+        :cycle ->
+          %{"loop_a" => loop("loop_a", "loop_b"), "loop_b" => loop("loop_b", "loop_a")}
+
+        {:sharing, n} ->
+          Map.merge(surfaces(scope), Map.new(sharing(n), &{&1.name, &1}))
+
+        _key ->
+          Map.merge(surfaces(scope), Map.new(extra, &{&1.name, &1}))
+      end
 
     env =
       [

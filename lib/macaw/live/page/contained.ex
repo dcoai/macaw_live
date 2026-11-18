@@ -56,7 +56,7 @@ defmodule Macaw.Live.Page.Contained do
       deliveries: entry.deliveries,
       bound: bound,
       size: spec.assigns.context.size,
-      assigns: Map.take(spec.assigns, [:context, :settings, :declarations, :drawn])
+      assigns: Map.take(spec.assigns, [:context, :settings, :declarations, :drawn, :prepared])
     }
   end
 

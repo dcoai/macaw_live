@@ -88,7 +88,7 @@ cell → page   {:macaw_live, :proved, instance, seq, result}
 
 | `result` | When | The page |
 |---|---|---|
-| `{:value, assigns}` | the value changed: `assigns` is the six assigns proved, the new value among them | updates the cell's component with them |
+| `{:value, assigns}` | the value changed: `assigns` is the seven assigns proved, the new value among them | updates the cell's component with them |
 | `{:same, assigns}` | the value is unchanged (`===`) but the other assigns changed; `assigns` is the five proved, without the value | updates the component with them and the value it holds |
 | `:unchanged` | neither changed | updates nothing: the component sends no diff |
 
@@ -104,7 +104,7 @@ a batch that changes the value answers it with the proved assigns; one that chan
 
 ## 4. The proof and the crossing {#live-cells-proof}
 
-- **The cell proves its render after each batch** that changed anything: it renders `module.render(kind, assigns)` with the full six assigns (`deliveries` `%{}` for a contained component) and writes it out to iodata. A raise kills the cell, as a raise in a transition does. Only a proved render's assigns are answered, so the page renders only assigns that rendered whole ([01 §3.3](01-processes.md#live-proc-proof)).
+- **The cell proves its render after each batch** that changed anything: it renders `module.render(kind, assigns)` with the full seven assigns (`deliveries` `%{}` for a contained component) and writes it out to iodata. A raise kills the cell, as a raise in a transition does. Only a proved render's assigns are answered, so the page renders only assigns that rendered whole ([01 §3.3](01-processes.md#live-proc-proof)).
 - **The value crosses once per change.** `{:value, assigns}` copies the value into the page's process; the component's update is in the same process and copies nothing more. `{:same, …}` and `:unchanged` copy no value. A value's crossing costs its flat size: a binary of more than 64 bytes is shared by reference, never copied, so **a component keeps the parts its render reads as binaries** (a drawing's keyed segments, visualize D-203, D-205) and the crossing costs their references ([07 §5](07-performance.md#live-perf-boundary)).
 - **What the value holds for its own use** (a compiled design, a warm layout's positions) crosses with it. A component that holds much of it keeps it compact; the crossing's bound is measured on the reference grid and on `macaw_frame`'s Frame ([07 §5](07-performance.md#live-perf-boundary)).
 

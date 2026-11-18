@@ -26,18 +26,35 @@ defmodule Macaw.Live.Scopes do
   §2.1): a write applied on one (`apply/3`, with `scopes: [scope]`) is put into every
   other with `Macaw.State.put/2`, each judging it by its own declaration, and published
   once.
+
+  **The page's `:page` owner finds those others in the page DAG** (`Macaw.Page.Graph`,
+  macaw spec/03 §6.2), whose `sharing/2` indexes each `:page` identity to the surfaces
+  declaring it (`sharers/3`): a write reaches its sharers at a cost independent of the
+  surfaces registered. A surface the graph doesn't hold (one mounted by
+  `Macaw.Live.mount/3` outside a page) is held aside, `unindexed`, and put every write;
+  an owner without a graph (a page of `mount/3`'s surfaces, the visit's `:session`) or a
+  write from a surface the graph doesn't hold puts it into every registered state.
   """
 
   alias Macaw.Live.Edge
+  alias Macaw.Page.Graph
 
   @enforce_keys [:scope, :edge]
-  defstruct [:scope, :edge, states: %{}]
+  defstruct [:scope, :edge, graph: nil, states: %{}, unindexed: MapSet.new()]
 
   @typedoc """
   An owner of one scope for several surfaces: the scope, its edge (the values by name and
-  the sequence) and each registered surface's state, by surface name.
+  the sequence), the page DAG its `:page` writes are fanned out by (`nil` without one),
+  each registered surface's state, by surface name, and the registered surfaces the graph
+  doesn't hold.
   """
-  @type t :: %__MODULE__{scope: atom(), edge: Edge.t(), states: %{String.t() => Macaw.State.t()}}
+  @type t :: %__MODULE__{
+          scope: atom(),
+          edge: Edge.t(),
+          graph: Graph.t() | nil,
+          states: %{String.t() => Macaw.State.t()},
+          unindexed: MapSet.t(String.t())
+        }
 
   @doc """
   The scopes a process applies an event to itself (spec/04 §5): a page `:surface`,
@@ -64,11 +81,50 @@ defmodule Macaw.Live.Scopes do
 
   @doc """
   An owner of `scope` under the edge `key`, holding no surface yet. `opts` are
-  `Macaw.Live.Edge.new/3`'s (`seq:`).
+  `Macaw.Live.Edge.new/3`'s (`seq:`) and `graph:`, the page DAG a `:page` owner fans its
+  writes out by (`nil`, the default, for none).
   """
   @spec new(atom(), term(), keyword()) :: t()
-  def new(scope, key, opts \\ []) when is_atom(scope),
-    do: %__MODULE__{scope: scope, edge: Edge.new(key, %{}, opts)}
+  def new(scope, key, opts \\ []) when is_atom(scope) do
+    {graph, opts} = Keyword.pop(opts, :graph)
+    %__MODULE__{scope: scope, edge: Edge.new(key, %{}, opts), graph: graph}
+  end
+
+  @doc """
+  The other surfaces sharing each of `names` with `surface` at `:page`, read from the page
+  DAG's index (`Macaw.Page.Graph.sharing/2`, macaw spec/03 §2.1, §6.2): `{:ok, %{other =>
+  names}}`, each other surface to the names it shares, at a cost independent of the
+  page's surfaces; `:error` when there is no graph or it doesn't hold the surface's state
+  of every name (a surface mounted outside the page), so the caller finds them otherwise.
+
+      iex> Macaw.Live.Scopes.sharers(nil, "a", ["zoom"])
+      :error
+  """
+  @spec sharers(Graph.t() | nil, String.t() | nil, [String.t()]) ::
+          {:ok, %{String.t() => [String.t(), ...]}} | :error
+  def sharers(%Graph{} = graph, surface, names) when is_binary(surface) and is_list(names) do
+    if Enum.all?(names, &indexed?(graph, surface, &1)) do
+      {:ok,
+       for name <- names,
+           {:state, other, ^name} <- Graph.sharing(graph, {:state, surface, name}),
+           reduce: %{} do
+         acc -> Map.update(acc, other, [name], &[name | &1])
+       end}
+    else
+      :error
+    end
+  end
+
+  def sharers(_graph, _surface, _names), do: :error
+
+  @doc """
+  Whether the page DAG `graph` holds `surface`'s state of `name` (`nil` holds none).
+  """
+  @spec indexed?(Graph.t() | nil, String.t(), String.t()) :: boolean()
+  def indexed?(%Graph{ranks: ranks}, surface, name),
+    do: Map.has_key?(ranks, {:state, surface, name})
+
+  def indexed?(nil, _surface, _name), do: false
 
   @doc """
   A surface's state registered with the owner (a reader joining): `{owner, state,
@@ -79,7 +135,22 @@ defmodule Macaw.Live.Scopes do
           {t(), Macaw.State.t(), Edge.publication() | nil}
   def register(%__MODULE__{} = owner, surface, %Macaw.State{} = state) do
     {owner, state, publication} = adopt(owner, state)
-    {%{owner | states: Map.put(owner.states, surface, state)}, state, publication}
+    unindexed = unindexed(owner, surface, state)
+
+    {%{owner | states: Map.put(owner.states, surface, state), unindexed: unindexed}, state,
+     publication}
+  end
+
+  # The registered surfaces a graph-fanned owner must put every write into: those of its
+  # graph's page it doesn't hold. Without a graph every write reaches every state anyway.
+  defp unindexed(%__MODULE__{graph: nil} = owner, _surface, _state), do: owner.unindexed
+
+  defp unindexed(owner, surface, state) do
+    names = Map.keys(Macaw.State.values(state, owner.scope))
+
+    if Enum.all?(names, &indexed?(owner.graph, surface, &1)),
+      do: MapSet.delete(owner.unindexed, surface),
+      else: MapSet.put(owner.unindexed, surface)
   end
 
   @doc """
@@ -102,7 +173,11 @@ defmodule Macaw.Live.Scopes do
   @doc "A surface's state no longer held by the owner."
   @spec drop(t(), String.t()) :: t()
   def drop(%__MODULE__{} = owner, surface),
-    do: %{owner | states: Map.delete(owner.states, surface)}
+    do: %{
+      owner
+      | states: Map.delete(owner.states, surface),
+        unindexed: MapSet.delete(owner.unindexed, surface)
+    }
 
   @doc """
   A reader's event, forwarded to the owner, applied to the scope's states of the surface
@@ -132,26 +207,42 @@ defmodule Macaw.Live.Scopes do
   end
 
   @doc """
-  Values of the scope changed at the owner (its own write, or one applied on `except`):
-  put into every registered state but `except`'s, each judging them by its declaration,
-  and published: `{owner, publication}`, `nil` when none changed the owner's values.
+  Values of the scope changed at the owner, written on the surface `from` (a registered
+  reader's, or one the owner's process holds; `nil` for the owner's own): put into the
+  other registered states holding them, each judging them by its declaration, and
+  published: `{owner, publication}`, `nil` when none changed the owner's values.
+
+  A `:page` owner with a graph finds those states by its index (`sharers/3`), plus the
+  registered surfaces it doesn't hold, so the write costs the surfaces sharing it, never
+  a walk of every registered state; otherwise every registered state but `from`'s is put
+  the values it declares.
   """
   @spec put(t(), map(), String.t() | nil) :: {t(), Edge.publication() | nil}
-  def put(%__MODULE__{} = owner, values, except \\ nil) when is_map(values) do
+  def put(%__MODULE__{} = owner, values, from \\ nil) when is_map(values) do
     states =
-      Map.new(owner.states, fn
-        {^except, state} ->
-          {except, state}
+      case sharers(owner.graph, from, Map.keys(values)) do
+        {:ok, sharers} ->
+          sharers
+          |> Enum.filter(fn {surface, _names} -> Map.has_key?(owner.states, surface) end)
+          |> Enum.concat(for s <- owner.unindexed, s != from, do: {s, Map.keys(values)})
+          |> Enum.reduce(owner.states, fn {surface, names}, states ->
+            Map.update!(states, surface, &put_state(&1, owner.scope, Map.take(values, names)))
+          end)
 
-        {surface, state} ->
-          {:ok, state, _changed, _dropped} =
-            Macaw.State.put(state, scoped(state, owner.scope, values))
-
-          {surface, state}
-      end)
+        :error ->
+          Map.new(owner.states, fn
+            {^from, state} -> {from, state}
+            {surface, state} -> {surface, put_state(state, owner.scope, values)}
+          end)
+      end
 
     {edge, publication} = Edge.publish(owner.edge, values)
     {%{owner | edge: edge, states: states}, publication}
+  end
+
+  defp put_state(state, scope, values) do
+    {:ok, state, _changed, _dropped} = Macaw.State.put(state, scoped(state, scope, values))
+    state
   end
 
   @doc """
