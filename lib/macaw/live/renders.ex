@@ -1,0 +1,114 @@
+defmodule Macaw.Live.Renders do
+  @moduledoc """
+  The render memo (spec/01 §3.4): what a pure cell's proof rendered, by a key the runtime
+  builds from everything the render reads, shared by every page under one supervisor, so
+  a cell many viewers see is proved once per change and placed by each.
+
+  **A behavior over an argument**, so a host of several nodes plugs a shared one. A host
+  chooses it with the supervisor's `renders:` option, `{module, arg}`;
+  `Macaw.Live.Renders.Memory`, the default, is an ETS table its process owns, bounded by
+  entries and bytes, the oldest dropped. A memo module exporting `child_spec/1` is
+  started under the supervisor with its argument and `name: <live>.Renders`, and that
+  argument is the one its callbacks are given.
+
+  **The key** (`key/4`) is built by the runtime from the cell, never by hand: the
+  component's module and kind, the viewer for a cell reading a source that isn't
+  viewer-independent, and its assigns, each delivery's table replaced by its chunk
+  identity: each chunk's `{id, version}` and the run of its rows the table reads, a
+  chunk's version being its content's digest (macaw_data spec/01 §1.1.3). A render is a
+  pure function of its assigns (macaw_component spec/02 §7), so equal keys render equal
+  markup, and any input that moves moves the key. A table with a chunk of no version
+  leaves the cell unkeyed: proved each time, never held. The key is a term the memo
+  compares exactly, so no two inputs share one.
+
+  **Only a safe render is held**, as the one binary the proof wrote
+  (`Macaw.Live.Proof.render/3`), so a hit copies its reference. A HEEx render carries its
+  change tracking and is proved each time.
+  """
+
+  alias Macaw.Data.{Delivery, Table}
+  alias Macaw.Data.Table.Chunk
+
+  @typedoc "A memo key: `key/4`'s."
+  @type key :: {module(), atom(), term(), map()}
+
+  @doc "The markup held under `key`: `{:ok, {:safe, binary}}`, or `:miss`."
+  @callback get(arg :: term(), key()) :: {:ok, {:safe, binary()}} | :miss
+
+  @doc "Holds `placed` under `key`: `:ok`."
+  @callback put(arg :: term(), key(), placed :: {:safe, binary()}) :: :ok
+
+  @doc """
+  A cell's key from its module, kind and assigns, and `viewer`, what names the viewer for
+  a cell reading a source that isn't viewer-independent (`nil` otherwise): `{:ok, key}`,
+  or `:none` for a cell delivered a table with a chunk of no version.
+  """
+  @spec key(module(), atom(), map(), term()) :: {:ok, key()} | :none
+  def key(module, kind, %{deliveries: deliveries} = assigns, viewer)
+      when is_atom(module) and is_atom(kind) and is_map(deliveries) do
+    Enum.reduce_while(deliveries, {:ok, %{}}, fn {slot, delivery}, {:ok, acc} ->
+      case delivered(delivery) do
+        {:ok, identity} -> {:cont, {:ok, Map.put(acc, slot, identity)}}
+        :none -> {:halt, :none}
+      end
+    end)
+    |> case do
+      {:ok, deliveries} -> {:ok, {module, kind, viewer, %{assigns | deliveries: deliveries}}}
+      :none -> :none
+    end
+  end
+
+  # A delivery with its table replaced by the table's identity.
+  defp delivered(%Delivery{rows: %Table{} = table} = delivery) do
+    case table(table) do
+      {:ok, identity} -> {:ok, %{delivery | rows: identity}}
+      :none -> :none
+    end
+  end
+
+  defp delivered(other), do: {:ok, other}
+
+  # The table's names, sort and each chunk's id, version and run, or `:none` for a chunk
+  # of no version.
+  defp table(table) do
+    Table.chunks(table)
+    |> Enum.reduce_while([], fn {chunk, first, count}, acc ->
+      case Chunk.version(chunk) do
+        nil -> {:halt, :none}
+        version -> {:cont, [{Chunk.id(chunk), version, first, count} | acc]}
+      end
+    end)
+    |> case do
+      :none -> :none
+      chunks -> {:ok, {Table, Table.names(table), Table.sorted(table), chunks}}
+    end
+  end
+
+  @doc false
+  # The supervisor's memo, `{module, arg}`, its argument the one its callbacks take.
+  @spec memo(atom()) :: {module(), term()}
+  def memo(live) do
+    case Registry.meta(Macaw.Live.Supervisor.child(live, :registry), :renders) do
+      {:ok, memo} -> memo
+      :error -> {__MODULE__.Memory, name: Macaw.Live.Supervisor.child(live, :renders)}
+    end
+  end
+
+  @doc false
+  # The markup held under `key` in the supervisor's memo.
+  @spec get(atom(), key()) :: {:ok, {:safe, binary()}} | :miss
+  def get(live, key) do
+    {module, arg} = memo(live)
+    module.get(arg, key)
+  end
+
+  @doc false
+  # A proved render held under `key`: a safe one; anything else is proved each time.
+  @spec put(atom(), key(), Macaw.Live.Proof.placed()) :: :ok
+  def put(live, key, {:safe, html} = placed) when is_binary(html) do
+    {module, arg} = memo(live)
+    module.put(arg, key, placed)
+  end
+
+  def put(_live, _key, _placed), do: :ok
+end

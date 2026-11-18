@@ -34,6 +34,7 @@ children = [
 | `owners:` | the supervisor's own `Registry` | where `:shared` owners and cross-page pools are registered: a module of the `:via` protocol (`register_name/2`, `whereis_name/1`, `unregister_name/1`, `send/2`) and its prefix, `{module, prefix}`; a host of several nodes names `:global` or its own ([04 §1](04-cross-process.md#live-edges-protocol)) |
 | `assets:` | `{Macaw.Live.Assets.Store.Memory, limit: 4_096}` | the store of generated stylesheets and proxy routes ([06 §2](06-assets.md#live-assets-stylesheets)) |
 | `proxy_cache:` | `{Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456}` | the proxy's response cache ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
+| `renders:` | `{Macaw.Live.Renders.Memory, entries: 10_000, bytes: 268_435_456}` | the render memo (§3.4) |
 
 Its children, `:one_for_one`:
 
@@ -46,11 +47,12 @@ Its children, `:one_for_one`:
 | a `Task.Supervisor`, `<name>.Tasks` | turns ([03 §2.1](03-live-data.md#live-data-turns)) and proofs (§3.3) |
 | `Macaw.Live.Assets.Store` | the asset store's process, when the store needs one ([06 §2](06-assets.md#live-assets-stylesheets)) |
 | `Macaw.Live.Proxy.Cache` | the proxy cache's process, when the cache needs one ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
+| `Macaw.Live.Renders` | the render memo's process, when the memo needs one (§3.4) |
 
-**Faults** are values, every one at once: a missing `name:` is `{[:name], :required}`, a name that isn't an atom `{[:name], {:type, :atom}}`, an unknown option `{[key], :unknown_key}`, and a `notify:`, `owners:`, `assets:` or `proxy_cache:` that isn't `{module, arg}` of a loaded module implementing its behavior `{[key], {:type, behavior}}`. `start_link!/1` raises them for a host at boot.
+**Faults** are values, every one at once: a missing `name:` is `{[:name], :required}`, a name that isn't an atom `{[:name], {:type, :atom}}`, an unknown option `{[key], :unknown_key}`, and a `notify:`, `owners:`, `assets:`, `proxy_cache:` or `renders:` that isn't `{module, arg}` of a loaded module implementing its behavior `{[key], {:type, behavior}}`. `start_link!/1` raises them for a host at boot.
 
 ```test:live-proc-supervisor-rule
-the supervisor starts its seven children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
+the supervisor starts its eight children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
 ```
 
 ## 2. Mounting a surface {#live-proc-mount}
@@ -198,6 +200,30 @@ a changed pure cell renders once per change, in its proof; what the proof answer
 before the socket connects, a contained component raising in init, a transition or render is drawn crashed and the HTTP request answers the page; the value a proof answers equals the transitions folded in render/3's order
 ```
 
+### 3.4 The render memo {#live-proc-memo}
+
+**A render many viewers see is proved once per change.** Every page under one supervisor reads one memo, `Macaw.Live.Renders` (the supervisor's `renders:` option, §1), mapping a pure cell's render inputs to what its proof rendered (§3.3). Before proving a pure cell whose assigns moved, the page looks its key up: a hit is placed as a proof's answer would be, unproved; a proof that renders a safe value puts it there. A dashboard's viewers read the same chunks (cross-page pools hand pages the same ones, [03 §6](03-live-data.md#live-data-pool-pages)), so the first page to prove a change pays for it and every other places its markup.
+- **The key is built by the runtime from what the render reads, never by hand** (`Macaw.Live.Renders.key/4`): the component's module and kind, and its assigns, each delivery's table replaced by its chunk identity, each chunk's `{id, version}` and the run of its rows the table reads, with the table's names and sort. A chunk's version is its content's digest ([macaw_data 01 §1.1.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-table-chunk-identity)), so the identity names the rows without reading them. Every other assign (settings with the state bound in, context with size, mode, theme, `now`, links and heading level, declarations, drawn, prepared) is in the key as it is. A render is a pure function of its assigns ([macaw_component 02 §7](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-contained)), so **equal keys render equal markup, and any input that moves moves the key**.
+- **`now` is in the key**, since a render may read it: pages share a render when they render the change at one instant, as pages on one clock reading one pulse do. Pages pulsing at their own instants (§7) each prove it; a key that drops `now` for a component that doesn't read the time is macaw_live#70.
+- **A viewer-dependent cell is the viewer's alone:** a cell with a slot whose source isn't `viewer_independent` has the viewer (the env's `viewer:` and `viewer_id:`) in its key, so no viewer is placed another's render of such a source.
+- **A table with a chunk of no version** (a step's output not yet persisted) leaves its cell unkeyed: proved each time, never held.
+- **Only a safe render is held**, as the one binary its proof wrote, so a hit copies a reference: about 30 reductions to build the key and 6 to look it up on the table of §5, where proving the 1,000-row table costs about 455,000. A HEEx render carries its change tracking and is proved each time.
+- **The default memo**, `Macaw.Live.Renders.Memory`, is an ETS table its process owns under the supervisor, `<name>.Renders`, holding at most `entries:` renders (10,000) and `bytes:` bytes of markup (256 MiB), the oldest dropped past either, and never a render larger than `bytes:`. A read sends nothing. The oldest goes first because a change leaves its old keys unread; dropping a render with the chunks it was built from comes with the source managers' routing versions (macaw#108).
+
+```elixir
+@callback get(arg, key) :: {:ok, {:safe, binary()}} | :miss
+@callback put(arg, key, {:safe, binary()}) :: :ok
+@spec key(module(), atom(), assigns :: map(), viewer :: term()) :: {:ok, key} | :none
+```
+
+```test:live-proc-memo-key
+equal keys render equal markup for generated inputs, and moving any read (a setting, a context field, a delivery's rows or a chunk's version, the viewer) moves the key; a chunk of no version leaves the cell unkeyed
+```
+
+```test:live-proc-memo-rule
+pages of one surface render a changed pure cell once between them; a viewer-dependent cell is never placed another viewer's render; the memory memo keeps its entry and byte bounds, the oldest dropped, never a render over its bytes
+```
+
 ## 4. Processes {#live-proc-tree}
 
 ```
@@ -207,7 +233,8 @@ host's tree
     ├ DynamicSupervisor  Cells         every contained cell, :temporary, restarted by its page
     ├ DynamicSupervisor  Owners        :shared owners and cross-page pools, :transient
     ├ Task.Supervisor    Tasks         turns and proofs
-    └ the asset store                  when it has a process
+    ├ the asset store                  when it has a process
+    └ the render memo                  when it has a process (§3.4)
 
 LiveView's own tree
  └ the page's LiveView                 the host's: holds %Macaw.Live.Page{}

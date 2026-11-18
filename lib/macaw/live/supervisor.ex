@@ -27,7 +27,9 @@ defmodule Macaw.Live.Supervisor do
     * the asset store's process, when the store needs one: a store module exporting
       `child_spec/1` is started with its argument and `name: <name>.Assets` (spec/06 §2);
     * the proxy cache's process, when the cache needs one, the same way, as
-      `<name>.ProxyCache` (spec/06 §1.5).
+      `<name>.ProxyCache` (spec/06 §1.5);
+    * the render memo's process, when the memo needs one, the same way, as
+      `<name>.Renders` (spec/01 §3.4).
   """
 
   use Supervisor
@@ -36,25 +38,27 @@ defmodule Macaw.Live.Supervisor do
     notify: {Macaw.Live.Notify, [subscribe: 2, unsubscribe: 2, broadcast: 3]},
     owners: {:via, [register_name: 2, whereis_name: 1, unregister_name: 1, send: 2]},
     assets: {Macaw.Live.Assets.Store, [put: 3, fetch: 2]},
-    proxy_cache: {Macaw.Live.Proxy.Cache, [get: 3, put: 4]}
+    proxy_cache: {Macaw.Live.Proxy.Cache, [get: 3, put: 4]},
+    renders: {Macaw.Live.Renders, [get: 2, put: 3]}
   }
 
   @defaults [
     notify: {Macaw.Live.Notify.Local, nil},
     owners: nil,
     assets: {Macaw.Live.Assets.Store.Memory, limit: 4_096},
-    proxy_cache: {Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456}
+    proxy_cache: {Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456},
+    renders: {Macaw.Live.Renders.Memory, entries: 10_000, bytes: 268_435_456}
   ]
 
   @doc """
   Starts the supervisor (spec/01 §1): `{:ok, pid}`, or `{:error, faults}` with every fault
   of its options at once, by key. `name:` is required, an atom: the supervisor's registered
-  name, every child's derived from it. `notify:`, `owners:`, `assets:` and `proxy_cache:`
-  are each `{module, arg}` of a loaded module implementing its behavior (`owners:` the
+  name, every child's derived from it. `notify:`, `owners:`, `assets:`, `proxy_cache:` and
+  `renders:` are each `{module, arg}` of a loaded module implementing its behavior (`owners:` the
   `:via` protocol's four functions, its default the supervisor's own `Registry`).
 
   Faults: `{[:name], :required}`, `{[:name], {:type, :atom}}`, `{[key], :unknown_key}`, and
-  `{[key], {:type, behavior}}` for a `notify:`, `owners:`, `assets:` or `proxy_cache:` it
+  `{[key], {:type, behavior}}` for a `notify:`, `owners:`, `assets:`, `proxy_cache:` or `renders:` it
   can't use. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
   """
   @spec start_link(term()) :: {:ok, pid()} | {:error, [Macaw.Layers.Fault.t(), ...] | term()}
@@ -88,13 +92,16 @@ defmodule Macaw.Live.Supervisor do
 
   @doc """
   The name of one of the supervisor's children, derived from the host's name:
-  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:assets` or `:proxy_cache`.
+  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:assets`, `:proxy_cache` or
+  `:renders`.
 
       iex> Macaw.Live.Supervisor.child(MyApp.Macaw, :tasks)
       MyApp.Macaw.Tasks
   """
-  @spec child(atom(), :registry | :topics | :cells | :owners | :tasks | :assets | :proxy_cache) ::
-          atom()
+  @spec child(
+          atom(),
+          :registry | :topics | :cells | :owners | :tasks | :assets | :proxy_cache | :renders
+        ) :: atom()
   def child(name, :registry), do: Module.concat(name, Registry)
   def child(name, :topics), do: Module.concat(name, Topics)
   def child(name, :cells), do: Module.concat(name, Cells)
@@ -102,6 +109,7 @@ defmodule Macaw.Live.Supervisor do
   def child(name, :tasks), do: Module.concat(name, Tasks)
   def child(name, :assets), do: Module.concat(name, Assets)
   def child(name, :proxy_cache), do: Module.concat(name, ProxyCache)
+  def child(name, :renders), do: Module.concat(name, Renders)
 
   @doc """
   Whether a supervisor of this name is running: a host passes the name as `live:`, and a
@@ -128,18 +136,21 @@ defmodule Macaw.Live.Supervisor do
            notify: Keyword.fetch!(opts, :notify),
            owners: Keyword.fetch!(opts, :owners),
            assets: store_arg(name, :assets, opts[:assets]),
-           proxy_cache: store_arg(name, :proxy_cache, opts[:proxy_cache])
+           proxy_cache: store_arg(name, :proxy_cache, opts[:proxy_cache]),
+           renders: store_arg(name, :renders, opts[:renders])
          ]},
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
         {Task.Supervisor, name: child(name, :tasks)}
-      ] ++ store(name, :assets, opts[:assets]) ++ store(name, :proxy_cache, opts[:proxy_cache])
+      ] ++
+        store(name, :assets, opts[:assets]) ++
+        store(name, :proxy_cache, opts[:proxy_cache]) ++ store(name, :renders, opts[:renders])
 
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  # The asset store's or the proxy cache's process, when its module has one to start,
+  # The asset store's, the proxy cache's or the render memo's process, when its module has one to start,
   # given the argument its callbacks take (its registry meta, read by `Macaw.Live.Assets`
   # and `Macaw.Live.Proxy.Cache`).
   defp store(name, key, {module, _arg} = store) do

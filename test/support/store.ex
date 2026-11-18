@@ -14,12 +14,13 @@ end
 
 defmodule Macaw.Live.Test.Unstarted do
   @moduledoc false
-  # An asset store and a proxy cache that need no process and hold nothing (spec/01 §1):
-  # the supervisor starts no child for either.
+  # An asset store, a proxy cache and a render memo that need no process and hold nothing
+  # (spec/01 §1): the supervisor starts no child for any.
   def put(_arg, _key, _value), do: :ok
   def fetch(_arg, _key), do: :error
   def get(_arg, _url, _now_ms), do: :miss
   def put(_arg, _url, _entry, _fresh_until_ms), do: :ok
+  def get(_arg, _key), do: :miss
 end
 
 defmodule Macaw.Live.Test.Notify do

@@ -67,7 +67,9 @@ defmodule Macaw.Live.Page.Render do
   # crash. The page's process builds only what runs no component code: a contained cell's
   # value is built in its proof by `Macaw.Live.Proof.contained/4`'s path, as render/3
   # builds it. A pure cell whose assigns equal the ones it last tried keeps its outcome and
-  # is not proved again (spec/01 §3.3: the same assigns would fail the same way).
+  # is not proved again (spec/01 §3.3: the same assigns would fail the same way); one whose
+  # key the supervisor's render memo holds is placed from it, unproved (spec/01 §3.4), and
+  # one proved is put there.
   @spec proved(map(), map(), [String.t()], DateTime.t()) ::
           {:ok, [Page.cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def proved(_held, _fetched, [], _now), do: {:ok, []}
@@ -86,6 +88,21 @@ defmodule Macaw.Live.Page.Render do
           end
         end)
 
+      live = Keyword.fetch!(held.env, :live)
+      keys = Map.new(untried, &{&1.name, memo_key(held, &1)})
+
+      {memoized, untried} =
+        untried
+        |> Enum.map(fn spec ->
+          case Map.fetch!(keys, spec.name) do
+            {:ok, key} -> {spec, Macaw.Live.Renders.get(live, key)}
+            :none -> {spec, :miss}
+          end
+        end)
+        |> Enum.split_with(&match?({_spec, {:ok, _placed}}, &1))
+
+      untried = Enum.map(untried, &elem(&1, 0))
+
       proofs =
         Enum.map(untried, &{&1.name, thunk(&1), proof_opts(held, &1.name)}) ++
           Enum.map(contained_specs, fn spec ->
@@ -95,8 +112,18 @@ defmodule Macaw.Live.Page.Render do
 
       outcomes = proofs |> Macaw.Live.Proof.many(tasks(held.env)) |> Map.new()
 
+      for spec <- untried,
+          {:ok, key} <- [Map.fetch!(keys, spec.name)],
+          {:ok, placed} <- [Map.fetch!(outcomes, spec.name)],
+          do: Macaw.Live.Renders.put(live, key, placed)
+
       built =
         Map.new(tried, &{&1.name, Map.fetch!(held.cells, &1.name)})
+        |> Map.merge(
+          Map.new(memoized, fn {spec, {:ok, placed}} ->
+            {spec.name, outcome(held, spec, {:ok, spec.assigns, placed})}
+          end)
+        )
         |> Map.merge(
           Map.new(untried, fn spec ->
             {spec.name, outcome(held, spec, answered(spec, Map.fetch!(outcomes, spec.name)))}
@@ -119,6 +146,24 @@ defmodule Macaw.Live.Page.Render do
   @spec contained?(Macaw.Surface.Validated.t(), String.t()) :: boolean()
   def contained?(validated, name),
     do: Map.fetch!(validated.cells, name).declarations.isolation == :contained
+
+  # A pure cell's render memo key (spec/01 §3.4): `Macaw.Live.Renders.key/4` of what it
+  # renders, with the viewer when one of its slots reads a source that isn't
+  # viewer-independent, so no viewer is ever placed another's render of such a source.
+  defp memo_key(held, spec) do
+    slots = Map.fetch!(held.validated.cells, spec.name).slots
+
+    viewer =
+      if Enum.all?(slots, fn {_slot, slot} -> independent?(slot) end),
+        do: nil,
+        else: {:viewer, held.env[:viewer], held.env[:viewer_id]}
+
+    Macaw.Live.Renders.key(spec.module, spec.kind, spec.assigns, viewer)
+  end
+
+  defp independent?(%{description: %{viewer_independent: true}}), do: true
+  defp independent?(%{description: %{}}), do: false
+  defp independent?(_slot), do: true
 
   # A pure cell's proof renders its assigns and answers what it rendered, never the assigns,
   # which the page holds; a contained cell's builds its value by render/3's path and renders

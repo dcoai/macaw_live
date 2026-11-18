@@ -9,7 +9,7 @@ defmodule Macaw.Live.SupervisorTest do
 
   # live-proc-supervisor-rule
   @tag verifies: ["spec/01-processes.md#live-proc-supervisor-rule"]
-  test "the supervisor starts its seven children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
+  test "the supervisor starts its eight children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
     a = unique()
     b = unique()
 
@@ -24,24 +24,34 @@ defmodule Macaw.Live.SupervisorTest do
        name: b,
        notify: {Macaw.Live.Test.Notify, nil},
        assets: {Macaw.Live.Test.Unstarted, nil},
-       proxy_cache: {Macaw.Live.Test.Unstarted, nil}},
+       proxy_cache: {Macaw.Live.Test.Unstarted, nil},
+       renders: {Macaw.Live.Test.Unstarted, nil}},
       id: b
     )
 
     children = Supervisor.which_children(a) |> Enum.map(fn {_id, pid, _type, _mods} -> pid end)
-    assert length(children) == 7
+    assert length(children) == 8
 
-    for child <- [:registry, :topics, :cells, :owners, :tasks, :assets, :proxy_cache] do
+    for child <- [:registry, :topics, :cells, :owners, :tasks, :assets, :proxy_cache, :renders] do
       assert is_pid(Process.whereis(Live.child(a, child))), "#{child} runs under #{inspect(a)}"
     end
 
     assert Enum.sort(children) ==
              Enum.sort(
-               for c <- [:registry, :topics, :cells, :owners, :tasks, :assets, :proxy_cache],
+               for c <- [
+                     :registry,
+                     :topics,
+                     :cells,
+                     :owners,
+                     :tasks,
+                     :assets,
+                     :proxy_cache,
+                     :renders
+                   ],
                    do: Process.whereis(Live.child(a, c))
              )
 
-    # Without a store or a cache that needs a process, five.
+    # Without a store, a cache or a memo that needs a process, five.
     assert length(Supervisor.which_children(b)) == 5
     assert Live.running?(a) and Live.running?(b)
 
@@ -55,9 +65,13 @@ defmodule Macaw.Live.SupervisorTest do
                 {[:owners], {:type, :via}}
               ]}
 
-    assert Live.start_link(name: "x", proxy_cache: 3) ==
+    assert Live.start_link(name: "x", proxy_cache: 3, renders: {String, nil}) ==
              {:error,
-              [{[:name], {:type, :atom}}, {[:proxy_cache], {:type, Macaw.Live.Proxy.Cache}}]}
+              [
+                {[:name], {:type, :atom}},
+                {[:proxy_cache], {:type, Macaw.Live.Proxy.Cache}},
+                {[:renders], {:type, Macaw.Live.Renders}}
+              ]}
 
     assert Live.start_link(:nope) == {:error, [{[], {:type, :keyword}}]}
 
