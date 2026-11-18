@@ -117,6 +117,7 @@ defmodule Macaw.Live.Pulse do
     socket
     |> Page.rendered(surface, affected.render -- fetching, %{})
     |> ask(surface, fetching)
+    |> Macaw.Live.Page.Edges.carry(surface, changed, now)
   end
 
   # -- data marks -----------------------------------------------------------------------

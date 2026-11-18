@@ -9,7 +9,7 @@ defmodule Macaw.Live.Scopes do
   | `:local` | the browser; never on the server | — |
   | `:surface` | the process that mounts the surface: the page, or a region | — |
   | `:page` | the page | to regions, by edge, keyed `{:page, transport_pid}` |
-  | `:region` | the region | to the page, by edge |
+  | `:region` | the region (`Macaw.Live.Region`), or the page for a region it holds | to the page through the region's exports, by edge |
   | `:session` | the visit's `Macaw.Live.Visit`, one per transport | to the page and regions, by edge |
   | `:viewer` | the page, restored at mount and written after each change through the host's persistence | — |
   | `:shared` | its `Macaw.Live.Shared` | to every viewer, by edge |
@@ -40,15 +40,19 @@ defmodule Macaw.Live.Scopes do
   @type t :: %__MODULE__{scope: atom(), edge: Edge.t(), states: %{String.t() => Macaw.State.t()}}
 
   @doc """
-  The scopes a page applies an event to itself (spec/04 §5): `:surface`, `:page`,
-  `:region` (a region in the page's process) and `:viewer`. `:session` is the visit's and
-  `:shared` its owner's, so a page forwards their writes.
+  The scopes a process applies an event to itself (spec/04 §5): a page `:surface`,
+  `:page`, `:region` (a region in the page's process) and `:viewer`; a persistent region
+  `:surface`, `:region` and `:viewer`, its `:page` writes the page's. `:session` is the
+  visit's and `:shared` its owner's, so both forward their writes.
 
       iex> Macaw.Live.Scopes.held(:page)
       [:surface, :page, :region, :viewer]
+      iex> Macaw.Live.Scopes.held(:region)
+      [:surface, :region, :viewer]
   """
-  @spec held(:page) :: [atom(), ...]
+  @spec held(:page | :region) :: [atom(), ...]
   def held(:page), do: [:surface, :page, :region, :viewer]
+  def held(:region), do: [:surface, :region, :viewer]
 
   @doc """
   The values of `values` that `state` declares at `scope`, so a reader puts only its own

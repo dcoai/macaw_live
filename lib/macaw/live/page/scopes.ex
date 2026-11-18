@@ -16,11 +16,18 @@ defmodule Macaw.Live.Page.Scopes do
   #     transport (`{:page, transport_pid}`) and owns a `Macaw.Live.Scopes` of :page; a
   #     region joins it with its surface's state, forwards its :page writes, and takes the
   #     page's publication, sent to it directly.
+  #   * A persistent region's side of :page (spec/04 §3): each surface declaring :page
+  #     state joins the page's edge with its state (`Macaw.Live.Scopes.join/5`, the
+  #     region's one call to its page), forwards its :page writes and lands the page's
+  #     publications; after a live navigation it follows `Macaw.Region.kept/2` and joins
+  #     the next page.
   #   * Two surfaces of one page declaring one name at :page or :viewer hold one value: the
-  #     write applied on one is put into the other (macaw spec/03 §2.1).
+  #     write applied on one is put into the other (macaw spec/03 §2.1); two of one region
+  #     declaring one name at :region, the same.
   #
   # `page.scopes` holds `visit`, the visit's process, monitor, instance, mirror and the
-  # surfaces joined; `owner`, the page's :page owner; `registered`, `:yes` or the monitor
+  # surfaces joined; `owner`, the page's :page owner; `page`, a region's mirror of its
+  # page's :page edge, the page's pid and the surfaces joined; `registered`, `:yes` or the monitor
   # of the page process holding the transport's key before this one; `readers`, each
   # joined reader's monitor and surfaces; `carriers`, each surface's viewer carrier; and
   # `faults`, the faults of the readers' writes the page refused.
@@ -30,16 +37,29 @@ defmodule Macaw.Live.Page.Scopes do
 
   @doc false
   def new,
-    do: %{visit: nil, owner: nil, registered: nil, readers: %{}, carriers: %{}, faults: []}
+    do: %{
+      visit: nil,
+      owner: nil,
+      page: nil,
+      registered: nil,
+      readers: %{},
+      carriers: %{},
+      faults: []
+    }
 
   @doc false
   # The instance keys a page gives `Macaw.State.new/2` (macaw spec/03 §2.1): the page's
   # path (`page:`, else the LiveView's module), and the viewer's (`viewer_id:`) when the
-  # host knows the viewer. The visit's is named once the page joins it.
-  @spec instances(keyword(), Phoenix.LiveView.Socket.t()) :: map()
-  def instances(env, socket) do
+  # host knows the viewer, and the surface's region when a page or a region places it.
+  # The visit's is named once the page joins it.
+  @spec instances(keyword(), Phoenix.LiveView.Socket.t(), String.t() | nil) :: map()
+  def instances(env, socket, region \\ nil) do
     page = env[:page] || inspect(socket.view)
-    if env[:viewer_id], do: %{page: page, viewer: env[:viewer_id]}, else: %{page: page}
+
+    instances =
+      if env[:viewer_id], do: %{page: page, viewer: env[:viewer_id]}, else: %{page: page}
+
+    if region, do: Map.put(instances, :region, region), else: instances
   end
 
   @doc false
@@ -61,11 +81,19 @@ defmodule Macaw.Live.Page.Scopes do
         _names -> {scopes, carried(state, env[:session_persistence])}
       end
 
-    # Only a page holding :page state owns the edge, so a page of none registers nothing.
+    # Only a page holding :page state owns the edge, so a page of none registers nothing;
+    # a region's surface joins its page's.
     {scopes, state} =
-      if connected? and Macaw.State.values(state, :page) != %{},
-        do: paged(scopes, state, env, socket.transport_pid),
-        else: {scopes, state}
+      cond do
+        not connected? or Macaw.State.values(state, :page) == %{} ->
+          {scopes, state}
+
+        Macaw.Live.Page.Edges.role(page) == :region ->
+          region_paged(scopes, surface, state)
+
+        true ->
+          paged(scopes, state, env, socket.transport_pid)
+      end
 
     {%{page | scopes: scopes}, state}
   end
@@ -149,6 +177,14 @@ defmodule Macaw.Live.Page.Scopes do
     {%{scopes | owner: owner}, state}
   end
 
+  @doc false
+  # A page registered by its transport with its :page owner made, whether or not a
+  # surface holds :page state yet: a page whose persistent regions find it this way
+  # (`Macaw.Live.mount_page/3`).
+  @spec register_page(Page.t(), atom(), pid()) :: Page.t()
+  def register_page(page, live, transport),
+    do: %{page | scopes: registered(page.scopes, live, transport)}
+
   defp registered(%{owner: nil} = scopes, live, transport) do
     scopes = %{scopes | owner: Scopes.new(:page, {:page, transport})}
     register(scopes, live, transport)
@@ -167,6 +203,151 @@ defmodule Macaw.Live.Page.Scopes do
     end
   end
 
+  # A region's surface joining its page's :page edge, its values landed: the surface's
+  # state, with the entry noting it. With no page joined yet, the state as it is.
+  defp region_paged(%{page: %{pid: pid} = entry} = scopes, surface, state) when is_pid(pid) do
+    {:page, transport} = entry.mirror.key
+
+    case Macaw.Live.Scopes.join(pid, transport, surface, state, self()) do
+      {:ok, seq, values} ->
+        {mirror, _moved} = Mirror.whole(entry.mirror, {:ok, seq, values})
+
+        {mirror, state, _changed} =
+          Mirror.land(mirror, state, Scopes.scoped(state, :page, values))
+
+        entry = %{entry | mirror: mirror, surfaces: Enum.uniq(entry.surfaces ++ [surface])}
+        {%{scopes | page: entry}, state}
+
+      {:error, _reason} ->
+        {scopes, state}
+    end
+  end
+
+  defp region_paged(scopes, _surface, state), do: {scopes, state}
+
+  @doc false
+  # A region taking a page (its first, or the next after a live navigation, spec/04 §3):
+  # the page's :page edge to be joined by each surface declaring :page state. On a
+  # navigation each surface held follows the region's `Macaw.Region.kept/2`, its :page
+  # values back at their initial values under the new page's path, then joins the new
+  # page and takes its values; each whose values moved is a pulse at once.
+  @spec paged_region(Phoenix.LiveView.Socket.t(), pid(), [atom()], map()) ::
+          Phoenix.LiveView.Socket.t()
+  def paged_region(socket, pid, kept, instances) do
+    page = Page.get(socket)
+    transport = page.place.transport
+    mirror = Mirror.new({:page, transport}, {:ok, 0, %{}})
+    scopes = %{page.scopes | page: %{pid: pid, mirror: mirror, surfaces: []}}
+    page = %{page | scopes: scopes}
+
+    {scopes, surfaces, moved} =
+      Enum.reduce(page.surfaces, {scopes, page.surfaces, []}, fn {name, held},
+                                                                 {scopes, surfaces, moved} ->
+        {:ok, state, _changed} = Macaw.State.follow(held.state, kept, instances)
+
+        {scopes, state} =
+          if Macaw.State.values(state, :page) == %{},
+            do: {scopes, state},
+            else: region_paged(scopes, name, state)
+
+        changed =
+          for {k, v} <- Macaw.State.values(state),
+              Map.get(Macaw.State.values(held.state), k, :none) !== v,
+              do: k
+
+        {scopes, Map.put(surfaces, name, %{held | state: state}),
+         [{name, Enum.sort(changed)} | moved]}
+      end)
+
+    socket = Page.put(socket, %{page | scopes: scopes, surfaces: surfaces})
+    now = Clock.now(Keyword.get(page.config, :clock, {Clock.System, nil}))
+
+    moved
+    |> Enum.reverse()
+    |> Enum.reduce(socket, fn
+      {_name, []}, socket -> socket
+      {name, changed}, socket -> Pulse.event(socket, name, changed, now)
+    end)
+  end
+
+  @doc false
+  # The page's :page publication at a region: the next sequence landed in every surface
+  # holding a changed name, each a pulse at once; a repeat ignored; a gap joined again by
+  # each surface, the answer taken whole.
+  @spec page_received(Phoenix.LiveView.Socket.t(), integer(), map()) ::
+          Phoenix.LiveView.Socket.t()
+  def page_received(socket, seq, values) do
+    page = Page.get(socket)
+    entry = page.scopes.page
+
+    case Mirror.take(entry.mirror, seq, values) do
+      {:applied, mirror, changed} -> page_landed(socket, %{entry | mirror: mirror}, changed)
+      :repeat -> socket
+      :gap -> page_rejoined(socket, entry)
+    end
+  end
+
+  defp page_landed(socket, entry, values) do
+    page = Page.get(socket)
+
+    {entry, pulses, surfaces} =
+      Enum.reduce(entry.surfaces, {entry, [], page.surfaces}, fn name,
+                                                                 {entry, pulses, surfaces} ->
+        case Map.fetch(surfaces, name) do
+          {:ok, held} ->
+            mine = Scopes.scoped(held.state, :page, values)
+            {mirror, state, changed} = Mirror.land(entry.mirror, held.state, mine)
+            surfaces = Map.put(surfaces, name, %{held | state: state})
+            {%{entry | mirror: mirror}, [{name, changed} | pulses], surfaces}
+
+          :error ->
+            {entry, pulses, surfaces}
+        end
+      end)
+
+    socket =
+      Page.put(socket, %{page | surfaces: surfaces, scopes: %{page.scopes | page: entry}})
+
+    now = Clock.now(Keyword.fetch!(page.config, :clock))
+
+    pulses
+    |> Enum.reverse()
+    |> Enum.reduce(socket, fn
+      {_name, []}, socket -> socket
+      {name, changed}, socket -> Pulse.event(socket, name, changed, now)
+    end)
+  end
+
+  defp page_rejoined(socket, entry) do
+    page = Page.get(socket)
+    scopes = %{page.scopes | page: %{entry | surfaces: []}}
+
+    {scopes, surfaces, moved} =
+      Enum.reduce(entry.surfaces, {scopes, page.surfaces, []}, fn name,
+                                                                  {scopes, surfaces, moved} ->
+        held = Map.fetch!(surfaces, name)
+        {scopes, state} = region_paged(scopes, name, held.state)
+
+        changed =
+          for {k, v} <- Macaw.State.values(state),
+              Map.get(Macaw.State.values(held.state), k, :none) !== v,
+              do: k
+
+        {scopes, Map.put(surfaces, name, %{held | state: state}),
+         [{name, Enum.sort(changed)} | moved]}
+      end)
+
+    socket = Page.put(socket, %{page | scopes: scopes, surfaces: surfaces})
+    now = Clock.now(Keyword.fetch!(page.config, :clock))
+
+    moved
+    |> Enum.reverse()
+    |> Enum.reduce(socket, fn
+      {_name, []}, socket -> socket
+      {name, changed}, socket -> Pulse.event(socket, name, changed, now)
+    end)
+  end
+
   defp published(_scopes, nil), do: :ok
 
   defp published(scopes, publication),
@@ -181,19 +362,39 @@ defmodule Macaw.Live.Page.Scopes do
   # write still on its way leaves stale, so a local diff would lose this write. An event
   # that sets no :session name never crosses processes.
   @spec forward(Page.t(), String.t(), Macaw.Data.Event.t()) :: :ok
-  def forward(%Page{scopes: %{visit: %{pid: pid, surfaces: surfaces}}} = page, surface, event)
-      when is_pid(pid) do
-    if surface in surfaces and session_write?(Map.fetch!(page.surfaces, surface).state, event),
+  def forward(%Page{} = page, surface, event) do
+    :ok = forward_session(page, surface, event)
+    forward_page(page, surface, event)
+  end
+
+  defp forward_session(
+         %Page{scopes: %{visit: %{pid: pid, surfaces: surfaces}}} = page,
+         surface,
+         event
+       )
+       when is_pid(pid) do
+    if surface in surfaces and writes?(Map.fetch!(page.surfaces, surface).state, event, :session),
       do: Visit.apply(pid, surface, event),
       else: :ok
   end
 
-  def forward(_page, _surface, _event), do: :ok
+  defp forward_session(_page, _surface, _event), do: :ok
+
+  # A region's :page write, the page's to apply (spec/04 §5), sent whatever the value, as
+  # a :session write is.
+  defp forward_page(%Page{scopes: %{page: %{pid: pid, mirror: mirror}}} = page, surface, event)
+       when is_pid(pid) do
+    if writes?(Map.fetch!(page.surfaces, surface).state, event, :page),
+      do: Scopes.forward(pid, mirror.key, surface, event),
+      else: :ok
+  end
+
+  defp forward_page(_page, _surface, _event), do: :ok
 
   # The names an event's actions set (macaw spec/03 §1.3), read from the cell's declared
-  # actions the state holds by instance id, one of them at :session.
-  defp session_write?(state, event) do
-    session = Macaw.State.values(state, :session)
+  # actions the state holds by instance id, one of them at `scope`.
+  defp writes?(state, event, scope) do
+    session = Macaw.State.values(state, scope)
 
     case Map.fetch(state.cells, event.instance) do
       {:ok, %{actions: actions}} ->
@@ -219,12 +420,43 @@ defmodule Macaw.Live.Page.Scopes do
     held = Map.fetch!(page.surfaces, surface)
     paged = Map.take(Macaw.State.values(held.state, :page), changed)
     viewed = Map.take(Macaw.State.values(held.state, :viewer), changed)
+    regioned = Map.take(Macaw.State.values(held.state, :region), changed)
     socket = written(socket, surface, viewed)
 
     case Map.merge(paged, viewed) do
       none when none == %{} -> socket
       values -> socket |> spread(values, surface, now) |> owned(paged, nil)
     end
+    |> regioned(regioned, surface, held.state.instances[:region], now)
+  end
+
+  # :region values put into every other surface of the same region the process holds,
+  # each judging them by its own declaration, a pulse at once.
+  defp regioned(socket, none, _surface, _region, _now) when none == %{}, do: socket
+
+  defp regioned(socket, values, surface, region, now) do
+    page = Page.get(socket)
+
+    Enum.reduce(page.surfaces, socket, fn
+      {^surface, _held}, socket ->
+        socket
+
+      {name, held}, socket ->
+        if held.state.instances[:region] == region do
+          case Macaw.State.put(held.state, Scopes.scoped(held.state, :region, values)) do
+            {:ok, _state, [], _dropped} ->
+              socket
+
+            {:ok, state, changed, _dropped} ->
+              page = Page.get(socket)
+              held = %{held | state: state}
+              socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, name, held)})
+              Pulse.event(socket, name, changed, now)
+          end
+        else
+          socket
+        end
+    end)
   end
 
   # Values put into every surface of the page but `except`, each judging them by its own
@@ -454,7 +686,8 @@ defmodule Macaw.Live.Page.Scopes do
       scopes.registered == ref ->
         live = Keyword.fetch!(page.config, :live)
         {:page, transport} = scopes.owner.edge.key
-        {:ok, Page.put(socket, %{page | scopes: register(scopes, live, transport)})}
+        socket = Page.put(socket, %{page | scopes: register(scopes, live, transport)})
+        {:ok, Macaw.Live.Page.Edges.announce(socket)}
 
       true ->
         :error
@@ -467,6 +700,15 @@ defmodule Macaw.Live.Page.Scopes do
   @spec leave(Page.t(), String.t()) :: Page.t()
   def leave(page, surface) do
     scopes = %{page.scopes | carriers: Map.delete(page.scopes.carriers, surface)}
+
+    scopes =
+      case scopes.page do
+        %{surfaces: surfaces} = entry ->
+          %{scopes | page: %{entry | surfaces: List.delete(surfaces, surface)}}
+
+        nil ->
+          scopes
+      end
 
     visit =
       case scopes.visit do
@@ -489,12 +731,14 @@ defmodule Macaw.Live.Page.Scopes do
   end
 
   @doc false
-  # The edges' sequences the scopes hold, for `info/1`: the visit's and the page's own.
+  # The edges' sequences the scopes hold, for `info/1`: the visit's, the page's own, and a
+  # region's mirror of its page's.
   @spec info(Page.t()) :: map()
   def info(%Page{scopes: scopes}) do
     visit = if scopes.visit, do: %{scopes.visit.mirror.key => scopes.visit.mirror.seq}, else: %{}
     owner = if scopes.owner, do: %{scopes.owner.edge.key => scopes.owner.edge.seq}, else: %{}
-    Map.merge(visit, owner)
+    page = if scopes.page, do: %{scopes.page.mirror.key => scopes.page.mirror.seq}, else: %{}
+    visit |> Map.merge(owner) |> Map.merge(page)
   end
 
   @doc false

@@ -13,6 +13,7 @@ defmodule Macaw.Live.Page do
   | `derived` | by surface, its `Macaw.Data.Derived.Engine`, when it declares derived sources (spec/03 §3) |
   | `mirrors` | the values of other processes' nodes this page reads, each with its sequence (spec/04 §1) |
   | `scopes` | the scopes past `:surface` and `:shared` (spec/04 §5): the visit joined for `:session`, the page's `:page` owner and its readers, and each surface's `:viewer` carrier |
+  | `place` | for a page `Macaw.Live.mount_page/3` mounted or a persistent region, its place in the page DAG across processes: its holder, the graph, its exports edge and its readers, and the exports edges it reads (spec/04 §2, §3, §6) |
   | `pools` | by key, each cross-page pool its readers join: the pool's process, the mirror of its delivery and its readers' budgets (spec/03 §6) |
   | `turn` | the running turns by monitor key, each a `Macaw.Live.Turn` (spec/03 §2.1) |
   | `pulse` | the marks waiting for the next pulse and its timer, a `Macaw.Live.Pulse` (spec/03 §3) |
@@ -38,6 +39,7 @@ defmodule Macaw.Live.Page do
             derived: %{},
             mirrors: %{},
             scopes: Macaw.Live.Page.Scopes.new(),
+            place: nil,
             pools: %{},
             turn: %{},
             pulse: nil,
@@ -100,6 +102,7 @@ defmodule Macaw.Live.Page do
           derived: map(),
           mirrors: map(),
           scopes: map(),
+          place: map() | nil,
           pools: map(),
           turn: %{term() => Macaw.Live.Turn.t()},
           pulse: term(),
@@ -137,7 +140,7 @@ defmodule Macaw.Live.Page do
   @carried [:surface, :page, :region, :shared]
 
   alias Macaw.Live.{Data, Pulse, Turn}
-  alias Macaw.Live.Page.{Contained, Mirrors, Pools, Scopes}
+  alias Macaw.Live.Page.{Contained, Edges, Mirrors, Pools, Scopes}
 
   @doc false
   # The page a socket holds, or `nil` for one the runtime never mounted.
@@ -663,6 +666,13 @@ defmodule Macaw.Live.Page do
       %__MODULE__{scopes: %{visit: %{mirror: %{key: ^key}}}} ->
         {:halt, Scopes.received(socket, seq, values)}
 
+      # Another holder's exports (spec/04 §6), and a region's page's :page edge (§3).
+      %__MODULE__{place: %{}} when elem(key, 0) == :exports ->
+        {:halt, Edges.received(socket, key, seq, values)}
+
+      %__MODULE__{scopes: %{page: %{mirror: %{key: ^key}}}} ->
+        {:halt, Scopes.page_received(socket, seq, values)}
+
       %__MODULE__{} ->
         {:halt, Mirrors.received(socket, key, seq, values)}
 
@@ -699,6 +709,21 @@ defmodule Macaw.Live.Page do
       nil -> {:cont, socket}
     end
   end
+
+  # The page DAG across processes (spec/04 §2, §3, §6): a reader's join of this holder's
+  # exports edge and its owner's whole answer, another holder's registration, and a
+  # region's ask for its content.
+  def handle_info({:macaw_live, :join, {:exports, _t, _h} = key, pid}, socket) when is_pid(pid),
+    do: placed(socket, &Edges.joined(&1, key, pid))
+
+  def handle_info({:macaw_live, :whole, key, pid, seq, values}, socket) when is_pid(pid),
+    do: placed(socket, &Edges.whole(&1, key, pid, seq, values))
+
+  def handle_info({:macaw_live, :registered, holder, pid}, socket) when is_pid(pid),
+    do: placed(socket, &Edges.registered(&1, holder, pid))
+
+  def handle_info({:macaw_live, :region, name, pid}, socket) when is_pid(pid),
+    do: placed(socket, &Edges.asked(&1, name, pid))
 
   # An owner's answer to a call that passed its deadline (`Macaw.Live.Edge`).
   def handle_info({:macaw_live, :reply, ref, _answer}, socket) when is_reference(ref),
@@ -777,6 +802,13 @@ defmodule Macaw.Live.Page do
 
   def handle_info(_message, socket), do: {:cont, socket}
 
+  defp placed(socket, fun) do
+    case get(socket) do
+      %__MODULE__{place: %{}} -> {:halt, fun.(socket)}
+      _other -> {:cont, socket}
+    end
+  end
+
   # A pool or a `:shared` owner that ended: its readers rejoin the restarted one (spec/03
   # §6, spec/04 §4); else a contained cell's process.
   defp down(socket, %__MODULE__{stream: %{ref: ref} = stream} = page, ref, _pid, _reason) do
@@ -787,7 +819,8 @@ defmodule Macaw.Live.Page do
     with %__MODULE__{} <- page,
          :error <- Pools.down(socket, ref),
          :error <- Mirrors.down(socket, ref),
-         :error <- Scopes.down(socket, ref, pid) do
+         :error <- Scopes.down(socket, ref, pid),
+         :error <- Edges.down(socket, ref, pid) do
       down_cell(socket, page, ref, reason)
     else
       {:ok, socket} -> {:halt, socket}
@@ -1019,7 +1052,7 @@ defmodule Macaw.Live.Page do
     # The scopes this process holds (spec/04 §5): a :shared state is its owner's (§4) and
     # a :session state the visit's, the event sent to each, applied in its arrival order
     # and carried back as an edge, so no page applies their writes itself.
-    case Macaw.State.apply(held.state, event, scopes: Macaw.Live.Scopes.held(:page)) do
+    case Macaw.State.apply(held.state, event, scopes: Macaw.Live.Scopes.held(Edges.role(page))) do
       {:ok, _state, []} ->
         :ok = Mirrors.forward(page, surface, event)
         :ok = Scopes.forward(page, surface, event)
@@ -1226,8 +1259,13 @@ defmodule Macaw.Live.Page do
         page.mirrors
         |> Map.new(fn {node, %{seq: seq}} -> {node, seq} end)
         |> Map.merge(Pools.info(page))
-        |> Map.merge(Scopes.info(page)),
-      dropped: Map.merge(Mirrors.dropped(page), Scopes.dropped(page))
+        |> Map.merge(Scopes.info(page))
+        |> Map.merge(Edges.info(page)),
+      dropped:
+        page
+        |> Mirrors.dropped()
+        |> Map.merge(Scopes.dropped(page))
+        |> Map.merge(Edges.dropped(page))
     }
   end
 

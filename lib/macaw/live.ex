@@ -79,12 +79,12 @@ defmodule Macaw.Live do
 
     with {:ok, surface, env} <- read(socket, surface, env),
          {:ok, validated} <- validate(surface, env),
-         {:ok, state} <- initial_state(validated, env, socket),
-         :ok <- unmounted(page, surface.name),
+         name = validated.surface.name,
+         {:ok, state} <- initial_state(validated, env, socket, page),
+         :ok <- unmounted(page, name),
          # Its :viewer, :session and :page owners' values, put before the first render
          # (spec/04 §5).
-         {page, state} =
-           Macaw.Live.Page.Scopes.mounted(page, surface.name, state, env, socket),
+         {page, state} = Macaw.Live.Page.Scopes.mounted(page, name, state, env, socket),
          # Its `:shared` owner's values, put before the first render (spec/04 §4).
          {state, shared} =
            Macaw.Live.Page.Mirrors.joined(
@@ -97,11 +97,10 @@ defmodule Macaw.Live do
          {:ok, shortcuts} <-
            shortcuts(
              page.shortcuts,
-             Map.put(page.shortcuts.declared, surface.name, declared(validated))
+             Map.put(page.shortcuts.declared, name, declared(validated))
            ),
          {:ok, page, held, chrome} <-
            build(page, validated, state, env, Phoenix.LiveView.connected?(socket)) do
-      name = surface.name
       page = page |> Page.put_surface(name, held) |> Map.put(:now, held.now)
       page = Macaw.Live.Page.Mirrors.put(page, shared)
       page = %{page | shortcuts: shortcuts}
@@ -125,6 +124,130 @@ defmodule Macaw.Live do
            sheets: mounted.sheets ++ [{name, sheets}],
            stream: page.stream && Map.take(page.stream, [:topic, :token])
        })}
+    end
+  end
+
+  @doc """
+  Mounts a page (spec/01 §8): `{:ok, socket}`, or `{:error, faults}` with nothing kept.
+  `page` is a `%Macaw.Page{}`; `env` is `mount/3`'s, plus `surfaces:` (required, the
+  surfaces its regions may name, by name) and `pages:` (the pages its `navigate` actions
+  may name), as `Macaw.Page.validate/3` takes them. The page's path is the `:page`
+  instance unless `page:` gives one.
+
+  What it does, in order: judges `env` as `mount/3` does; validates the page with
+  `Macaw.Page.validate/3`, which builds its DAG across every process the runtime will
+  place its nodes in and refuses a cycle, a cycle through a persistent region among them,
+  naming it (`{:cycle, nodes}`, macaw spec/03 §6.2); connected, registers the page by its
+  transport in the supervisor's `Registry` (spec/04 §3); mounts each surface of each region
+  that isn't persistent in this process, regions in name order and surfaces in flow order,
+  by `mount/3`; then, connected, puts each export its own mirrors read into them, opens its
+  exports edge to the persistent regions' mirrors, joins the exports of each persistent
+  region it reads, and tells each persistent region of the transport that it is there.
+
+  A persistent region is a `Macaw.Live.Region` of its own process, which the page's
+  template renders with `Macaw.Live.Region.live_render/2`; it asks the page for its content
+  and joins its edges (spec/04 §3). Only exports cross processes (spec/04 §6).
+
+  Its faults, every one at once: `{[], {:type, :keyword}}` for an `env` that isn't a keyword
+  list, `{[:page], {:type, :page}}` for a page that isn't one; `mount/3`'s for the env;
+  then `Macaw.Page.validate/3`'s; then `{[:page], :mounted}` for a socket that mounts a page
+  already; then each surface's `mount/3` faults at `[:regions, region, i | path]`.
+  """
+  @spec mount_page(Phoenix.LiveView.Socket.t(), term(), term()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def mount_page(%Phoenix.LiveView.Socket{} = socket, page, env) do
+    with {:ok, page, given, judged, env} <- page_env(page, env),
+         {:ok, validated} <- Macaw.Page.validate(page, judged[:registry], given),
+         :ok <- unplaced(socket) do
+      # Each surface mounts with the env as given, which mount/3 judges.
+      env = if env[:page], do: env, else: Keyword.put(env, :page, page.path)
+      transport = if Phoenix.LiveView.connected?(socket), do: socket.transport_pid
+      held = Page.get(socket) || %Page{}
+      held = %{held | place: Macaw.Live.Page.Edges.page(validated, env, transport)}
+
+      held =
+        if transport,
+          do: Macaw.Live.Page.Scopes.register_page(held, env[:live], transport),
+          else: held
+
+      case mount_regions(Page.put(socket, held), validated, env) do
+        {:ok, socket} when is_pid(transport) ->
+          {:ok, socket |> Macaw.Live.Page.Edges.ready() |> Macaw.Live.Page.Edges.announce()}
+
+        {:ok, socket} ->
+          {:ok, socket}
+
+        {:error, faults} ->
+          if transport,
+            do:
+              Registry.unregister(
+                Macaw.Live.Supervisor.child(env[:live], :registry),
+                {:page, transport}
+              )
+
+          {:error, faults}
+      end
+    end
+  end
+
+  # The page judged and the env split: the keys `Macaw.Page.validate/3` takes, with the
+  # env's sources, and the rest, judged as mount/3 judges it and as given.
+  defp page_env(page, env) do
+    page_faults = if match?(%Macaw.Page{}, page), do: [], else: [{[:page], {:type, :page}}]
+
+    if is_list(env) and Keyword.keyword?(env) do
+      {given, rest} = Keyword.split(env, [:surfaces, :pages])
+
+      case {page_faults, Env.judge(rest)} do
+        {[], {:ok, judged}} ->
+          {:ok, page, Keyword.put(given, :sources, judged[:sources]), judged, rest}
+
+        {faults, {:ok, _rest}} ->
+          {:error, faults}
+
+        {faults, {:error, more}} ->
+          {:error, faults ++ more}
+      end
+    else
+      {:error, [{[], {:type, :keyword}}] ++ page_faults}
+    end
+  end
+
+  defp unplaced(socket) do
+    case Page.get(socket) do
+      %Page{place: %{}} -> {:error, [{[:page], :mounted}]}
+      _other -> :ok
+    end
+  end
+
+  # Each region that isn't persistent mounted in this process, its surfaces in flow order;
+  # on a surface's faults, every surface mounted before it unmounted again.
+  defp mount_regions(socket, validated, env) do
+    persistent =
+      for {name, %Macaw.Region{persistent: true}} <- validated.stack.regions, do: name
+
+    placed =
+      for {region, surfaces} <- Enum.sort(validated.regions),
+          region not in persistent,
+          {v, i} <- Enum.with_index(surfaces),
+          do: {region, i, v}
+
+    Enum.reduce_while(placed, {:ok, socket, []}, fn {region, i, v}, {:ok, socket, done} ->
+      case mount(socket, v, env) do
+        {:ok, socket} ->
+          {:cont, {:ok, socket, [v.surface.name | done]}}
+
+        {:error, faults} ->
+          # Their cells stopped and their edges left; the socket itself is dropped.
+          Enum.reduce(done, socket, fn name, socket -> elem(unmount(socket, name), 1) end)
+
+          {:halt,
+           {:error, for({path, reason} <- faults, do: {[:regions, region, i | path], reason})}}
+      end
+    end)
+    |> case do
+      {:ok, socket, _done} -> {:ok, socket}
+      {:error, faults} -> {:error, faults}
     end
   end
 
@@ -359,6 +482,7 @@ defmodule Macaw.Live do
       case surface do
         %Surface{} = surface -> {surface, []}
         {:ok, %Surface{} = surface} -> {surface, []}
+        %Surface.Validated{} = validated -> {validated, []}
         {:error, faults} when is_list(faults) and faults != [] -> {nil, faults}
         attrs -> built(Surface.new(attrs))
       end
@@ -385,17 +509,22 @@ defmodule Macaw.Live do
   defp built({:ok, surface}), do: {surface, []}
   defp built({:error, faults}), do: {nil, faults}
 
+  # A surface a page validated (`mount_page/3`, a region's content) is mounted as it is.
+  defp validate(%Surface.Validated{} = validated, _env), do: {:ok, validated}
+
   defp validate(surface, env),
     do: Surface.validate(surface, env[:registry], env[:sources])
 
   # `state:` when given, of this surface; else every source at its initial value with the
   # host's values, and the instance of each scope the page knows (spec/04 §5).
-  defp initial_state(validated, env, socket) do
+  defp initial_state(validated, env, socket, page) do
     case env[:state] do
       nil ->
+        region = Macaw.Live.Page.Edges.region_of(page, validated.surface.name)
+
         Macaw.State.new(validated,
           host: env[:host],
-          instances: Macaw.Live.Page.Scopes.instances(env, socket)
+          instances: Macaw.Live.Page.Scopes.instances(env, socket, region)
         )
 
       state ->
