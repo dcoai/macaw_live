@@ -73,7 +73,7 @@ defmodule Macaw.Live.MixProject do
       {:lazy_html, "~> 0.1", only: :test},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       # Spec, tests and code kept aligned (macaw spec/00 §4.1); dev/test only.
-      {:surfex, "~> 0.12.0", only: [:dev, :test], runtime: false},
+      {:surfex, "~> 0.13.0", only: [:dev, :test], runtime: false},
       # The models of the processes whose correctness depends on message order (spec/00 §3).
       {:extla, "~> 0.6.0", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}

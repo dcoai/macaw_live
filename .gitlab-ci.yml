@@ -128,6 +128,11 @@ json-edge:
 test:
   extends: .elixir
   stage: test
+  variables:
+    # The run's flips (a test that passed and now fails, or the reverse), kept as an
+    # artifact even when the job fails, for `mix surfex.failures --ingest`
+    # (dco-tek/macaw/macaw#363).
+    SURFEX_TRANSITIONS_OUT: _build/surfex/transitions.out
   script:
     # The PubSub notification test starts a second node (#17), which needs the port
     # mapper; the image runs none until asked.
@@ -135,6 +140,11 @@ test:
     - mix test --warnings-as-errors
     # Spec, tests and code aligned: the status reads this job's run as evidence.
     - mix surfex.status
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - _build/surfex/transitions.out
 
 # A flake shows itself (ci/stress.exs, dco-tek/macaw/macaw#280): the weekly schedule whose
 # variable STRESS is true runs the suite repeatedly, each run with its own seed, the pulse
