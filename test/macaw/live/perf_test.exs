@@ -361,4 +361,29 @@ defmodule Macaw.Live.PerfTest do
     settle(busy)
     assert page(busy).turn == %{}
   end
+
+  # live-perf-wire-rule
+  @tag verifies: ["spec/07-performance.md#live-perf-wire-rule"]
+  test "the test host encodes with Elixir's JSON, which info/1 reports; a sort of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 30% of Jason's reductions",
+       context do
+    wire(context)
+  end
+
+  defp wire(context) do
+    table = Moves.table(context)
+    assert Phoenix.json_library() == JSON
+    assert ask(table.view, &Macaw.Live.info/1).json_library == JSON
+
+    sorted = Moves.sort(table)
+    # The sort re-rendered every row: the whole table crossed.
+    assert sorted.bytes > 300_000
+
+    for diff <- sorted.diffs do
+      json = diff |> JSON.encode_to_iodata!() |> IO.iodata_to_binary()
+      jason = diff |> Jason.encode_to_iodata!() |> IO.iodata_to_binary()
+      assert JSON.decode!(json) == JSON.decode!(jason)
+    end
+
+    assert sorted.reductions.encode <= 0.3 * sorted.reductions.encode_jason
+  end
 end

@@ -18,6 +18,14 @@ defmodule Macaw.Live do
         )
       end
 
+  **The wire is encoded with OTP's `:json`** (spec/07 §10): a host configures Elixir's
+  `JSON`, which has the three functions Phoenix asks of its JSON library, as Phoenix's
+  JSON library, where Jason costs about four times the reductions on every viewer's every
+  diff. `info/1` reports the library in use.
+
+      # config/config.exs
+      config :phoenix, :json_library, JSON
+
   This module also carries the host's calls on a mounted surface (spec/01 §6). Each takes
   a socket the runtime mounted; one it didn't is a wrong call.
   """
@@ -686,10 +694,15 @@ defmodule Macaw.Live do
   shown (a closed pane isn't, spec/01 §8), its last navigation step's faults (spec/01 §9),
   and per cell its drawn state, crash reason, process, restarts and last sequence; the
   monitors' statuses by reader; the turn's state; the edges' sequences, and the values a
-  mirror dropped (spec/04 §1).
+  mirror dropped (spec/04 §1); and `json_library`, the module Phoenix encodes the wire
+  with (`Phoenix.json_library/0`), `JSON` as spec/07 §10 recommends.
   """
   @spec info(Phoenix.LiveView.Socket.t()) :: map()
-  def info(%Phoenix.LiveView.Socket{} = socket), do: Page.info(Page.get(socket) || %Page{})
+  def info(%Phoenix.LiveView.Socket{} = socket),
+    do:
+      (Page.get(socket) || %Page{})
+      |> Page.info()
+      |> Map.put(:json_library, Phoenix.json_library())
 
   @doc """
   Asks the page's announcer to speak for a mounted instance (spec/05 §4): the request is

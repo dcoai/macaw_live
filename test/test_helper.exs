@@ -5,6 +5,10 @@ ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter], exclude:
 # The routed test LiveView logs each request at debug; the suite reads its own output.
 Logger.configure(level: :info)
 
+# The test host encodes the wire as spec/07 §10 recommends every host to, with OTP's :json
+# through Elixir's JSON, set here as a host's config/config.exs sets it.
+Application.put_env(:phoenix, :json_library, JSON)
+
 # The PubSub the test endpoint names, under which a stream channel subscribes its topic
 # (spec/05 §9).
 {:ok, _} = Phoenix.PubSub.Supervisor.start_link(name: Macaw.Live.Test.PubSub)

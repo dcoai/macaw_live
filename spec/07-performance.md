@@ -99,7 +99,7 @@ pointer motion sends nothing to the server; an idle surface arms no timer and sp
 
 ## 8. The harness {#live-perf-harness}
 
-`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
+`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's and §10's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
 
 ```test:live-perf-harness-rule
 the bench task runs every scenario of this file and reports reductions, milliseconds, bytes and flat sizes for each; every bound of this file is asserted by a test in reductions, bytes or words and none in milliseconds
@@ -122,6 +122,21 @@ This holds with §1: the move's server work stays within 5,000,000 reductions an
 on the reference canvas a 2,500-item move's diff and frames together are between 70% and 80% of the same move's base64 diff; on the stream the page runs no base64 encode, its carry of the move costing under a tenth of the reductions of the encode the base64 carry runs; a dropped frame is recovered by one request re-sending its key alone; the first render carries every segment as base64
 ```
 
+## 10. The wire's encoding {#live-perf-wire}
+
+**A host encodes the wire with OTP's `:json`.** LiveView's serializer writes every diff with Phoenix's JSON library, a host setting (`config :phoenix, :json_library, ...`), Jason unless the host names another. Elixir's `JSON`, over OTP's `:json`, has the three functions Phoenix asks of it (`decode!/1`, `encode!/1`, `encode_to_iodata!/1`), so it needs no adapter, and it encodes the same diff, to the same bytes, in about a quarter of Jason's reductions: a sort of the 1,000-row table (the `big_table` fixture, every row re-rendered) measured 98,183 reductions against Jason's 378,438 for its 368,307 bytes in the harness (§8), and 104,093 against 460,559 for the 450,292 bytes of the same table in the render profiling that found it, once per viewer per diff.
+- **Recommended to every host:** `config :phoenix, :json_library, JSON`, documented in `Macaw.Live`. macaw_live's test host and its harness run on it.
+- **Reported:** `Macaw.Live.info/1`'s `json_library` is the module in use ([01 §6](01-processes.md#live-proc-api)), so a host on Jason sees it.
+- **Measured:** the harness's encode scenario reports, for the sort, the page's reductions, the diff's bytes and its encode under the configured library and under Jason.
+
+| Bound | The sort's diff |
+|---|---|
+| its encode under the test host's library | **at most 30% of Jason's reductions** (measured 26%), the decoded diff equal under both |
+
+```test:live-perf-wire-rule
+the test host encodes with Elixir's JSON, which info/1 reports; a sort of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 30% of Jason's reductions
+```
+
 ## Decisions made in this file {#live-perf-decisions}
 
 - **100 ms is taken as 5,000,000 reductions, 25 ms as 1,250,000,** from visualize's measurement (3.6–4.2 M reductions for 70–90 ms, D-206); the runtime's own share of a move is bounded separately at 250,000, so a regression in the runtime can't hide inside a component's budget.
@@ -129,4 +144,5 @@ on the reference canvas a 2,500-item move's diff and frames together are between
 - **The reference grid is the runtime's own test component,** not the Frame: the runtime's requirements are proved without `macaw_frame`, which holds itself to the same budget through this runtime.
 - **Crossing costs are bounded in flat words,** a deterministic count, rather than in time.
 - **Per-event work is bounded at 60,000 reductions and a 1.1 ratio between 10 and 400 cells,** which needs the core's `affected/2` indexed by state name.
+- **The wire's encode is bounded as a ratio to Jason's,** on the same diff, since its size is the component's and the saving is the library's.
 - **The stream's saving is bounded as a ratio to the same move in base64,** not as bytes, since a segment's size is the component's; the encode it saves is bounded against the encode's own reductions, measured beside the move, since the page's whole work on a move is the component's and the diff's as much as the carry's.

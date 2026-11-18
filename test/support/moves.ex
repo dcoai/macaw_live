@@ -152,6 +152,56 @@ defmodule Macaw.Live.Test.Moves do
   def entries(%{} = diff), do: diff |> Map.values() |> Enum.map(&entries/1) |> Enum.sum()
   def entries(_leaf), do: 0
 
+  # The 1,000-row table mounted (spec/07 §10): the `big_table` fixture over `plain`, its
+  # cell tall enough for 1,000 rows, connected and settled.
+  def table(context) do
+    s = "t#{System.unique_integer([:positive])}"
+    mounts = [{{:big_table, s}, [ceiling: 5_000, row_height: 2_000, debounce: 0]}]
+    {:ok, view, _html} = Host.visit(context, mounts)
+    Host.settle(view)
+    %{view: view, surface: s, instance: "#{s}-table"}
+  end
+
+  # A live change of the whole table: a click on the sort button of the column its state
+  # doesn't sort by, re-rendering every row. The diffs it sent, the page's reductions, and each
+  # library's encode of the diffs (`encode_to_iodata!/1`, as Phoenix's serializer calls
+  # it) counted in a process of its own: `Phoenix.json_library/0`'s and Jason's.
+  def sort(table) do
+    held = Host.page(table.view).surfaces[table.surface]
+    by = if Macaw.State.values(held.state)["sort"] == "v", do: "host", else: "v"
+    page0 = reductions(table.view.pid)
+
+    {diffs, _} =
+      Diffs.during(table.view, fn ->
+        render_click(element(table.view, "##{table.instance} button[value=#{by}]"))
+        Host.settle(table.view)
+      end)
+
+    page = reductions(table.view.pid) - page0
+
+    encode = fn library ->
+      {reductions, _iodata} =
+        Macaw.Live.Test.Work.reductions(fn ->
+          Enum.map(diffs, &library.encode_to_iodata!/1)
+        end)
+
+      reductions
+    end
+
+    %{
+      reductions: %{
+        page: page,
+        encode: encode.(Phoenix.json_library()),
+        encode_jason: encode.(Jason)
+      },
+      bytes:
+        diffs
+        |> Enum.map(&IO.iodata_length(Phoenix.json_library().encode_to_iodata!(&1)))
+        |> Enum.sum(),
+      diffs: diffs
+    }
+  end
+
   # A two-column table of `rows` numbers delivered, as a source's packed columns.
   def table_delivery(rows) do
     {:ok, table} =

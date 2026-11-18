@@ -443,24 +443,19 @@ defmodule Macaw.Live.RenderTest do
       end
     end
 
-    # A changed pure cell renders once, in its proof, and its component places that.
-    {:ok, view, _html} = visit(context, [{:wide, []}, {:status, []}])
-    # Settled first: the mount's own work (the visit joined, the sizes measured) done.
+    # A changed pure cell renders once, in its proof, and its component places that. The
+    # surface is named for this test alone: reports go by instance id, and other tests
+    # mount the wide fixture under its own name.
+    s = "once#{System.unique_integer([:positive])}"
+    bound = "#{s}-bound"
+    {:ok, view, _html} = visit(context, [{{:wide, s}, []}, {:status, []}])
     settle(view)
-    Macaw.Live.Test.Reports.listen("wide-bound")
-
-    mw =
-      JSON.encode!(%{
-        "instance" => "wide-bound",
-        "name" => "pick",
-        "value" => %{"label" => "Once"}
-      })
-
+    Macaw.Live.Test.Reports.listen(bound)
+    mw = JSON.encode!(%{"instance" => bound, "name" => "pick", "value" => %{"label" => "Once"}})
     render_hook(view, "mw-event", %{"mw" => mw})
     settle(view)
-    html = render(view)
-    assert html =~ ~s(id="wide-bound"><p>Once</p>)
-    assert reported("wide-bound") == 1
+    assert render(view) =~ ~s(id="#{bound}"><p>Once</p>)
+    assert reported(bound) == 1
 
     # A safe render crosses as one referenced binary: the proof's answer and the update
     # carry its reference, a few words whatever the markup's bytes.

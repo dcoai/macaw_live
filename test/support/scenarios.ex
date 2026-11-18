@@ -120,6 +120,21 @@ defmodule Macaw.Live.Test.Scenarios do
       do: surface |> Moves.event("l#{Scenarios.item(1_000)}") |> Map.take([:reductions, :bytes])
   end
 
+  defmodule Encode do
+    @moduledoc false
+    @behaviour Macaw.Live.Bench
+    alias Macaw.Live.Test.{Moves, Scenarios}
+
+    @impl true
+    def name, do: "07 §10 the wire's encode, a sort of the 1,000-row table"
+    # Each move sorts by the column the table's state doesn't, so every move re-renders
+    # every row.
+    @impl true
+    def setup, do: Moves.table(Scenarios.context())
+    @impl true
+    def measure(table), do: table |> Moves.sort() |> Map.take([:reductions, :bytes])
+  end
+
   defmodule EventCost do
     @moduledoc false
     @behaviour Macaw.Live.Bench

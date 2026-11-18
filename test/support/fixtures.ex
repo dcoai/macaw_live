@@ -284,6 +284,21 @@ defmodule Macaw.Live.Test.Fixtures do
   # A keyed comprehension over the rows.
   def surface(:keyed, name), do: Surface.build!(name, cells: [{"test.keyed", source: "services"}])
 
+  # A table of every row of `plain` (2,000 rows, reduced by the runtime to the table's budget),
+  # sorted by a state its sort buttons set: a sort re-renders the whole table (spec/07 §10).
+  def surface(:big_table, name) do
+    Surface.build!(name,
+      state: %{"sort" => %{type: :text, initial: "v"}},
+      cells: [
+        {"macaw.table",
+         name: "table",
+         source: "plain",
+         settings: %{"sort" => {:state, "sort"}, "identity" => "host"},
+         actions: [%{on: "sort", set: "sort", value: {:event, [:value, "sort"]}}]}
+      ]
+    )
+  end
+
   # Many cells, one bound to a state.
   def surface(:wide, name) do
     Surface.build!(name,

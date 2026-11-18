@@ -89,6 +89,9 @@ defmodule Macaw.Live.MixProject do
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},
       {:stream_data, "~> 1.1", only: :test},
+      # The wire's encode is measured against Jason's, the library a host on Phoenix's default
+      # uses (spec/07 §10).
+      {:jason, "~> 1.4", only: [:dev, :test]},
       # LiveView's test renders are read with it.
       {:lazy_html, "~> 0.1", only: :test},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
