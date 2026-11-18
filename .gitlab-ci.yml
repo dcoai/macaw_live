@@ -44,6 +44,17 @@ compile:
     - mix compile --force --warnings-as-errors
     - elixir scripts/depdep.exs --push || echo "depdep bootstrap failed - nothing pushed"
 
+# The docs build with no warning (#46, the family's docs job): a reference ExDoc can't
+# resolve, a callback named without `c:`, or a hidden module fails the job. In dev, where
+# ex_doc is a dependency, as Hex builds the docs at publish.
+docs:
+  extends: .elixir
+  stage: check
+  variables:
+    MIX_ENV: dev
+  script:
+    - mix docs --warnings-as-errors
+
 spelling:
   image: $ELIXIR_IMAGE
   stage: check
