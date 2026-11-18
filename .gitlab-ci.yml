@@ -160,3 +160,11 @@ stress:
     - elixir ci/stress.exs --self-test
     - for seeds in "1 2 3" "992008 343838 312777" "487797 41749 889098" "335098 185778 311766" "407221 745398 354807"; do pids=""; for seed in $seeds; do mix test --seed $seed > "seed-$seed.log" 2>&1 & pids="$pids $!"; done; for pid in $pids; do wait $pid || { tail -n 60 seed-*.log; exit 1; }; done; done
     - elixir ci/stress.exs
+  # Every run's flips (a test that passed and now fails, or the reverse): each run sets its
+  # own SURFEX_TRANSITIONS_OUT, and the script combines them into one file, kept even when
+  # the job fails, for `mix surfex.failures --ingest` (dco-tek/macaw/macaw#390).
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - _build/surfex/stress-transitions.out
