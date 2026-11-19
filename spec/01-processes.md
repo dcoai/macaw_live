@@ -104,6 +104,7 @@ end
 | `page:`, `viewer_id:` | `nil` | the instances of the `:page` scope (the page's path; the LiveView's module when not given) and the `:viewer` scope (the host's id for the viewer), each a non-empty string ([04 §5](04-cross-process.md#live-edges-scopes)) |
 | `session_persistence:` | `nil` | `nil` for none, or `[module: module, carrier: carrier]`: the host's persistence of `:session` state, which the visit restores at its start and writes after each change; the first page of a transport gives it ([04 §5](04-cross-process.md#live-edges-scopes)) |
 | `viewer_persistence:` | `nil` | `nil` for none, or `[module: module, carrier: carrier]`: the host's persistence of `:viewer` state, one that knows the viewer, which the page restores at mount and writes after each change ([04 §5](04-cross-process.md#live-edges-scopes)) |
+| `event_budget:` | `[per_second: 20, burst: 40]` | the visit's event budget (§5.1): `[per_second: n, burst: n]`, each a positive integer and each defaulting as shown, or `:unlimited`; the page takes it from its first mount |
 
 **What it does,** in order:
 1. reads `env` and answers every fault at once (below);
@@ -115,7 +116,7 @@ end
 
 **Several surfaces in one LiveView** are several calls; each is held under its name. Slots of two surfaces reading one source with one request's params subscribe to one manager ([03 §5](03-live-data.md#live-data-pool-page)).
 
-**Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, then the scope keys' ([04 §5](04-cross-process.md#live-edges-scopes)): `{[:page], {:type, :string}}`, `{[:viewer_id], {:type, :string}}`, and `{[key], {:type, :keyword}}`, `{[key, :module], {:type, :persistence}}`, `{[key, :module], :required}` and `{[key, name], :unknown_key}` for `session_persistence:` and `viewer_persistence:`; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
+**Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, then the scope keys' ([04 §5](04-cross-process.md#live-edges-scopes)): `{[:page], {:type, :string}}`, `{[:viewer_id], {:type, :string}}`, and `{[key], {:type, :keyword}}`, `{[key, :module], {:type, :persistence}}`, `{[key, :module], :required}` and `{[key, name], :unknown_key}` for `session_persistence:` and `viewer_persistence:`; then `event_budget:`'s (§5.1): `{[:event_budget], {:type, :event_budget}}` for what is neither a keyword list nor `:unlimited`, `{[:event_budget, key], :unknown_key}`, and `{[:event_budget, key], {:type, :pos_integer}}` for a rate or burst that isn't a positive integer; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
 
 ```test:live-proc-mount-rule
 a surface mounts with one call and renders with its function component; the host's own handle_event, handle_info and handle_params clauses still run for events and messages that aren't the runtime's; two surfaces mount in one LiveView and a third under a mounted name is {:mounted, name}
@@ -127,7 +128,7 @@ over generated surfaces and envs, mount/3 answers {:ok, socket} or every fault a
 
 ## 3. Rendering {#live-proc-render}
 
-**What a template reads is render-stable.** `socket.assigns.macaw` is a `%Macaw.Live.Mounted{surfaces: %{name => %{chrome, cells}}}`: each surface's chrome (`Macaw.Surface.chrome/2`, [00 §5](00-overview.md#live-overview-amendments)) and its cells in reading order, each `%{instance, classes, init}`. It changes only when a surface is mounted, remounted or unmounted. Every later change reaches a cell's component directly (§3.2), so **an event never re-renders the surface's chrome or touches a cell it doesn't affect.**
+**What a template reads is render-stable.** `socket.assigns.macaw` is a `%Macaw.Live.Mounted{surfaces: %{name => %{chrome, cells}}}`: each surface's chrome (`Macaw.Surface.chrome/2`, [00 §5](00-overview.md#live-overview-amendments)) and its cells in reading order, each `%{instance, classes, init}`. It changes only when a surface is mounted, remounted or unmounted, and its `limited` only when the visit's event budget turns (§5.1). Every later change reaches a cell's component directly (§3.2), so **an event never re-renders the surface's chrome or touches a cell it doesn't affect.**
 
 ```test:live-proc-stable-assigns
 after a mount, a hundred events and data pulses leave socket.assigns.macaw identical, and the LiveView's diff for each holds only the affected cells' components
@@ -278,6 +279,7 @@ a contained cell, a turn and a proof each crashing leave the page and every othe
 | `pulse` | the marks waiting for the next pulse and its timer ([03 §3](03-live-data.md#live-data-pulses)) |
 | `instances` | each mounted cell's instance id to its surface and cell |
 | `now` | the instant of the last pulse (§7) |
+| `budget` | the visit's event budget, a `Macaw.Live.Visit.Budget` built from `event_budget:` at the first client event, or `nil` before it and for `:unlimited` (§5.1) |
 
 **It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a source's chunks are its manager's table's alone (a reader holds its read, [03 §2.2](03-live-data.md#live-data-hold)), a derived reader's delivery its derived value's, a contained value is its cell's and, once proved, its component's assigns.
 
@@ -311,6 +313,29 @@ with Url persistence a changed sort is push_patched to the host's path and a rel
 two events arriving while a read runs apply in arrival order, each its own changed names, and the readers they move take the answers of their managers, the held read made once; a cell affected by both renders once with both
 ```
 
+### 5.1 The event budget {#live-proc-budget}
+
+**A public page takes events from anonymous visitors, so how fast one visitor's events are acted on is bounded by the runtime, not by a wrapper the host writes around each event** (macaw#446, need 7). `macaw_plug` bounds HTTP requests; this bounds the live events that follow them.
+
+- **A token bucket, `Macaw.Live.Visit.Budget`, kept by the page process the visit's events arrive at.** It holds `burst` events and refills at `per_second`, in integer milli-events, so one spend is constant work: refill by the milliseconds since the last spend, then take one event.
+- **Set by the host,** as `event_budget:` (§2): `[per_second: 20, burst: 40]` unless given, either key alone taking the other's default, or `:unlimited`, which spends nothing. The page takes it from its first mount, as it takes its clock.
+- **Spent once per client event the runtime acts on,** before the event is read: `"mw-event"` (§5), `"mw-request"`, `"mw-size"` and `"mw-shortcut"` ([05 §6, §7](05-client.md#live-client-wire)). A host's `Macaw.Live.apply/3` is the host's own and spends nothing; an event the host's own clauses take is never the runtime's.
+- **Read on the page's clock** (§7): `Macaw.Live.Clock.monotonic_ms/1`, once per client event, so a test steps the refill with `Macaw.Live.Clock.Manual.advance/2` and never sleeps. A reading earlier than the last spend refills nothing.
+- **Past the budget the event is dropped, never acted on and never a crash.** Its fault, `{[:event], {:over_budget, %{per_second: n, burst: n}}}`, is kept and counted, and `Macaw.Live.info/1` reports `budget: %{per_second:, burst:, dropped:, limited:, fault:}` (`:unlimited` for none). **The visit is told it was limited:** `@macaw.limited` (§3, `Macaw.Live.Mounted`) turns true at the first event dropped and false at the next one admitted, assigned only when it turns, so a template can say so and a flood re-renders nothing per dropped event.
+- **The bucket is the page's, not `Macaw.Live.Visit`'s process.** A live navigation's next page and a persistent region's process each keep their own: joining a channel is the transport's to bound, as `macaw_plug` bounds the socket's connects, and costs a visitor far more than the burst a fresh bucket admits.
+
+```test:live-proc-budget-rule
+with the default budget, sixty events at one instant act on forty and drop twenty, the page alive, info/1 reporting twenty dropped with the over_budget fault and @macaw.limited true; advancing the manual clock a second admits twenty more and turns limited false; ten events a second for twenty seconds drop none; an unlimited budget drops none of sixty; no test sleeps
+```
+
+```test:live-proc-budget-faults
+event_budget: is judged with mount's other keys: a value neither a keyword list nor :unlimited, an unknown key and a rate or burst that isn't a positive integer are each a fault by path, every one at once, and nothing is mounted
+```
+
+```test:live-proc-budget-cost
+a spend costs constant reductions whatever the events before it, gated with Work.gate; the page's handling of a client event admitted under the budget, and of one dropped past it, each costs its pinned reductions on the handler's path
+```
+
 ## 6. The host's calls {#live-proc-api}
 
 | Function | Contract |
@@ -322,7 +347,7 @@ two events arriving while a read runs apply in arrival order, each its own chang
 | `Macaw.Live.notify(live, source)` | change notification for a source name ([03 §7](03-live-data.md#live-data-notify)): `:ok` |
 | `Macaw.Live.announce(socket, instance, attrs)` | a server announcement ([05 §4](05-client.md#live-client-announcer)) |
 | `Macaw.Live.focus(socket, id)` | focus moved to an element by id ([05 §5](05-client.md#live-client-focus)) |
-| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; `sources`, each managed reader's status by source and reader; the turns' state; the edges' sequences, and the values a mirror dropped ([04 §1](04-cross-process.md#live-edges-protocol)); and `json_library`, the module Phoenix encodes the wire with (`Phoenix.json_library/0`), so a host on another than `JSON` sees it ([07 §10](07-performance.md#live-perf-wire)) |
+| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; `sources`, each managed reader's status by source and reader; the turns' state; the edges' sequences, and the values a mirror dropped ([04 §1](04-cross-process.md#live-edges-protocol)); the visit's event budget (§5.1); and `json_library`, the module Phoenix encodes the wire with (`Phoenix.json_library/0`), so a host on another than `JSON` sees it ([07 §10](07-performance.md#live-perf-wire)) |
 
 Each takes a socket the runtime mounted; one it didn't is a wrong call.
 
@@ -414,4 +439,5 @@ follow/3 to a target of one surface and to one of forty costs the same pinned re
 - **A visitor's event pulses at once; data pulses are debounced.** One event is one deliberate change, and the interactive-move budget (100 ms) leaves no room for the 250 ms data debounce. Pushes, ticks and notifications coalesce under `debounce:`.
 - **The connected mount waits `first_wait:` (1,000 ms) for its first data,** then renders and lets the rest arrive. The first render already showed the data the HTTP request fetched, so waiting briefly avoids drawing `loading` over it, and bounding the wait keeps a slow source from holding the join (macaw#108).
 - **The persistence carrier is written by the runtime only where it can:** a URL through `push_patch`, a session handed to the host, which alone can write it.
+- **A visitor's events are bounded by a per-visit budget the host sets, 20 a second with a burst of 40 unless it says otherwise** (§5.1, macaw_live#81). *Who knows the right bound:* the host, from how publicly its page is exposed; that is intent, set at the host's layer, never guessed by the runtime. *Set wrong:* a visitor sending faster than the budget is visibly limited, the event dropped with a reported fault and `@macaw.limited` set, never silently degraded and never a crash. The default admits any human's clicking and a client's coalesced sizes; `:unlimited` is the host's explicit choice for a trusted page. The bucket is the page process's, spent without a message, so the bound adds no round trip and no other process's mailbox to an event's path.
 - **A pure cell that failed is tried again on its next change, not on a timer.** Its failure is a function of its assigns; a contained cell, which holds state, restarts with a backoff.

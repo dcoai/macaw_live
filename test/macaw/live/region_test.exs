@@ -344,7 +344,10 @@ defmodule Macaw.Live.RegionTest do
   # edge publishes exactly once per event that changed its node, so no publication was
   # caused by another; and every mirror ends equal to its owner.
   defp published(context) do
-    {:ok, parent, _html} = regions(context, [{1, {:wall, []}}])
+    # Up to twenty runs of twelve events at one instant are past the default event budget
+    # (spec/01 §5.1), which would drop the later ones; the page and its region take this
+    # mount's, which sets none.
+    {:ok, parent, _html} = regions(context, [{1, {:wall, [event_budget: :unlimited]}}])
     {p, r} = shown(parent, 1)
     joined(p, r, ["side", "wall"])
     shared = Macaw.Live.Shared.key(held(r).surfaces["wall"].validated, nil)

@@ -32,7 +32,8 @@ defmodule Macaw.Live.Env do
     timeout: 5_000,
     heading_level: 2,
     links: nil,
-    state: nil
+    state: nil,
+    event_budget: Macaw.Live.Visit.Budget.default()
   ]
 
   @pos_integers [
@@ -272,7 +273,18 @@ defmodule Macaw.Live.Env do
       debounce ++
       clock ++
       navigation ++
-      persistence(env) ++ host ++ derived ++ instances(env) ++ carriers(env)
+      persistence(env) ++
+      host ++
+      derived ++
+      instances(env) ++ carriers(env) ++ budget(env)
+  end
+
+  # The visit's event budget (spec/01 §5.1): `[per_second: n, burst: n]` or `:unlimited`.
+  defp budget(env) do
+    case Keyword.fetch(env, :event_budget) do
+      {:ok, option} -> Macaw.Live.Visit.Budget.faults(option)
+      :error -> []
+    end
   end
 
   # The instances of the scopes the page knows (spec/04 §5): `page:`, the page's path, and

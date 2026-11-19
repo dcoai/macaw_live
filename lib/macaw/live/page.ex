@@ -32,6 +32,7 @@ defmodule Macaw.Live.Page do
   | `shortcuts` | the shortcuts each mounted instance declares, the page's registry built from them and the viewer's `shortcuts` preference (spec/05 §6) |
   | `stream` | a connected page's binary stream: its topic and token, and the joined channel's pid and monitor, or nil before it connects (spec/05 §9) |
   | `navigation` | by surface, the faults of the last navigation step of one of its cells that its behavior or `Macaw.Page.steps/2` refused, gone once one succeeds (spec/01 §9) |
+  | `budget` | its visit's event budget, a `Macaw.Live.Visit.Budget` built from its `event_budget:` at its first client event; `nil` before it or for `:unlimited` (spec/01 §5.1) |
 
   **It holds no copy of a value another place holds:** a state's values are its
   `Macaw.State`'s, a source's chunks its manager's, a delivery, once proved, its cell's
@@ -71,7 +72,8 @@ defmodule Macaw.Live.Page do
             hooks: [],
             shortcuts: %{declared: %{}, registry: nil, preference: %{}},
             stream: nil,
-            navigation: %{}
+            navigation: %{},
+            budget: nil
 
   @typedoc """
   A cell as the page holds it: its name, instance, module, kind and classes, the assigns it
@@ -156,12 +158,14 @@ defmodule Macaw.Live.Page do
               ref: reference() | nil
             }
             | nil,
-          navigation: %{String.t() => [Macaw.Layers.Fault.t(), ...]}
+          navigation: %{String.t() => [Macaw.Layers.Fault.t(), ...]},
+          budget: Macaw.Live.Visit.Budget.t() | nil
         }
 
   @key :macaw_live
 
   alias Macaw.Live.{Data, Pulse}
+  alias Macaw.Live.Visit.Budget
   alias Macaw.Live.Page.{Contained, Edges, Events, Mirrors, Mount, Render, Scopes}
 
   @doc false
@@ -263,10 +267,19 @@ defmodule Macaw.Live.Page do
   # can't be read, never a raise, and never recorded (spec/05 §6, §7).
   @spec handle_event(String.t(), term(), Phoenix.LiveView.Socket.t()) ::
           {:halt, Phoenix.LiveView.Socket.t()} | {:cont, Phoenix.LiveView.Socket.t()}
-  def handle_event("mw-event", params, socket), do: {:halt, Events.event(socket, params)}
-  def handle_event("mw-size", params, socket), do: {:halt, Events.sized(socket, params)}
-  def handle_event("mw-request", params, socket), do: {:halt, Events.requested(socket, params)}
-  def handle_event("mw-shortcut", params, socket), do: {:halt, Events.shortcut(socket, params)}
+  # Each is spent from the visit's event budget first, and dropped past it (spec/01 §5.1).
+  def handle_event("mw-event", params, socket),
+    do: {:halt, Budget.admit(socket, &Events.event(&1, params))}
+
+  def handle_event("mw-size", params, socket),
+    do: {:halt, Budget.admit(socket, &Events.sized(&1, params))}
+
+  def handle_event("mw-request", params, socket),
+    do: {:halt, Budget.admit(socket, &Events.requested(&1, params))}
+
+  def handle_event("mw-shortcut", params, socket),
+    do: {:halt, Budget.admit(socket, &Events.shortcut(&1, params))}
+
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
   @doc false
@@ -649,7 +662,8 @@ defmodule Macaw.Live.Page do
         page
         |> Mirrors.dropped()
         |> Map.merge(Scopes.dropped(page))
-        |> Map.merge(Edges.dropped(page))
+        |> Map.merge(Edges.dropped(page)),
+      budget: Budget.info(page)
     }
   end
 

@@ -287,7 +287,9 @@ defmodule Macaw.Live.EventsTest do
     info = Macaw.Live.info(ask(view, & &1))
 
     assert Map.keys(info) |> Enum.sort() ==
-             [:dropped, :edges, :json_library, :now, :sources, :surfaces, :turn]
+             [:budget, :dropped, :edges, :json_library, :now, :sources, :surfaces, :turn]
+
+    assert %{per_second: 20, burst: 40, dropped: 0, limited: false, fault: nil} = info.budget
 
     assert info.json_library == JSON
     assert info.surfaces["wide"].state["label"] == "from the host"
@@ -417,7 +419,12 @@ defmodule Macaw.Live.EventsTest do
   end
 
   defp stable_assigns(context) do
-    {:ok, view, _html} = visit(context, [{:wide, []}, {:status, []}])
+    # Ninety events at one instant are past the default event budget, which would drop
+    # fifty and turn `limited` (spec/01 §5.1): the page takes the first mount's budget,
+    # and this one sets none, so every event is acted on.
+    {:ok, view, _html} =
+      visit(context, [{:wide, [event_budget: :unlimited]}, {:status, []}])
+
     mounted = ask(view, & &1.assigns.macaw)
     cids = cids(view)
 

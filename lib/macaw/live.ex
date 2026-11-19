@@ -58,7 +58,9 @@ defmodule Macaw.Live do
   carrier: carrier]`, the host's persistence of `:session` and `:viewer` state, spec/04
   §5), and `derived:`, a `Macaw.Data.Derived.Engine` whose sources, each by the
   name of its one-element path, the surface binds as any other source and the page runs in
-  its pulses (spec/03 §3 stage 4).
+  its pulses (spec/03 §3 stage 4), and `event_budget:`, the visit's event budget
+  (`[per_second: 20, burst: 40]` unless given, or `:unlimited`; spec/01 §5.1,
+  `Macaw.Live.Visit.Budget`).
 
   What it does, in order: reads `env`; builds and validates the surface against the
   registry and sources; builds the state (`state:`, else `Macaw.State.new/2` with `host:`
@@ -75,7 +77,9 @@ defmodule Macaw.Live do
   `{[:live], {:not_running, name}}`, `{[key], {:type, :pos_integer}}`, `{[:debounce], {:type,
   :non_neg_integer}}`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type,
   :navigation}}`, `{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to],
-  :not_a_function}`, `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, and
+  :not_a_function}`, `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, `{[:event_budget], {:type,
+  :event_budget}}`, `{[:event_budget, key], :unknown_key}`, `{[:event_budget, key], {:type,
+  :pos_integer}}`, and
   `{[:persistence, :module], :not_routed}`
   for `Url` persistence in a LiveView not mounted at the router, where no `handle_params`
   runs); validation's, unchanged; then
@@ -716,8 +720,9 @@ defmodule Macaw.Live do
   shown (a closed pane isn't, spec/01 §8), its last navigation step's faults (spec/01 §9),
   and per cell its drawn state, crash reason, process, restarts and last sequence; the
   readers' statuses by source and reader (`sources`); the turns' state; the edges'
-  sequences, and the values a
-  mirror dropped (spec/04 §1); and `json_library`, the module Phoenix encodes the wire
+  sequences, and the values a mirror dropped (spec/04 §1); `budget`, the visit's event
+  budget as the page holds it, `:unlimited` or its rate, burst, the events it dropped,
+  whether the last was dropped and the last one's fault (spec/01 §5.1); and `json_library`, the module Phoenix encodes the wire
   with (`Phoenix.json_library/0`), `JSON` as spec/07 §10 recommends.
   """
   @spec info(Phoenix.LiveView.Socket.t()) :: map()

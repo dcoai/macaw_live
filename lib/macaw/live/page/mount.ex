@@ -173,7 +173,10 @@ defmodule Macaw.Live.Page.Mount do
 
   # The page's live settings, taken from its first mount.
   defp configured(%Page{config: []} = page, env),
-    do: %{page | config: Keyword.take(env, [:live, :clock, :tick, :timeout, :debounce])}
+    do: %{
+      page
+      | config: Keyword.take(env, [:live, :clock, :tick, :timeout, :debounce, :event_budget])
+    }
 
   defp configured(page, _env), do: page
 

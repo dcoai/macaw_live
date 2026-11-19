@@ -23,12 +23,18 @@ defmodule Macaw.Live.Mounted do
   `stream` is a connected page's binary stream as each surface's wrapper names it,
   `%{topic:, token:}` (`Macaw.Live.Stream`, spec/05 §9.3), or nil before the socket
   connects. It is set by the first connected mount and never changes.
+
+  `limited` is whether the visit's last client event was over its event budget and
+  dropped (spec/01 §5.1, `Macaw.Live.Visit.Budget`), so a template can tell the visitor
+  they are limited. It changes only when it turns: true at the first event dropped, false
+  at the next one admitted.
   """
 
   defstruct surfaces: %{},
             shortcuts: %{active: [Macaw.Live.Shortcuts.help()], off: []},
             sheets: [],
-            stream: nil
+            stream: nil,
+            limited: false
 
   @typedoc "One cell as the template places it."
   @type cell :: %{instance: String.t(), classes: String.t(), init: map()}
@@ -43,6 +49,7 @@ defmodule Macaw.Live.Mounted do
             off: [Macaw.Live.Shortcuts.entry()]
           },
           sheets: [{String.t(), Macaw.Live.Assets.sheets()}],
-          stream: %{topic: String.t(), token: String.t()} | nil
+          stream: %{topic: String.t(), token: String.t()} | nil,
+          limited: boolean()
         }
 end
