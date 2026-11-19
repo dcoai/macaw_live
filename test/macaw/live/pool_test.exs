@@ -56,7 +56,7 @@ defmodule Macaw.Live.PoolTest do
 
       case entry.deliveries["rows"] do
         nil -> nil
-        delivery -> length(Delivery.rows!(delivery))
+        delivery -> length(Delivery.rows!(delivered(delivery)))
       end
     end)
   end

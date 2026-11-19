@@ -113,10 +113,22 @@ defmodule Macaw.Live.Cell do
       batch.deliveries
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.reduce({value, held.deliveries}, fn {slot, delivery}, {value, holding} ->
-        if same_delivery?(Map.fetch(holding, slot), delivery),
-          do: {value, holding},
-          else:
-            {Component.delivery(module, value, slot, delivery), Map.put(holding, slot, delivery)}
+        cond do
+          same_delivery?(Map.fetch(holding, slot), delivery) ->
+            {value, holding}
+
+          # A read resolved here from its manager's table (spec/03 §2.2), its window as
+          # published now if it moved since; one whose window the manager no longer holds
+          # waits for the next batch, its value as it was.
+          true ->
+            case Macaw.Live.Manager.Read.resolve(delivery) do
+              {resolved, rows} when resolved in [:ok, :moved] ->
+                {Component.delivery(module, value, slot, rows), Map.put(holding, slot, delivery)}
+
+              :gone ->
+                {value, holding}
+            end
+        end
       end)
 
     {value, bound} =
@@ -296,6 +308,10 @@ defmodule Macaw.Live.Cell do
 
     with {:ok, value, held, answers} <- step(state.module, value, state.held, batch),
          {:ok, interval} <- Component.tick_interval(state.module, value) do
+      # The rows its reads resolved to are dropped with the batch: collected now, so this
+      # long-lived process references no chunk its value doesn't keep (spec/02 §5).
+      if reads?(batch), do: :erlang.garbage_collect()
+
       if answers != [],
         do: send(state.page, {:macaw_live, :answers, state.instance, seq, answers})
 
@@ -307,6 +323,9 @@ defmodule Macaw.Live.Cell do
       {:error, reason} -> {:stop, reason, state}
     end
   end
+
+  defp reads?(%{deliveries: deliveries}),
+    do: Enum.any?(deliveries, fn {_slot, d} -> is_struct(d, Macaw.Live.Manager.Read) end)
 
   defp answer(state, seq, batch, value, held, interval) do
     assigns = Map.put(batch.assigns, :deliveries, %{})

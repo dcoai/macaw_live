@@ -121,7 +121,11 @@ defmodule Macaw.Live.Page do
           refused: %{String.t() => Macaw.Live.Manager.status()},
           sliding: MapSet.t(),
           digests: %{{String.t(), String.t()} => String.t()},
-          reads: %{String.t() => {Macaw.Live.Manager.status(), Macaw.Data.Delivery.t() | nil}},
+          reads: %{
+            String.t() =>
+              {Macaw.Live.Manager.status(),
+               Macaw.Live.Manager.Read.t() | Macaw.Data.Delivery.t() | nil}
+          },
           reading: %{Macaw.Live.Manager.key() => map()},
           derived: map(),
           mirrors: map(),

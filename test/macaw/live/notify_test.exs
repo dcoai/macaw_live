@@ -39,7 +39,7 @@ defmodule Macaw.Live.NotifyTest do
 
   defp rows(view, surface, cell) do
     held = page(view).surfaces[surface].cells[cell]
-    held.run.inputs.deliveries["rows"] |> Macaw.Data.Delivery.rows!() |> length()
+    held.run.inputs.deliveries["rows"] |> delivered() |> Macaw.Data.Delivery.rows!() |> length()
   end
 
   # live-data-pool-page-rule

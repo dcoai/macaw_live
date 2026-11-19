@@ -31,7 +31,8 @@ defmodule Macaw.Live.Data do
   alias Macaw.Data.Derived.Engine
   alias Macaw.Data.Source.{Finish, Request}
   alias Macaw.Live.{Manager, Owners}
-  alias Macaw.Live.Manager.Reader, as: Read
+  alias Macaw.Live.Manager.Read
+  alias Macaw.Live.Manager.Reader
 
   @doc """
   A reader's name (spec/03 §1): the cell's instance and the slot, `"<instance>/<slot>"`.
@@ -431,14 +432,30 @@ defmodule Macaw.Live.Data do
       held.readers
       |> Map.get(cell, [])
       |> Enum.reduce({%{}, []}, fn reader, {deliveries, states} ->
-        {status, delivery} = outcome(page, held, reader, Map.get(last, reader.slot))
-        {:ok, state} = Macaw.Surface.drawn(status, delivery)
+        {state, value} = drawn(outcome(page, held, reader, Map.get(last, reader.slot)))
 
-        {if(delivery, do: Map.put(deliveries, reader.slot, delivery), else: deliveries),
+        {if(value, do: Map.put(deliveries, reader.slot, value), else: deliveries),
          [state | states]}
       end)
 
     %{deliveries: deliveries, drawn: Drawn.pick(states)}
+  end
+
+  # A slot's drawn state and what its cell is handed: a fresh read as its read drew it; a
+  # read kept from before (its window not held now) as it drew while its source is live,
+  # else by the status (`loading`, `down`, `stale`), as a kept delivery is; a delivery as
+  # `fetch/2` draws it.
+  defp drawn({:read, %Read{drawn: drawn} = read}), do: {drawn, read}
+  defp drawn({:live, %Read{drawn: drawn} = kept}), do: {drawn, kept}
+
+  defp drawn({status, %Read{} = kept}) do
+    {:ok, state} = Macaw.Surface.drawn(status, nil)
+    {state, kept}
+  end
+
+  defp drawn({status, delivery}) do
+    {:ok, state} = Macaw.Surface.drawn(status, delivery)
+    {state, delivery}
   end
 
   @doc false
@@ -483,6 +500,7 @@ defmodule Macaw.Live.Data do
 
   defp read_as(nil, last), do: {:loading, last}
   defp read_as({status, nil}, last), do: {status, last}
+  defp read_as({_status, %Read{} = read}, _last), do: {:read, read}
   defp read_as({status, delivery}, _last), do: {status, delivery}
 
   # A derived source's output the surface's engine holds, finished for the reader's request
@@ -533,7 +551,7 @@ defmodule Macaw.Live.Data do
         {:ok, %{key: key}} <- [Map.fetch(page.readers, name)],
         not MapSet.member?(page.pending, name),
         {_status, %Delivery{} = delivery} <- [Map.get(page.reads, name)],
-        {:ok, index, _status} <- [Read.index(live, key)],
+        {:ok, index, _status} <- [Reader.index(live, key)],
         reduce: {%{}, %{}} do
       {deliveries, schemas} ->
         {Map.put(deliveries, source, delivery), Map.put(schemas, source, index.schema)}
@@ -660,7 +678,7 @@ defmodule Macaw.Live.Data do
         cond do
           Map.has_key?(page.refused, name) -> Map.fetch!(page.refused, name)
           MapSet.member?(page.pending, name) -> :loading
-          true -> Read.status(live, key)
+          true -> Reader.status(live, key)
         end
 
       Map.update(acc, source, %{name => status}, &Map.put(&1, name, status))

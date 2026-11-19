@@ -277,29 +277,42 @@ defmodule Macaw.Live.Test.Moves do
     cells = for i <- 1..readers, do: Host.cell_pid(view, "#{s}-r#{i}")
     page = Host.ask(view, &:erts_debug.size(Macaw.Live.Page.get(&1)))
 
+    held = Enum.map(cells, &Map.fetch!(:sys.get_state(&1).held.deliveries, "cells"))
+
     %{
       page: page,
       cells: Enum.map(cells, &:erts_debug.flat_size(:sys.get_state(&1))),
       binaries: %{page: binaries(view.pid), cells: Enum.map(cells, &binaries/1)},
-      held: Enum.map(cells, &Map.fetch!(:sys.get_state(&1).held.deliveries, "cells"))
+      held: held,
+      chunks: chunk_binaries(hd(held))
     }
   end
 
-  defp binaries(pid) do
+  # The binaries the manager's published chunks are, as a reader of its table holds them:
+  # those a process reading the window references and didn't before (spec/03 §2.2).
+  def chunk_binaries(%Macaw.Live.Manager.Read{} = read) do
+    me = self()
+
+    {:ok, pid} =
+      Task.start_link(fn ->
+        before = binaries(self())
+        {:ok, delivery} = Macaw.Live.Manager.Read.resolve(read)
+        send(me, {:chunks, self(), binaries(self()) -- before})
+        # Holding the delivery until the measure is taken.
+        receive do: (:stop -> delivery)
+      end)
+
+    receive do
+      {:chunks, ^pid, chunks} ->
+        send(pid, :stop)
+        chunks
+    end
+  end
+
+  def binaries(pid) do
     true = :erlang.garbage_collect(pid)
     {:binary, list} = Process.info(pid, :binary)
     for({address, bytes, _refs} <- list, bytes > 64, do: {address, bytes}) |> Enum.uniq()
-  end
-
-  # The bytes a delivery's packed columns reference, each column's binary counted at the
-  # size of the binary it is a part of (`:binary.referenced_byte_size/1`).
-  def referenced(%Macaw.Data.Delivery{rows: table}) do
-    for {chunk, _first, _count} <- Macaw.Data.Table.chunks(table),
-        {_name, packed} <- chunk.columns,
-        column = elem(packed, 1),
-        is_binary(column),
-        reduce: 0,
-        do: (bytes -> bytes + :binary.referenced_byte_size(column))
   end
 
   # The words one table of the board of `rows` rows costs in a copy beyond a 500-row one's:

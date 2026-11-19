@@ -12,11 +12,16 @@ defmodule Macaw.Live.Page.Reads do
   #   readers keep what they held, and are no longer read.
   # - **A turn that crashes** leaves the page as it was: a fault is a value in a reader's
   #   status (`{:down, {:finish, faults}}`), so a crash is a bug.
+  # - **The page holds no rows** (macaw#108 "Readers hold no chunks"): a turn answers each
+  #   reader's read (`Macaw.Live.Manager.Read`: its status, drawn state and chunk signature),
+  #   the delivery dropped with the turn; what draws the cell reads it again. A surface's
+  #   derived engine reads its inputs in the page, so its readers' turns answer the
+  #   delivery itself (#78 makes derived sources managed).
   #
-  # The page's `reads` holds each reader's last `{status, delivery}`, `reading` the turns
+  # The page's `reads` holds each reader's last `{status, read}`, `reading` the turns
   # running by manager key. Every function takes and answers the page.
 
-  alias Macaw.Data.Delivery
+  alias Macaw.Data.{Delivery, Table}
   alias Macaw.Live.{Clock, Page}
   alias Macaw.Live.Manager.Reader, as: Read
 
@@ -94,15 +99,15 @@ defmodule Macaw.Live.Page.Reads do
     with {:ok, held} <- Map.fetch(page.surfaces, surface),
          %{reader: {_kind, _source, request}} = reader <-
            held.readers |> Map.get(cell, []) |> Enum.find(&(&1.slot == slot)) do
-      {request, Map.get(reader, :clamped, false)}
+      {request, Map.get(reader, :clamped, false), :read}
     else
       _engine_or_gone -> engine_ask(page, surface, cell)
     end
   end
 
-  # An engine's reader reads its source whole, at the page's now.
+  # An engine's reader reads its source whole, at the page's now, its delivery kept.
   defp engine_ask(page, _surface, :derived),
-    do: {%Macaw.Data.Source.Request{now: page.now}, false}
+    do: {%Macaw.Data.Source.Request{now: page.now}, false, :delivery}
 
   defp engine_ask(_page, _surface, _cell), do: nil
 
@@ -116,9 +121,9 @@ defmodule Macaw.Live.Page.Reads do
     {pid, ref} =
       spawn_monitor(fn ->
         reads =
-          Map.new(asks, fn {name, {request, clamped}} ->
+          Map.new(asks, fn {name, {request, clamped, kind}} ->
             {status, delivery} = Read.read(live, key, request)
-            {name, {status, clamp(delivery, clamped)}}
+            {name, {status, answer(kind, live, key, request, clamped, status, delivery)}}
           end)
 
         {:reductions, spent} = Process.info(self(), :reductions)
@@ -138,6 +143,18 @@ defmodule Macaw.Live.Page.Reads do
         {:down, :shutdown}
     end
   end
+
+  # What a turn answers of a reader's read: the read alone, or for an engine's reader the
+  # delivery; nothing for a window not held.
+  defp answer(_kind, _live, _key, _request, _clamped, _status, nil), do: nil
+  defp answer(:delivery, _live, _key, _request, clamped, _status, d), do: clamp(d, clamped)
+
+  # A table, as a manager's read answers, is held as its read; anything else (a delivery no
+  # chunks name) as itself.
+  defp answer(:read, live, key, request, clamped, status, %Delivery{rows: %Table{}} = d),
+    do: Macaw.Live.Manager.Read.of(live, key, request, clamped, status, clamp(d, clamped))
+
+  defp answer(:read, _live, _key, _request, clamped, _status, d), do: clamp(d, clamped)
 
   # A slot the ceiling cut says the runtime brought it within budget (spec/03 §10).
   defp clamp(%Delivery{served: served} = delivery, true),
@@ -214,6 +231,6 @@ defmodule Macaw.Live.Page.Reads do
 
   @doc false
   # A reader's last read, or `nil` for none.
-  @spec last(Page.t(), String.t()) :: {term(), Delivery.t() | nil} | nil
+  @spec last(Page.t(), String.t()) :: {term(), term()} | nil
   def last(page, name), do: Map.get(page.reads, name)
 end

@@ -220,7 +220,7 @@ defmodule Macaw.Live.PulseTest do
     assert {:down, {:derived, "both", _kind}} = status[["both"]]
     assert Engine.runs(engine.())[["total"]] == runs[["total"]] + 1
     both = page(view).surfaces[s].cells["both"]
-    assert length(Delivery.rows!(both.assigns.deliveries["rows"])) == 9
+    assert length(Delivery.rows!(delivered(both.assigns.deliveries["rows"]))) == 9
     assert both.assigns.drawn == :stale
     assert renders("#{s}-total") == 0
   end
@@ -261,7 +261,8 @@ defmodule Macaw.Live.PulseTest do
     assert flush(:fetched) == []
 
     # Each reader of the source finished for itself: the count's own budget.
-    {_status, delivery} = page(view).reads["#{s}-count_services/rows"]
+    {_status, read} = page(view).reads["#{s}-count_services/rows"]
+    delivery = delivered(read)
     assert Macaw.Data.Table.size(delivery.rows) == 53
 
     # A gap: an increment past the next fetches a snapshot; the readers keep their last

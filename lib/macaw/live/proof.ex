@@ -95,6 +95,41 @@ defmodule Macaw.Live.Proof do
   end
 
   @doc false
+  # A cell's assigns with each slot's read resolved from its manager's table (spec/03
+  # §2.2): the deliveries the page doesn't hold, read in the proof's process and dropped
+  # with it. `{:held, assigns}`, each slot the delivery its read names; `{:unheld,
+  # assigns}` when a window has moved since its read (its manager's current one rendered)
+  # or is no longer held (left out, the cell drawn `loading`).
+  @spec resolved(map()) :: {:held | :unheld, map()}
+  def resolved(%{deliveries: reads} = assigns) do
+    case Macaw.Live.Manager.Read.resolve_all(reads) do
+      {deliveries, true} ->
+        {:held, %{assigns | deliveries: deliveries}}
+
+      {deliveries, false} ->
+        drawn = if map_size(deliveries) < map_size(reads), do: :loading, else: assigns.drawn
+        {:unheld, %{assigns | deliveries: deliveries, drawn: drawn}}
+    end
+  end
+
+  def resolved(assigns), do: {:held, assigns}
+
+  @doc false
+  # A pure cell's proof over the page's assigns: its reads resolved (`resolved/1`) and its
+  # render, `placed`, or `{:unheld, placed}` for a render of other rows than its reads name,
+  # which no memo keeps under their key; the page's next read of the moved window proves
+  # it again.
+  @spec pure_thunk(module(), atom(), map()) :: (-> placed() | {:unheld, placed()})
+  def pure_thunk(module, kind, assigns) do
+    fn ->
+      case resolved(assigns) do
+        {:held, resolved} -> render(module, kind, resolved)
+        {:unheld, resolved} -> {:unheld, render(module, kind, resolved)}
+      end
+    end
+  end
+
+  @doc false
   # `contained/4`'s work as a thunk, `{value, placed}`, for `many/2`.
   @spec contained_thunk(module(), atom(), map()) :: (-> {term(), placed()})
   def contained_thunk(module, kind, inputs) do

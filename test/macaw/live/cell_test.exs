@@ -330,7 +330,10 @@ defmodule Macaw.Live.CellTest do
     held = cell(view, other)
     assert held.run.inflight == 1
 
-    assert held.pending.deliveries["rows"] |> Macaw.Data.Delivery.rows!() |> length() ==
+    assert held.pending.deliveries["rows"]
+           |> delivered()
+           |> Macaw.Data.Delivery.rows!()
+           |> length() ==
              length(newest)
 
     # The page answers an event on another cell meanwhile.

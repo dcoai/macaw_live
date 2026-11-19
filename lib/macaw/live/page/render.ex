@@ -115,6 +115,7 @@ defmodule Macaw.Live.Page.Render do
       for spec <- untried,
           {:ok, key} <- [Map.fetch!(keys, spec.name)],
           {:ok, placed} <- [Map.fetch!(outcomes, spec.name)],
+          not match?({:unheld, _placed}, placed),
           do: Macaw.Live.Renders.put(live, key, placed)
 
       built =
@@ -168,7 +169,13 @@ defmodule Macaw.Live.Page.Render do
   # A pure cell's proof renders its assigns and answers what it rendered, never the assigns,
   # which the page holds; a contained cell's builds its value by render/3's path and renders
   # it, answering the value and what it rendered.
-  defp thunk(spec), do: fn -> Macaw.Live.Proof.render(spec.module, spec.kind, spec.assigns) end
+  # Its deliveries are reads the proof resolves from their managers' tables (spec/03 §2.2),
+  # so the rows are the proof's alone.
+  defp thunk(spec), do: Macaw.Live.Proof.pure_thunk(spec.module, spec.kind, spec.assigns)
+
+  # A render of a window moved or gone since its read (spec/03 §2.2): placed, never kept
+  # in the memo; the move's read, or the manager's restart, proves the cell again.
+  defp answered(spec, {:ok, {:unheld, placed}}), do: {:ok, spec.assigns, placed}
 
   defp answered(spec, {:ok, placed}), do: {:ok, spec.assigns, placed}
   defp answered(_spec, {:crashed, reason}), do: {:crashed, reason}

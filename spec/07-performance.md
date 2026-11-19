@@ -64,9 +64,9 @@ on the reference grid a move changing 3 items sends exactly 3 comprehension entr
 | Crossing | Bound |
 |---|---|
 | a 50,000-row, two-column table delivery, page to cell | **≤ 4,000 words** of flat size, and within 10% of a 500-row one's plus its extra chunks' references |
-| a read turn's answer, its readers' deliveries, into the page | independent of the rows held beyond its chunks' references (D-283) |
+| a read turn's answer, its readers' reads, into the page | independent of the rows beyond each read's chunk signature, never a chunk binary ([03 §2.2](03-live-data.md#live-data-hold)) |
 | the reference grid's value, cell to page, per change | **≤ 100,000 words** of flat size, independent of the bytes its segments hold |
-| one delivery pooled for N readers of a page ([03 §5](03-live-data.md#live-data-pool-page)) | **one set of binaries** in the page and every cell; each cell's words independent of N and of the rows beyond its chunks' references; the page's growth with the rows at most one table's chunk references per reader and four more, never the bytes (the per-reader copy is the read turn's answer's, one delivery a reader) |
+| one source's window read by N readers of a page ([03 §5](03-live-data.md#live-data-pool-page)) | **no chunk binary** referenced by the page or any cell once its turn is done, the manager's table holding them alone ([03 §2.2](03-live-data.md#live-data-hold)); each cell's words independent of N and growing with the rows by its read's chunk signature alone; the page's growth with the rows at most the host's own source table's chunk references and two read signatures a reader (its last read and its cell's entry), never the bytes |
 | a 50,000-item value of the reference grid, cell to page, per change | **≤ 1,350,000 words** and **≤ 6,000 reductions** of the cell's send (measured 1,221,322 and 3,993, about 9.5 ms): over the 2,500-item bound's share, a measurement reported, with no projection added |
 
 A component's value crosses once per change ([02 §4](02-contained-cells.md#live-cells-proof)); one whose crossing passes its share of §1's budget keeps its drawing as binaries, as the reference grid does. `macaw_frame`'s Frame is held to §1 through this runtime by its own gates ([macaw_frame 12](https://github.com/dcoai/macaw_frame/blob/main/spec/12-performance.md)), which is where a projection of the value for render would be proposed if the crossing broke it.
@@ -76,7 +76,7 @@ a 50,000-row delivery sent to a cell copies at most 4,000 words and within 10% o
 ```
 
 ```test:live-perf-boundary-pool
-one delivery pooled for one and for eight readers is one set of binaries held by the page and every cell, each referencing the delivery's bytes; a cell's words are the same for every reader count and grow with the rows by at most a table's chunk references; the page grows with the rows by at most a table's chunk references per reader and four more; a 50,000-item grid value crosses at most 1,350,000 words and 6,000 reductions
+one source's window read by one and by eight readers of a page leaves no chunk binary referenced by the page or any cell after their turns, the manager's table holding them alone; a cell's words are the same for every reader count and grow with the rows by at most its read's chunk signature; the page grows with the rows by at most the host's own source table's chunk references and two read signatures a reader; a 50,000-item grid value crosses at most 1,350,000 words and 6,000 reductions
 ```
 
 ## 6. Per-event work independent of the cell count {#live-perf-event-cost}
@@ -147,7 +147,9 @@ the test host encodes with Elixir's JSON, which info/1 reports; a sort of the 1,
 | the rows they answer | **at most two chunks' rows** (1,204) |
 | managers | **one**, for every page and window |
 
-Measured 2026-11-19, against the cross-page pools before it (one pool per request, three requests): reads **3 → 1** a poll, rows read **16,203 → 2 to 4**, the managers' (the pools') reductions **91,447–123,678 → 37,063–41,664**, the pages' **113,488–119,715 → 196,224–210,719**, and the node's whole **6.3–6.6 M → 19.7–30.4 M**. The node's grew: every reader whose window covers the changed open chunk reads its window again in its page's read turn and finishes it to its budget, thirty finishes of up to two hours of rows where the three pools finished once each. Finishing an ask once for every reader asking it is #76's. A page's process memory is unchanged at it (231,192 → 230,856 bytes, 53,192 → 52,705 binary bytes referenced), which #75 brings down.
+Measured 2026-11-19, against the cross-page pools before it (one pool per request, three requests): reads **3 → 1** a poll, rows read **16,203 → 2 to 4**, the managers' (the pools') reductions **91,447–123,678 → 37,063–41,664**, the pages' **113,488–119,715 → 196,224–210,719**, and the node's whole **6.3–6.6 M → 19.7–30.4 M**. The node's grew: every reader whose window covers the changed open chunk reads its window again in its page's read turn and finishes it to its budget, thirty finishes of up to two hours of rows where the three pools finished once each. Finishing an ask once for every reader asking it is #76's. A page's process memory is unchanged at it (231,192 → 230,856 bytes, 53,192 → 52,705 binary bytes referenced).
+
+With pages holding reads, not deliveries (macaw_live#75, [03 §2.2](03-live-data.md#live-data-hold)), measured 2026-11-19 against the managers before it: the binary bytes a page references **52,726–52,747 → 4,739–4,762**, none of them its managers' chunks (what remains is the host's own sources and the page's markup); a page's process memory **230,856–230,968 → 143,184–230,968 bytes**, its heap otherwise its state, readers and proved markup. The work moves: each proof (and contained cell) reads its window again from the table, so the node's reductions a poll **16.8–29.1 M → 34.6–46.2 M**, the pages' **190,172–198,992 → 172,130–185,095** and the managers' unchanged; a read finished once for every reader asking it (#76) takes that second read away.
 
 ```test:live-perf-managed-rule
 a polled 1,000,000-row time series read by 10 pages in 3 overlapping sliding windows costs one manager's reads a poll, its open chunk and later, not a read a window a page

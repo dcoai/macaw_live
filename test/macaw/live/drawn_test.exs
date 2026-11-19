@@ -76,7 +76,7 @@ defmodule Macaw.Live.DrawnTest do
     settle(view)
     cell = page(view).surfaces[s].cells["count_metrics"]
     assert cell.assigns.drawn == :down
-    assert length(Delivery.rows!(cell.assigns.deliveries["rows"])) == 4
+    assert length(Delivery.rows!(delivered(cell.assigns.deliveries["rows"]))) == 4
     Agent.update(switch, fn _ -> nil end)
     Manual.advance(clock, 2_000)
     settle(view)
@@ -248,7 +248,7 @@ defmodule Macaw.Live.DrawnTest do
              held.readers["finishes"]
 
     {2_000, _limit} = tallied(view, s, "finishes")
-    delivery = held.cells["finishes"].run.inputs.deliveries["rows"]
+    delivery = delivered(held.cells["finishes"].run.inputs.deliveries["rows"])
     assert delivery.served.reduced_by == :runtime
 
     for {_cell, readers} <- held.readers,

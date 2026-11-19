@@ -292,6 +292,16 @@ defmodule Macaw.Live.Test.Host do
   def page(view), do: ask(view, &Macaw.Live.Page.get/1)
 
   @doc false
+  # The delivery a cell's held read stands for, read again from its manager's table as the
+  # cell's proof or process reads it (spec/03 §2.2); a delivery is its own.
+  def delivered(%Macaw.Live.Manager.Read{} = read) do
+    {:ok, delivery} = Macaw.Live.Manager.Read.resolve(read)
+    delivery
+  end
+
+  def delivered(delivery), do: delivery
+
+  @doc false
   # The source managers the view's page reads of `source`, each `{pid, info}`.
   def managers(view, source) do
     for {{^source, _entry, _reads, _viewer}, %{pid: pid}} <- page(view).sources,

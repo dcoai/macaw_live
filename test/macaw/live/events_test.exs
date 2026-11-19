@@ -210,7 +210,7 @@ defmodule Macaw.Live.EventsTest do
     # The count, affected by all three, rendered once, in its proof.
     assert renders(["#{s}-count_metrics"]) == %{"#{s}-count_metrics" => 1}
 
-    assert page(view).surfaces[s].cells["count_metrics"].assigns.deliveries["rows"].served.params ==
+    assert delivered(page(view).surfaces[s].cells["count_metrics"].assigns.deliveries["rows"]).served.params ==
              %{"agg" => "max"}
   end
 

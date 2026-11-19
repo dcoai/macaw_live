@@ -26,6 +26,14 @@ defmodule Macaw.Live do
       # config/config.exs
       config :phoenix, :json_library, JSON
 
+  **A page holds no rows** (spec/03 §2.2): its readers' rows are their source managers'
+  tables', so an idle page's process is its state and its reads. LiveView hibernates a page
+  idle for its endpoint's `hibernate_after` (15,000 ms by default), which compacts its
+  heap; a host keeping many idle pages may lower it:
+
+      # config/config.exs
+      config :my_app, MyAppWeb.Endpoint, live_view: [hibernate_after: 5_000]
+
   This module also carries the host's calls on a mounted surface (spec/01 §6). Each takes
   a socket the runtime mounted; one it didn't is a wrong call.
   """

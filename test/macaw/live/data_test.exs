@@ -122,7 +122,7 @@ defmodule Macaw.Live.DataTest do
     settle(view)
     held = page(view).surfaces[s]
     assert [%{clamped: true, reader: {:source, "services", %{budget: 2}}}] = held.readers["tally"]
-    delivery = held.cells["tally"].run.inputs.deliveries["rows"]
+    delivery = delivered(held.cells["tally"].run.inputs.deliveries["rows"])
     assert delivery.served.reduced_by == :runtime
 
     # A slot bound to a state is delivered from it, never fetched.
@@ -339,7 +339,9 @@ defmodule Macaw.Live.DataTest do
   # The metrics count's rows and drawn state.
   defp metrics_rows(view, s) do
     cell = page(view).surfaces[s].cells["count_metrics"]
-    {length(Macaw.Data.Delivery.rows!(cell.assigns.deliveries["rows"])), cell.assigns.drawn}
+
+    {length(Macaw.Data.Delivery.rows!(delivered(cell.assigns.deliveries["rows"]))),
+     cell.assigns.drawn}
   end
 
   @tag verifies: ["spec/03-live-data.md#live-data-turns-rule"]

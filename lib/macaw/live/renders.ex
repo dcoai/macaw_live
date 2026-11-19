@@ -13,8 +13,9 @@ defmodule Macaw.Live.Renders do
 
   **The key** (`key/4`) is built by the runtime from the cell, never by hand: the
   component's module and kind, the viewer for a cell reading a source that isn't
-  viewer-independent, and its assigns, each delivery's table replaced by its chunk
-  identity: each chunk's `{id, version}` and the run of its rows the table reads, a
+  viewer-independent, and its assigns, each delivery's table (and each slot's read, by
+  the signature it was read with, spec/03 §2.2) replaced by its chunk identity: each
+  chunk's `{id, version}` and the run of its rows the table reads, a
   chunk's version being its content's digest (macaw_data spec/01 §1.1.3). A render is a
   pure function of its assigns (macaw_component spec/02 §7), so equal keys render equal
   markup, and any input that moves moves the key. A table with a chunk of no version
@@ -64,6 +65,15 @@ defmodule Macaw.Live.Renders do
       {:ok, identity} -> {:ok, %{delivery | rows: identity}}
       :none -> :none
     end
+  end
+
+  # A read (spec/03 §2.2) by its chunk signature, what the rows it resolves to are: two
+  # pages' reads of one window share a key whatever their requests' `now`. A chunk of no
+  # version names nothing.
+  defp delivered(%Macaw.Live.Manager.Read{signature: {chunks, _size, _sort, _served} = s}) do
+    if Enum.any?(chunks, &match?({_id, nil, _first, _count}, &1)),
+      do: :none,
+      else: {:ok, {:read, s}}
   end
 
   defp delivered(other), do: {:ok, other}

@@ -78,6 +78,20 @@ a reader reads published chunks without calling the manager: a manager suspended
 while a manager reads a 50,000-row source in a turn the page answers an event and info/1 at once; a push and the readers moved meanwhile are applied when it answers, and the read is made once; a read past timeout is killed, its readers without a delivery drawn loading, and the read is tried again; a crashing read leaves its manager and the page running; the published index is independent of the rows held
 ```
 
+### 2.2 Readers hold no chunks {#live-data-hold}
+
+**A source's rows are held once, in its manager's table** (dco-tek/macaw/macaw#108). No page, cell or proof keeps a chunk past the turn that reads it, so a page's memory is its readers' requests and reads, never their rows, and the BEAM's off-heap binaries (a slice of more than 64 bytes keeps its whole parent alive) are referenced by the table alone.
+
+- **A page holds reads, not deliveries.** Its read turn (§2.1) reads each reader's window from its manager's table and answers its **read** (`Macaw.Live.Manager.Read`): the manager and request it was read with, whether the ceiling clamped it (§10), the status it was read at, the slot's drawn state (`Macaw.Surface.drawn/2`, from the status and the delivery, §8), and its **chunk signature**, the chunks' ids, versions and runs with the window's row count and served facts. The delivery ends with the turn. A cell's entry hands each slot its read, so an unchanged window is an equal read, and change detection and the render memo compare reads, never rows.
+- **What draws a cell reads its window again,** from the table alone (`Macaw.Live.Manager.Read.resolve/1`): a pure cell's proof resolves its slots' reads in its own process before it renders ([01 §3.3](01-processes.md#live-proc-proof)), and a contained cell's process resolves its batch's before it folds them, then collects its heap, so it keeps only what its component's value keeps ([02 §5](02-contained-cells.md#live-cells-restart)). A window its manager no longer holds (restarted, its slots evicted) is drawn `loading` by a proof, and left for the next batch by a contained cell.
+- **Restart from current versions:** a contained cell restarted is handed its slots' reads, so it reads the windows its managers hold now, never a delivery from before its crash.
+- **A surface's derived engine** reads its inputs in the page, so its readers' turns answer their deliveries until derived sources are managed sources.
+- **Idle pages hibernate:** a LiveView's process is hibernated after `hibernate_after` ms without a message, the endpoint's `live_view: [hibernate_after: ms]` (15,000 by default), so an idle page's heap is compacted to what it holds.
+
+```test:live-data-hold-rule
+after their turns, no page, pure cell's proof or contained cell process references a chunk binary of its managers' tables, each holding its readers' reads; a cell's read is equal while its window is unchanged; a contained cell restarted reads its managers' current versions
+```
+
 ## 3. Pulses {#live-data-pulses}
 
 **A change reaches the cells in ranked pulses** ([macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)): a change marks its readers, a pulse comes after a debounce, each node runs at most once per pulse in rank order, and an unchanged result stops propagating. `Macaw.Live.Pulse` is the page's pulse as a value: the marks waiting, when the pulse is due, and its stages.
@@ -189,7 +203,7 @@ a notification by source name reaches every manager of that name, which reads it
 | `{:invalid, faults}` | `invalid` |
 | otherwise | `live` |
 
-- **The last delivery stays** in a pure cell's `deliveries` and a contained cell's value while a reader is `loading`, `down` or `stale`, so a component draws its last data with its notice.
+- **The last read stays** in a pure cell's `deliveries` and a contained cell's value while a reader is `loading`, `down` or `stale`, so a component draws its last data with its notice; a read kept from before draws as it did while its source is `:live` and its window is not held now (§2.2).
 - **A change of drawn state alone is a change** of the cell's render assigns: it is proved and sent, and nothing else is.
 - **`crashed`** is the cell's own, from its process or its proof ([01 §3.3](01-processes.md#live-proc-proof), [02 §5](02-contained-cells.md#live-cells-restart)), and outranks every other.
 

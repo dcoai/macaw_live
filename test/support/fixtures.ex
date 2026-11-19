@@ -426,6 +426,18 @@ defmodule Macaw.Live.Test.Fixtures do
   # The reference grid whose segments each hold 400 more bytes (spec/07 §5).
   def surface(:grid_padded, name), do: board(name, "test.grid", %{"pad" => 400})
 
+  # The board read by a pure count and a contained cell keeping nothing of its rows, and a
+  # pushing source by a contained tally keeping them (spec/03 §2.2).
+  def surface(:held, name) do
+    Surface.build!(name,
+      cells: [
+        {"test.count", name: "count", source: "board", settings: %{"label" => "Board"}},
+        {"test.counting", name: "counting", source: "board"},
+        {"test.tally", name: "tally", source: "services"}
+      ]
+    )
+  end
+
   # A contained component keeping its drawing as binaries, their size bound to a state.
   def surface(:pieces, name) do
     Surface.build!(name,
