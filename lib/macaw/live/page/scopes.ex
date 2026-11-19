@@ -379,45 +379,40 @@ defmodule Macaw.Live.Page.Scopes do
   # so the visit judges it (a refused value its fault to report) and applies it in arrival
   # order. The page's copy is the visit's last publication, which another page's newer
   # write still on its way leaves stale, so a local diff would lose this write. An event
-  # that sets no :session name never crosses processes.
-  @spec forward(Page.t(), String.t(), Macaw.Data.Event.t()) :: :ok
-  def forward(%Page{} = page, surface, event) do
-    scopes = written(Map.fetch!(page.surfaces, surface).state, event)
-    :ok = forward_session(page, surface, event, :session in scopes)
-    forward_page(page, surface, event, :page in scopes)
+  # that sets no :session name never crosses processes. `writes` are the event's
+  # (`Macaw.State.writes/2`, read once by the page), and `legal` the values the page read
+  # for them, carried so the owner judges a `values_from` write as the page would.
+  @spec forward(Page.t(), String.t(), Macaw.Data.Event.t(), list(), map()) :: :ok
+  def forward(%Page{} = page, surface, event, writes, legal) do
+    scopes = for {scope, _instance, _name} <- writes, uniq: true, do: scope
+    :ok = forward_session(page, surface, {event, legal}, :session in scopes)
+    forward_page(page, surface, {event, legal}, :page in scopes)
   end
 
   defp forward_session(
          %Page{scopes: %{visit: %{pid: pid, surfaces: surfaces}}},
          surface,
-         event,
+         {event, legal},
          true
        )
        when is_pid(pid) do
-    if surface in surfaces, do: Visit.apply(pid, surface, event), else: :ok
+    if surface in surfaces, do: Visit.apply(pid, surface, event, legal), else: :ok
   end
 
   defp forward_session(_page, _surface, _event, _writes?), do: :ok
 
   # A region's :page write, the page's to apply (spec/04 §5), sent whatever the value, as
   # a :session write is.
-  defp forward_page(%Page{scopes: %{page: %{pid: pid, mirror: mirror}}}, surface, event, true)
+  defp forward_page(
+         %Page{scopes: %{page: %{pid: pid, mirror: mirror}}},
+         surface,
+         {event, legal},
+         true
+       )
        when is_pid(pid),
-       do: Scopes.forward(pid, mirror.key, surface, event)
+       do: Scopes.forward(pid, mirror.key, surface, event, legal)
 
   defp forward_page(_page, _surface, _event, _writes?), do: :ok
-
-  # The scopes an event's actions write (macaw spec/03 §1.5), the core's answer
-  # (`Macaw.State.writes/2`), read by the event's cell and never from the state's fields.
-  # The standard writes, `selection` and `window`, aren't in it: both are `:surface`'s,
-  # never another process's (spec/04 §5). An event no cell of the surface declares writes
-  # nothing to forward; the page's own apply reports it.
-  defp written(state, event) do
-    case Macaw.State.writes(state, event) do
-      {:ok, writes} -> for {scope, _instance, _name} <- writes, uniq: true, do: scope
-      {:error, _faults} -> []
-    end
-  end
 
   @doc false
   # What an event changed on one surface carried to the scopes' other holders: a :page or
@@ -589,16 +584,16 @@ defmodule Macaw.Live.Page.Scopes do
 
   @doc false
   # A reader's :page write, forwarded from a region: applied with `scopes: [:page]` to the
-  # state it registered, put into the page's surfaces (each a pulse at once) and published
-  # to every reader, the sender among them; its faults change nothing and are kept for
-  # `info/1`.
-  @spec applied(Phoenix.LiveView.Socket.t(), term(), String.t(), Macaw.Data.Event.t()) ::
+  # state it registered, judged against the legal values the region read for it, put into
+  # the page's surfaces (each a pulse at once) and published to every reader, the sender
+  # among them; its faults change nothing and are kept for `info/1`.
+  @spec applied(Phoenix.LiveView.Socket.t(), term(), String.t(), Macaw.Data.Event.t(), map()) ::
           Phoenix.LiveView.Socket.t()
-  def applied(socket, key, surface, event) do
+  def applied(socket, key, surface, event, legal) do
     page = Page.get(socket)
 
     with %Scopes{edge: %Edge{key: ^key}} = owner <- page.scopes.owner,
-         {:ok, owner, values, publication} <- Scopes.apply(owner, surface, event) do
+         {:ok, owner, values, publication} <- Scopes.apply(owner, surface, event, legal) do
       :ok = published(page.scopes, publication)
       socket = Page.put(socket, %{page | scopes: %{page.scopes | owner: owner}})
       spread(socket, values, %{}, surface, Clock.now(Keyword.fetch!(page.config, :clock)))

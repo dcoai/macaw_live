@@ -112,7 +112,8 @@ defmodule Macaw.Live.Page do
           derived: MapSet.t(),
           sizes: %{String.t() => {number(), number()}},
           ratios: %{String.t() => number()},
-          font: number() | nil
+          font: number() | nil,
+          plain: MapSet.t(String.t())
         }
 
   @type t :: %__MODULE__{
@@ -389,9 +390,12 @@ defmodule Macaw.Live.Page do
   end
 
   # A region's `:page` write, forwarded to the page, which owns `:page` (spec/04 §5).
-  def handle_info({:macaw_live, :apply, {:page, _transport} = key, surface, event}, socket) do
+  def handle_info(
+        {:macaw_live, :apply, {:page, _transport} = key, surface, event, legal},
+        socket
+      ) do
     case get(socket) do
-      %__MODULE__{} -> {:halt, Scopes.applied(socket, key, surface, event)}
+      %__MODULE__{} -> {:halt, Scopes.applied(socket, key, surface, event, legal)}
       nil -> {:cont, socket}
     end
   end

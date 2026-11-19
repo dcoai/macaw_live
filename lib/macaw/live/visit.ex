@@ -92,11 +92,12 @@ defmodule Macaw.Live.Visit do
 
   @doc """
   A page's event sent to the visit, which applies it with `scopes: [:session]` to the
-  surface's state in arrival order: `:ok`, never waiting.
+  surface's state in arrival order: `:ok`, never waiting. `legal` is the legal values the
+  page read for it, as `Macaw.Live.Scopes.forward/5` takes them.
   """
-  @spec apply(pid(), String.t(), Macaw.Data.Event.t()) :: :ok
-  def apply(visit, surface, %Macaw.Data.Event{} = event) when is_pid(visit),
-    do: Scopes.forward(visit, :session, surface, event)
+  @spec apply(pid(), String.t(), Macaw.Data.Event.t(), map()) :: :ok
+  def apply(visit, surface, %Macaw.Data.Event{} = event, legal \\ %{}) when is_pid(visit),
+    do: Scopes.forward(visit, :session, surface, event, legal)
 
   @doc "A page leaves the visit: `:ok`, never waiting."
   @spec leave(pid(), pid()) :: :ok
@@ -150,8 +151,8 @@ defmodule Macaw.Live.Visit do
 
   # A page's event: applied to its surface's :session state in arrival order, put into
   # every other surface's, published and persisted; its faults change nothing.
-  def handle_info({:macaw_live, :apply, :session, surface, event}, state) do
-    case Scopes.apply(state.owner, surface, event) do
+  def handle_info({:macaw_live, :apply, :session, surface, event, legal}, state) do
+    case Scopes.apply(state.owner, surface, event, legal) do
       {:ok, owner, _values, nil} ->
         {:noreply, %{state | owner: owner}}
 

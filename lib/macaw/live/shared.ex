@@ -73,11 +73,15 @@ defmodule Macaw.Live.Shared do
 
   @doc """
   A viewer's event sent to the owner, which applies it with `scopes: [:shared]` in arrival
-  order: `:ok`, never waiting.
+  order: `:ok`, never waiting. `legal` is the current legal values of the `values_from`
+  states it writes, by name, as the viewer read them (`Macaw.Surface.legal/2`), and the
+  owner judges those writes against them (`Macaw.State.apply/3`'s `legal:`): `%{}` for an
+  event that writes none, and a `values_from` write sent without its values is refused.
   """
-  @spec apply(pid(), Macaw.Data.Event.t()) :: :ok
-  def apply(owner, %Macaw.Data.Event{} = event) when is_pid(owner) do
-    send(owner, {:macaw_live, :apply, event})
+  @spec apply(pid(), Macaw.Data.Event.t(), map()) :: :ok
+  def apply(owner, %Macaw.Data.Event{} = event, legal)
+      when is_pid(owner) and is_map(legal) do
+    send(owner, {:macaw_live, :apply, event, legal})
     :ok
   end
 
@@ -141,8 +145,8 @@ defmodule Macaw.Live.Shared do
 
   # An event of a viewer: applied to the `:shared` names in arrival order, and what
   # changed published; its faults change nothing and are kept for `info/1`.
-  def handle_info({:macaw_live, :apply, event}, state) do
-    case Macaw.State.apply(state.state, event, scopes: [:shared]) do
+  def handle_info({:macaw_live, :apply, event, legal}, state) do
+    case Macaw.State.apply(state.state, event, scopes: [:shared], legal: legal) do
       {:ok, held, []} ->
         {:noreply, %{state | state: held}}
 

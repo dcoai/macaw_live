@@ -161,3 +161,33 @@ defmodule Macaw.Live.Test.Answer do
   @impl true
   def unsubscribe(%__MODULE__{}, _ref), do: :ok
 end
+
+defmodule Macaw.Live.Test.Hosts do
+  @moduledoc false
+  # A source whose `host` field declares the values it takes, so the current legal values
+  # of a state reading it (`values_from`, macaw spec/07 §2.2) are its description's,
+  # read with no fetch: a lookup that does its work in the caller's process, which a
+  # counted run can count (`Macaw.Live.Test.Work`).
+  @behaviour Macaw.Data.Source
+
+  alias Macaw.Data.{Delivery, Schema}
+  alias Macaw.Data.Source.Description
+
+  defstruct []
+
+  @schema Schema.new!(%{
+            "t" => %{type: :time},
+            "host" => %{type: :category, identity: true, values: ["a", "b", "c"]}
+          })
+
+  @impl true
+  def describe(%__MODULE__{}, _context), do: Description.new(schema: @schema)
+
+  @impl true
+  def fetch(%__MODULE__{}, _request) do
+    Delivery.new([],
+      types: %{"t" => :time, "host" => :category},
+      schema: Schema.version(@schema)
+    )
+  end
+end

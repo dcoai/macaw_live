@@ -412,8 +412,12 @@ defmodule Macaw.Live.RegionTest do
   # changing the export the region mirrors, 6,600, the in-process mirror's put and pulse
   # (echo) and the one publication among them; and the region's landing of it, its
   # mirror's put, its pulse, its labels' updates and its contained cell's batch, 8,750,
-  # one `:sys.get_state/1` round trip included.
-  @internal_event 2_500
+  # one `:sys.get_state/1` round trip included. Measured again 2026-11-23 over #74's
+  # managers and macaw 1cc6d83: the internal event 1,991. Its state declares no
+  # `values_from`, so after the first event the page asks `Macaw.Surface.legal/3` nothing
+  # for it (spec/01 §5.2); asking it every event cost about 300 more (2,282), which this
+  # bound refuses.
+  @internal_event 2_200
   @export_event 9_000
   @landing 12_000
 

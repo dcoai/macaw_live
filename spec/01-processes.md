@@ -269,7 +269,7 @@ a contained cell, a turn and a proof each crashing leave the page and every othe
 
 | Field | Holds |
 |---|---|
-| `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns and what they rendered, its pending inputs, its process and restarts |
+| `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns and what they rendered, its pending inputs, its process and restarts; and `plain`, the written names it has learned declare no `values_from` (§5.2) |
 | `sources` | each source manager the page's readers subscribe to, by key, with the page's readers of it ([03 §2](03-live-data.md#live-data-monitor)) |
 | `readers` | each managed reader: its cell and slot, its manager's key, its window and budget ([03 §1](03-live-data.md#live-data-readers)) |
 | `reads` | each managed reader's last read of its window: its status and its read, never its rows ([03 §2.2](03-live-data.md#live-data-hold)); a derived engine's reader, its delivery |
@@ -334,6 +334,22 @@ event_budget: is judged with mount's other keys: a value neither a keyword list 
 
 ```test:live-proc-budget-cost
 a spend costs constant reductions whatever the events before it, gated with Work.gate; the page's handling of a client event admitted under the budget, and of one dropped past it, each costs its pinned reductions on the handler's path
+```
+
+### 5.2 Legal values from the data {#live-proc-event-legal}
+
+**A state whose values come from the data is written against the values the data holds now** ([macaw 03 §1.7.1](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-values-from), [macaw 07 §2.2](https://github.com/dcoai/macaw/blob/main/spec/07-documents.md#documents-request-check)). `Macaw.State.apply/3` refuses a change to a `values_from` state with no current legal values given, `{:unchecked, :values_from}`, so step 3 reads them first:
+
+- **Only the states the event writes are read.** The page asks the core which states the event's actions write (`Macaw.State.writes/2`) and reads the values of those that declare `values_from` with `Macaw.Surface.legal/3` and those `names:` (macaw#456), reading no field of macaw's validated surface itself: each affected `"source.field"` is one lookup through the host's source with the page's viewer, its declared values when its schema has them, else the distinct values of one bounded fetch. A state the event doesn't write costs nothing, however many the surface declares, and an event that writes none reads nothing. A written state that declares no `values_from` is asked once: `legal/3` answers no entry for it, which the surface's validation fixed, so the page keeps it among the surface's `plain` names (§4) and never asks for it again, and an event writing only such states makes no call.
+- **The write is judged against them,** `apply/3` with `legal:`: a value the data holds is applied, and one it doesn't is refused, `{:not_allowed, value}` at `[:state, name]`, nothing applied. A source that can't answer refuses the event with its fault at `[:state, name, :values_from]`.
+- **They travel with the event** to the owner of each scope the page doesn't hold, which judges its writes against them: `Macaw.Live.Shared.apply/3` to the `:shared` owner, `Macaw.Live.Visit.apply/4` to the visit, `Macaw.Live.Scopes.forward/5` from a region to the page ([04 §4, §5](04-cross-process.md#live-edges-scopes)). An owner reads no source of its own.
+
+```test:live-proc-event-legal-rule
+connected, a live write of a value a values_from state's data holds is applied and one it doesn't hold is refused with {:not_allowed, value}, on the page's own state and on a :session state the visit applies; only the written states' sources are read
+```
+
+```test:live-proc-event-legal-cost
+an event writing one values_from state costs one lookup of its source: the read counts the same within 2 % whether or not the surface declares four more values_from states, over four other sources, that the event doesn't write, and the handler's reductions are pinned
 ```
 
 ## 6. The host's calls {#live-proc-api}

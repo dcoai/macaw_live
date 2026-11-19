@@ -42,6 +42,7 @@ defmodule Macaw.Live.Test.Fixtures do
 
     %{
       "happenings" => {%Macaw.Live.Test.Events{}, nil},
+      "hosts" => {%Macaw.Live.Test.Hosts{}, nil},
       "sorted" => {%Macaw.Live.Test.Events{}, nil},
       "services" =>
         {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
@@ -275,6 +276,16 @@ defmodule Macaw.Live.Test.Fixtures do
       ]
     )
   end
+
+  # States whose legal values come from the data (`values_from`, macaw spec/07 §2.2), each
+  # set by a picker from its event's `v`: `host` the surface's, from the services' hosts
+  # (a fetch: b, c, a), `menu` the visit's from the same, and `kind` from the hosts
+  # source's declared values (a, b, c, no fetch); and four the pickers never write, each
+  # over another source, which an event must not read.
+  def surface(:legal, name), do: legal(name, true)
+
+  # `:legal` without the four states no picker writes.
+  def surface(:legal_alone, name), do: legal(name, false)
 
   # Components that raise, throw, loop and grow their heap in render, beside one that draws.
   def surface(:crash, name) do
@@ -550,6 +561,36 @@ defmodule Macaw.Live.Test.Fixtures do
       end
 
     {surface, env}
+  end
+
+  defp legal(name, others?) do
+    written = [
+      {"kind", "hosts.host", :surface},
+      {"host", "services.host", :surface},
+      {"menu", "services.host", :session}
+    ]
+
+    unwritten =
+      if others?,
+        do:
+          for(
+            source <- ~w(events metrics plain shared),
+            do: {"of_#{source}", "#{source}.host", :surface}
+          ),
+        else: []
+
+    Surface.build!(name,
+      state:
+        Map.new(written ++ unwritten, fn {state, from, scope} ->
+          {state, %{type: :category, values_from: from, scope: scope}}
+        end),
+      cells:
+        for {state, _from, _scope} <- written do
+          {"test.label",
+           name: "picker_#{state}",
+           actions: [%{on: "pick", set: state, value: {:event, [:value, "v"]}}]}
+        end
+    )
   end
 
   def styled(name, live) do

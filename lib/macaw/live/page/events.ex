@@ -10,7 +10,7 @@ defmodule Macaw.Live.Page.Events do
   # persisted in it.
 
   alias Macaw.Live.{Page, Pulse}
-  alias Macaw.Live.Page.{Contained, Edges, Mirrors, Scopes}
+  alias Macaw.Live.Page.{Contained, Edges, Legal, Mirrors, Scopes}
 
   # The scopes the page's `persistence:` carries: `:session` and `:viewer` state go through
   # their own carriers, the visit's and the viewer's (spec/04 §5), never into a URL.
@@ -231,29 +231,44 @@ defmodule Macaw.Live.Page.Events do
 
     # The scopes this process holds (spec/04 §5): a :shared state is its owner's (§4) and
     # a :session state the visit's, the event sent to each, applied in its arrival order
-    # and carried back as an edge, so no page applies their writes itself.
-    case Macaw.State.apply(held.state, event, scopes: Macaw.Live.Scopes.held(Edges.role(page))) do
-      {:ok, _state, []} ->
-        :ok = Mirrors.forward(page, surface, event)
-        :ok = Scopes.forward(page, surface, event)
-        {:ok, navigated(socket, held, event)}
+    # and carried back as an edge, so no page applies their writes itself. The legal
+    # values of the `values_from` states it writes are read first, for those states
+    # alone, and travel with it, so each owner judges its writes against them.
+    writes = Legal.writes(held.state, event)
 
-      {:ok, state, changed} ->
-        :ok = Mirrors.forward(page, surface, event)
-        :ok = Scopes.forward(page, surface, event)
-        held = %{held | state: state}
-        socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+    with {:ok, legal, held} <- Legal.read(held, writes, now),
+         {:ok, state, changed} <-
+           Macaw.State.apply(held.state, event,
+             scopes: Macaw.Live.Scopes.held(Edges.role(page)),
+             legal: legal
+           ) do
+      :ok = Mirrors.forward(page, surface, event, legal)
+      :ok = Scopes.forward(page, surface, event, writes, legal)
 
-        {:ok,
-         socket
-         |> persisted(surface, held)
-         |> Scopes.changed(surface, changed, now)
-         |> Pulse.event(surface, changed, now)
-         |> navigated(held, event)}
+      case changed do
+        [] ->
+          {:ok, socket |> learned(page, surface, held) |> navigated(held, event)}
 
-      {:error, faults} ->
-        {:error, faults}
+        changed ->
+          held = %{held | state: state}
+          socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+
+          {:ok,
+           socket
+           |> persisted(surface, held)
+           |> Scopes.changed(surface, changed, now)
+           |> Pulse.event(surface, changed, now)
+           |> navigated(held, event)}
+      end
     end
+  end
+
+  # An event that changed nothing keeps what its legal read learned of its surface's
+  # `plain` names (`Macaw.Live.Page.Legal.read/3`), the page put back only when it moved.
+  defp learned(socket, page, surface, held) do
+    if Map.fetch!(page.surfaces, surface).plain == held.plain,
+      do: socket,
+      else: Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
   end
 
   # The event's navigation steps (spec/01 §5 step 7, §9), after its state's changes are

@@ -42,6 +42,7 @@ defmodule Macaw.Live.Page.Mount do
         sizes: %{},
         ratios: %{},
         font: nil,
+        plain: MapSet.new(),
         containers: Keyword.get(env, :containers, %{}),
         closed: false
       }
@@ -77,6 +78,7 @@ defmodule Macaw.Live.Page.Mount do
       sizes: %{},
       ratios: %{},
       font: nil,
+      plain: MapSet.new(),
       containers: Keyword.get(env, :containers, %{}),
       closed: true
     }

@@ -219,7 +219,7 @@ defmodule Macaw.Live.VisitTest do
     pick(a, s, "filter", "errors")
     pick(a, s, "unit", "imperial")
     pick(a, s, "menu", "open")
-    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^s, event}}
+    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^s, event, %{}}}
     assert event.instance == "#{s}-picker_menu"
     until(fn -> values(a, s)["menu"] == "open" end)
     assert values(a, s)["note"] == "n1"
@@ -249,8 +249,8 @@ defmodule Macaw.Live.VisitTest do
 
     # Both writes reach the visit, B's first: A's choice is never decided by its local
     # copy, which the newer value in flight has made stale.
-    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^two, _event}}
-    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^one, _event}}
+    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^two, _event, %{}}}
+    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^one, _event, %{}}}
     :erlang.trace(visit, false, [:receive])
     :ok = :sys.resume(visit)
     {:ok, info} = Visit.info(visit)

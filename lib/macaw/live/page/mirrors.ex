@@ -83,11 +83,12 @@ defmodule Macaw.Live.Page.Mirrors do
     do: %{page | mirrors: Map.put(page.mirrors, entry.mirror.key, entry)}
 
   @doc false
-  # A viewer's event, applied to its own scopes, sent to its surface's owner (spec/04 §4).
-  @spec forward(Page.t(), String.t(), Macaw.Data.Event.t()) :: :ok
-  def forward(page, surface, event) do
+  # A viewer's event, applied to its own scopes, sent to its surface's owner with the
+  # legal values the page read for it (spec/04 §4).
+  @spec forward(Page.t(), String.t(), Macaw.Data.Event.t(), map()) :: :ok
+  def forward(page, surface, event, legal) do
     case entry(page, surface) do
-      {_key, %{pid: pid}} when is_pid(pid) -> Shared.apply(pid, event)
+      {_key, %{pid: pid}} when is_pid(pid) -> Shared.apply(pid, event, legal)
       _none -> :ok
     end
   end

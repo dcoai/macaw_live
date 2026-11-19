@@ -64,11 +64,13 @@ defmodule Macaw.Live.MixProject do
       # and Graph.sharing/2 with the `:page` fan-out in Pulse.apply/4 (macaw#416, #426,
       # macaw_live#62), the pulse learning what ran from the engine (macaw#433), and
       # `Macaw.Surface.Reader`, the reader fetch/2, legal/2 and check/3 read a source manager
-      # through (macaw#443, for macaw_live#74; main at d969343, with its live table's row
-      # range and keyed rows, macaw#434, #440); Hex `~>` then.
+      # through (macaw#443, for macaw_live#74, with its live table's row range and keyed
+      # rows, macaw#434, #440), legal/3 reading only the named states (macaw#456, #458,
+      # macaw_live#82) and the declared view controls (macaw#460; main at 1cc6d83); Hex `~>`
+      # then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "d969343b0b86cf43891297d92fa130699f7acc8e"},
+       ref: "1cc6d83f79038b3037192d051a16022d26e8e752"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).

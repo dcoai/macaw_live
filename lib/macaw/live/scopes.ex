@@ -181,17 +181,19 @@ defmodule Macaw.Live.Scopes do
 
   @doc """
   A reader's event, forwarded to the owner, applied to the scope's states of the surface
-  it came from (`Macaw.State.apply/3` with `scopes: [scope]`): `{:ok, owner, changed,
+  it came from (`Macaw.State.apply/3` with `scopes: [scope]` and `legal:`, the legal values
+  of the `values_from` states it writes, `%{}` by default): `{:ok, owner, changed,
   publication}`, `changed` the values that changed by name, put into every other
   registered state and published (`nil` when nothing changed); or `{:error, faults}`, the
   event's faults with nothing changed, `{[:surface], {:not_joined, surface}}` for a
   surface never registered.
   """
-  @spec apply(t(), String.t(), Macaw.Data.Event.t()) ::
+  @spec apply(t(), String.t(), Macaw.Data.Event.t(), map()) ::
           {:ok, t(), map(), Edge.publication() | nil} | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def apply(%__MODULE__{} = owner, surface, %Macaw.Data.Event{} = event) do
+  def apply(%__MODULE__{} = owner, surface, %Macaw.Data.Event{} = event, legal \\ %{}) do
     with {:ok, state} <- registered(owner, surface),
-         {:ok, state, changed} <- Macaw.State.apply(state, event, scopes: [owner.scope]) do
+         {:ok, state, changed} <-
+           Macaw.State.apply(state, event, scopes: [owner.scope], legal: legal) do
       values = Map.take(Macaw.State.values(state), changed)
       owner = %{owner | states: Map.put(owner.states, surface, state)}
       {owner, publication} = put(owner, values, surface)
@@ -313,11 +315,15 @@ defmodule Macaw.Live.Scopes do
   A reader's event sent to the owner of a scope it doesn't hold, which applies it with
   `scopes: [scope]` and publishes what changed: `:ok`, never waiting. A region forwards a
   `:page` write to the page with the key `{:page, transport_pid}`; the page forwards a
-  `:session` write to the visit (`Macaw.Live.Visit.apply/3`).
+  `:session` write to the visit (`Macaw.Live.Visit.apply/4`). `legal` is the current legal
+  values of the `values_from` states the event writes, by name, as the sender read them
+  (`Macaw.Surface.legal/2`), which the owner judges those writes against (`apply/4`);
+  `%{}` by default, and a `values_from` write sent without its values is refused.
   """
-  @spec forward(pid(), term(), String.t(), Macaw.Data.Event.t()) :: :ok
-  def forward(owner, key, surface, %Macaw.Data.Event{} = event) when is_pid(owner) do
-    send(owner, {:macaw_live, :apply, key, surface, event})
+  @spec forward(pid(), term(), String.t(), Macaw.Data.Event.t(), map()) :: :ok
+  def forward(owner, key, surface, %Macaw.Data.Event{} = event, legal \\ %{})
+      when is_pid(owner) and is_map(legal) do
+    send(owner, {:macaw_live, :apply, key, surface, event, legal})
     :ok
   end
 
