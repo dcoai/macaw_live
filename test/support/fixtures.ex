@@ -95,6 +95,19 @@ defmodule Macaw.Live.Test.Fixtures do
   def surface({fixture, name}), do: surface(fixture, name)
   def surface(fixture), do: surface(fixture, Atom.to_string(fixture))
 
+  # A count of the time series (`Macaw.Live.Test.Series`) over the surface's window, and a
+  # picker setting it (spec/07 §11).
+  def surface(:series, name) do
+    Surface.build!(name,
+      cells: [
+        {"test.count", name: "count", source: "series", settings: %{"label" => "Series"}},
+        {"test.label",
+         name: "picker",
+         actions: [%{on: "pick", set: "window", value: {:event, [:value, "window"]}}]}
+      ]
+    )
+  end
+
   # A table sorted by a state, a label bound to another, a count whose request is bound to
   # a third, and a count bound to nothing.
   def surface(:status, name) do
@@ -471,14 +484,31 @@ defmodule Macaw.Live.Test.Fixtures do
     # A board of `n` items is named in the session, which a cookie carries, and built here.
     sources =
       case {Keyword.fetch(overrides, :board), Keyword.fetch(overrides, :answers)} do
-        {{:ok, n}, _answers} -> board_sources(n)
-        {:error, {:ok, answers}} -> answers(answers)
-        {:error, :error} -> sources(Keyword.take(overrides, @source_options))
+        # The time series of `rows:` rows (spec/07 §11).
+        _series when fixture == :series or elem(fixture, 0) == :series ->
+          %{
+            "series" =>
+              {%Macaw.Live.Test.Series{
+                 n: Keyword.get(overrides, :rows, 1_000_000),
+                 notify: overrides[:notify]
+               }, nil}
+          }
+
+        {{:ok, n}, _answers} ->
+          board_sources(n)
+
+        {:error, {:ok, answers}} ->
+          answers(answers)
+
+        {:error, :error} ->
+          sources(Keyword.take(overrides, @source_options))
       end
 
     env =
       [live: live, sources: sources, registry: registry(), ceiling: 1_000]
-      |> Keyword.merge(Keyword.drop(overrides, [:board, :answers | @source_options]))
+      |> Keyword.merge(
+        Keyword.drop(overrides, [:board, :answers, :rows, :window | @source_options])
+      )
       |> persistence()
 
     # An engine is built here: a session carries the overrides as data.
@@ -491,6 +521,20 @@ defmodule Macaw.Live.Test.Fixtures do
         {{nil, env}, {nil, _env}} -> {fixture_surface(fixture, live), env}
         {{n, env}, {nil, _env}} -> {counting(name(fixture), n), env}
         {{nil, _env}, {n, env}} -> {pooled(name(fixture), n), env}
+      end
+
+    # A series surface mounted at a window (`window:`), so its first read is that window's,
+    # not the whole series: the state the mount starts from, its window put.
+    env =
+      case Keyword.fetch(overrides, :window) do
+        {:ok, window} ->
+          {:ok, validated} = Surface.validate(surface, env[:registry], env[:sources])
+          {:ok, state} = Macaw.State.new(validated)
+          {:ok, state, _changed, []} = Macaw.State.put(state, %{"window" => window})
+          Keyword.put(env, :state, state)
+
+        :error ->
+          env
       end
 
     {surface, env}

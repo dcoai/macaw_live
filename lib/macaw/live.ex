@@ -661,8 +661,9 @@ defmodule Macaw.Live do
 
   @doc """
   Announces that a source's data changed (spec/03 §7), by the name the host maps it under
-  in its `sources:`, the one name a writer and a page share: every page of the supervisor
-  `live` reading that name refetches it, once for a burst within its debounce.
+  in its `sources:`, the one name a writer and a page share: every source manager of the
+  supervisor `live` of that name reads it again, once for a burst, and tells the pages
+  reading it.
 
       :ok = Macaw.Live.notify(MyApp.Macaw, "services")
 
@@ -693,7 +694,8 @@ defmodule Macaw.Live do
   The runtime's present state (spec/01 §6): per surface its state values, whether it is
   shown (a closed pane isn't, spec/01 §8), its last navigation step's faults (spec/01 §9),
   and per cell its drawn state, crash reason, process, restarts and last sequence; the
-  monitors' statuses by reader; the turn's state; the edges' sequences, and the values a
+  readers' statuses by source and reader (`sources`); the turns' state; the edges'
+  sequences, and the values a
   mirror dropped (spec/04 §1); and `json_library`, the module Phoenix encodes the wire
   with (`Phoenix.json_library/0`), `JSON` as spec/07 §10 recommends.
   """

@@ -142,7 +142,7 @@ floor       = 1,000,000 words     per_row = 4,096 words     max_heap = env's max
 ```
 
 - **Why these numbers.** visualize measured a 2,500-item interactive drawing at about 1,800 words an item (4.4 M words, D-216), and a transition holds the old value and the new one at once, so twice that, rounded up, is 4,096 words a row. The floor holds a value's fixed parts (a compiled design, its scales). The cap is visualize's board default (200 MB on a 64-bit host, D-146). A 2,500-row cell is limited to about 11.2 M words (90 MB); a cell at a 5,000-row ceiling with two slots reaches the cap.
-- **Shared binaries are not counted** (`include_shared_binaries: false`): the packed columns of a delivery are the page's and its pools', referenced by the cell, never its own growth.
+- **Shared binaries are not counted** (`include_shared_binaries: false`): the packed columns of a delivery are its source manager's, referenced by the cell, never its own growth.
 - **Set with `kill: true` and `error_logger: true`,** so the VM kills the cell when its heap passes the limit and logs why; the page reads `:killed` (§5).
 - **Recomputed when a budget moves** (a measured size, a bound setting a budget reads, [03 §10](03-live-data.md#live-data-budgets)). A raised limit is sent to the cell and set at once (`{:macaw_live, :limit, words}`); **a lowered one takes effect at the cell's next start**, so a cell that shrinks is never killed for what it legitimately held a moment before.
 - **A pure cell's proof** is limited by the same derivation over its slots ([01 §3.3](01-processes.md#live-proc-proof)).

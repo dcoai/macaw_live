@@ -185,6 +185,122 @@ defmodule Macaw.Live.Test.Scenarios do
     end
   end
 
+  @doc false
+  # spec/07 §11: a `rows:`-row polled time series (`Macaw.Live.Test.Series`, 1,000,000 by
+  # default) read by `pages:` pages in three overlapping sliding windows (the last hour,
+  # two hours and an hour and a half), each its own surface, connected and settled; then
+  # `polls:` polls of the clock's `tick:`, each measured: the source's reads (`calls`) and
+  # the rows they answered, the reductions of the pages, the managers and the whole node,
+  # and after the last each page's process memory and the binary bytes it references.
+  def managed_series(context, opts \\ []) do
+    pages = Keyword.get(opts, :pages, 10)
+    polls = Keyword.get(opts, :polls, 3)
+    rows = Keyword.get(opts, :rows, 1_000_000)
+    windows = [%{last: 3_600}, %{last: 7_200}, %{last: 5_400}]
+    me = self()
+    run = System.unique_integer([:positive])
+
+    views =
+      for p <- 1..pages do
+        surfaces = for i <- 1..length(windows), do: "ms#{run}p#{p}w#{i}"
+
+        mounts =
+          for {s, w} <- Enum.zip(surfaces, windows),
+              do: {{:series, s}, [notify: me, rows: rows, debounce: 0, window: w]}
+
+        {:ok, view, _html} = Macaw.Live.Test.Host.visit(context, mounts)
+        Macaw.Live.Test.Host.settle(view)
+        view
+      end
+
+    Enum.each(views, &Macaw.Live.Test.Host.settle/1)
+    _ = series_reads()
+
+    measured =
+      for _poll <- 1..polls do
+        managers = managers(views)
+        pids = Enum.map(views, & &1.pid) ++ managers
+        before = Map.new(pids, &{&1, reductions(&1)})
+        {node0, _} = :erlang.statistics(:reductions)
+        Manual.advance(context.clock, 1_000)
+        Enum.each(views, &Macaw.Live.Test.Host.settle/1)
+        {node1, _} = :erlang.statistics(:reductions)
+        reads = series_reads()
+        spent = fn group -> group |> Enum.map(&(reductions(&1) - before[&1])) |> Enum.sum() end
+
+        %{
+          calls: length(reads),
+          rows: Enum.sum(reads),
+          reductions: %{
+            pages: spent.(Enum.map(views, & &1.pid)),
+            managers: spent.(managers),
+            node: node1 - node0
+          }
+        }
+      end
+
+    memory =
+      for view <- views do
+        :erlang.garbage_collect(view.pid)
+        {:memory, bytes} = Process.info(view.pid, :memory)
+        {:binary, binaries} = Process.info(view.pid, :binary)
+        %{memory: bytes, binary: binaries |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
+      end
+
+    %{polls: measured, memory: memory, managers: length(managers(views))}
+  end
+
+  # The source managers the pages read, each once; none before managers ran pages' reads.
+  defp managers(views) do
+    views
+    |> Enum.flat_map(fn view ->
+      case Macaw.Live.Test.Host.page(view) do
+        %{sources: sources} -> Enum.map(sources, fn {_key, %{pid: pid}} -> pid end)
+        _monitors -> []
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp reductions(pid) do
+    case Process.info(pid, :reductions) do
+      {:reductions, n} -> n
+      nil -> 0
+    end
+  end
+
+  # The time series' reads since the last call, the rows each answered.
+  defp series_reads do
+    receive do
+      {:series, rows, _window} -> [rows | series_reads()]
+    after
+      0 -> []
+    end
+  end
+
+  defmodule ManagedSeries do
+    @moduledoc false
+    @behaviour Macaw.Live.Bench
+    alias Macaw.Live.Test.Scenarios
+
+    @impl true
+    def name, do: "07 §11 a 1,000,000-row polled series, 10 pages, 3 windows, a poll"
+    @impl true
+    def setup, do: Scenarios.context()
+
+    @impl true
+    def measure(context) do
+      m = Scenarios.managed_series(context, pages: 10, polls: 1)
+      [poll] = m.polls
+      page = Enum.max_by(m.memory, & &1.memory)
+
+      %{
+        reductions: Map.merge(poll.reductions, %{calls: poll.calls, rows: poll.rows}),
+        flat: %{page_memory_bytes: page.memory, page_binary_bytes: page.binary}
+      }
+    end
+  end
+
   defmodule Idle do
     @moduledoc false
     @behaviour Macaw.Live.Bench

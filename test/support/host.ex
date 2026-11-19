@@ -17,8 +17,10 @@ defmodule Macaw.Live.Test.Host do
   # `setup :start_live` — a supervisor of the test's own and a manual clock.
   def start_live(_context) do
     live = :"Elixir.Macaw.Live.Test.Host.L#{System.unique_integer([:positive])}"
+    # The clock first, so it stops last: the source managers outlive the test's pages and
+    # arm their linger on it as the pages end.
+    clock = start_supervised!({Manual, at: Fixtures.now()}, id: {:clock, live})
     start_supervised!({Macaw.Live.Supervisor, name: live}, id: live)
-    {:ok, clock} = Manual.start_link(at: Fixtures.now())
     %{live: live, clock: clock}
   end
 
@@ -92,7 +94,19 @@ defmodule Macaw.Live.Test.Host do
   # a turn running beside a loaded suite outlasted, and its spinning was half that load. A
   # process that never finishes is the test's timeout's to report.
   def settle(view) do
-    case ask(view, &busy(Macaw.Live.Page.get(&1))) do
+    # The page's own work asked in its process; its managers' asked from here, so a
+    # manager busy draining never holds the page in this helper's call.
+    # Its managers first, then the page: whatever an idle manager sent is in the page's
+    # mailbox ahead of the page's answer.
+    sources = ask(view, &Macaw.Live.Page.get(&1).sources)
+
+    busy =
+      case managers(sources) do
+        [] -> ask(view, &busy(Macaw.Live.Page.get(&1)))
+        managers -> managers
+      end
+
+    case busy do
       [] ->
         # Its updates to components are in its mailbox ahead of this round trip, and what
         # it pushed in the test client's ahead of the next: that client forwards a pushed
@@ -127,7 +141,15 @@ defmodule Macaw.Live.Test.Host do
   @doc false
   # The view's turns answered, with its contained cells left as they are.
   def settle_turns(view) do
-    case ask(view, &turns(Macaw.Live.Page.get(&1))) do
+    sources = ask(view, &Macaw.Live.Page.get(&1).sources)
+
+    busy =
+      case managers(sources) do
+        [] -> ask(view, &turns(Macaw.Live.Page.get(&1)))
+        managers -> managers
+      end
+
+    case busy do
       [] ->
         _ = :sys.get_state(view.pid)
         :ok
@@ -138,8 +160,8 @@ defmodule Macaw.Live.Test.Host do
     end
   end
 
-  # What the page waits on: each turn running, and each contained cell's process with a
-  # batch in flight.
+  # What the page waits on: each turn running, each contained cell's process with a batch
+  # in flight, and each source manager it reads with a turn running or work waiting.
   defp busy(page) do
     cells =
       for {_name, held} <- page.surfaces,
@@ -150,12 +172,26 @@ defmodule Macaw.Live.Test.Host do
     turns(page) ++ cells
   end
 
+  # Each manager the page reads that is busy: its turns, or itself while work waits.
+  defp managers(sources) do
+    for {_key, %{pid: pid}} <- sources,
+        {:ok, info} <- [Macaw.Live.Manager.info(pid, :infinity)],
+        busy <-
+          if(info.turns != [],
+            do: Enum.map(info.turns, &{:turn, &1}),
+            else: if(info.work, do: [{:manager, pid}], else: [])
+          ),
+        do: busy
+  end
+
   # Each turn running, and each turn's task of this page's still ending after the page took
   # its answer: its exit signals the page (the task's monitor of it goes), which costs the
   # page reductions once the test has moved on (the perf test's idle page, macaw_live#37).
   # Asked in the page's process, so `self()` is the page.
   defp turns(page) do
-    running = for {_key, turn} <- page.turn, do: {:turn, turn.pid}
+    running =
+      for({_key, turn} <- page.turn, do: {:turn, turn.pid}) ++
+        for {_key, turn} <- page.reading, do: {:turn, turn.pid}
 
     ending =
       case Keyword.fetch(page.config, :live) do
@@ -188,6 +224,12 @@ defmodule Macaw.Live.Test.Host do
     receive do
       {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
     end
+  end
+
+  # A manager's work taken: its info asked again, after the work in its mailbox.
+  defp finished({:manager, pid}) do
+    _ = Macaw.Live.Manager.info(pid, :infinity)
+    :ok
   end
 
   # A cell answered the batch in flight: a system message (`:sys`'s get_state, sent by hand
@@ -248,6 +290,34 @@ defmodule Macaw.Live.Test.Host do
   @doc false
   # The page the view holds.
   def page(view), do: ask(view, &Macaw.Live.Page.get/1)
+
+  @doc false
+  # The source managers the view's page reads of `source`, each `{pid, info}`.
+  def managers(view, source) do
+    for {{^source, _entry, _reads, _viewer}, %{pid: pid}} <- page(view).sources,
+        {:ok, info} <- [Macaw.Live.Manager.info(pid, :infinity)],
+        do: {pid, info}
+  end
+
+  @doc false
+  # A push to every manager the view's page reads of `source`, as the source sends one to
+  # each subscriber, each numbered after the last its holding is at (`gap` more), taken
+  # by the manager and its answer by the page before this returns.
+  def push(view, source, delivery, gap \\ 0) do
+    for {pid, info} <- managers(view, source) do
+      send(
+        pid,
+        Macaw.Data.Source.Push.increment_message(info.ref, info.position + 1 + gap, delivery)
+      )
+
+      # The push, then the work it asked, then this.
+      {:ok, _info} = Macaw.Live.Manager.info(pid, :infinity)
+      {:ok, _info} = Macaw.Live.Manager.info(pid, :infinity)
+    end
+
+    _ = :sys.get_state(view.pid)
+    :ok
+  end
 
   @doc false
   # Each cell's component id in the view's render: `%{instance => cid}`.

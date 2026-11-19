@@ -33,14 +33,14 @@ defmodule Macaw.Live.BenchTest do
   end
 
   defp harness do
-    # The scenarios of spec/07 §1, §2, §4, §5, §6, §7 and §10, each reporting what its section
+    # The scenarios of spec/07 §1, §2, §4, §5, §6, §7, §10 and §11, each reporting what its section
     # bounds.
     scenarios = Bench.scenarios()
-    assert length(scenarios) == 10
+    assert length(scenarios) == 11
     results = Bench.run(scenarios, runs: 1)
     names = Enum.map(results, & &1.name)
 
-    for section <- ["07 §1", "07 §2", "07 §4", "07 §5", "07 §6", "07 §7", "07 §10"],
+    for section <- ["07 §1", "07 §2", "07 §4", "07 §5", "07 §6", "07 §7", "07 §10", "07 §11"],
         do: assert(Enum.any?(names, &(&1 =~ section)))
 
     for result <- results do
@@ -54,7 +54,11 @@ defmodule Macaw.Live.BenchTest do
         result.name =~ ~r/§2|§6/,
         do: assert(Map.has_key?(result.reductions, :page) and result.bytes.max > 0)
 
-    assert Enum.all?(moves, &(Map.keys(&1.reductions) |> Enum.sort() == [:cell, :page, :turn]))
+    assert Enum.all?(
+             moves,
+             &(Map.keys(&1.reductions) |> Enum.sort() == [:cell, :manager, :page, :turn])
+           )
+
     assert Enum.all?(moves, &(&1.bytes.max > 0 and Map.has_key?(&1.flat, :value)))
     report = Bench.format(results)
     for name <- names, do: assert(report =~ name)

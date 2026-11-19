@@ -6,15 +6,15 @@
 |---|---|---|
 | `Macaw.Live` | the host's entry: mounting a surface or a page in a LiveView, the host's calls on a mounted one ([01](01-processes.md#live-proc-mount)) | `Visualize.Components.Board` (its mounting and `forward/2`), otherwise new |
 | `Macaw.Live.Supervisor` | the supervisor a host adds to its tree; everything the runtime starts lives under it ([01 §1](01-processes.md#live-proc-supervisor)) | `Visualize.Board.Supervisor` |
-| `Macaw.Live.Page` | the runtime's value a page process holds: its surfaces, their states, the monitors, the `Macaw.Data.Derived.Engine` value, mirrors and cells ([01 §4](01-processes.md#live-proc-tree)) | `Visualize.Board.Server` (its loop, not its state) |
+| `Macaw.Live.Page` | the runtime's value a page process holds: its surfaces, their states, its readers' subscriptions and last reads, the `Macaw.Data.Derived.Engine` value, mirrors and cells ([01 §4](01-processes.md#live-proc-tree)) | `Visualize.Board.Server` (its loop, not its state) |
 | `Macaw.Live.Surface`, `Macaw.Live.CellComponent` | the surface's function component and the per-cell LiveComponent ([01 §3](01-processes.md#live-proc-render)) | `Visualize.Components.Board`, `Visualize.Components.Board.Cell` |
 | `Macaw.Live.Proof` | rendering a cell's markup in a process of its own before the page renders it ([01 §3.3](01-processes.md#live-proc-proof)) | `Visualize.Components.Chart` (its drawing process, D-206, D-216) |
-| `Macaw.Live.Turn` | a monitor tick or a derived pulse run beside the page ([03 §2.1](03-live-data.md#live-data-turns)) | `Visualize.Board.Server.Turn` |
+| `Macaw.Live.Turn`, `Macaw.Live.Page.Reads` | a derived pulse, and a page's reads of its readers' windows, run beside the page ([03 §2.1](03-live-data.md#live-data-turns)) | `Visualize.Board.Server.Turn` |
 | `Macaw.Live.Clock` | the runtime's clock, a behavior, with a system and a manual implementation ([01 §7](01-processes.md#live-proc-time)) | new |
 | `Macaw.Live.Cell` | the contained cell: a process holding one contained value ([02](02-contained-cells.md)) | `Visualize.Board.Cell` |
-| `Macaw.Live.Data`, `Macaw.Live.Pulse` | the page's readers, its monitor and its ranked pulses ([03](03-live-data.md)) | `Visualize.Board.Server.Budgets`, `Visualize.Board.Server` |
+| `Macaw.Live.Data`, `Macaw.Live.Pulse` | the page's readers, their subscriptions and its ranked pulses ([03](03-live-data.md)) | `Visualize.Board.Server.Budgets`, `Visualize.Board.Server` |
 | `Macaw.Live.Notify` | the notification behavior and its two implementations ([03 §7](03-live-data.md#live-data-notify)) | new |
-| `Macaw.Live.Pool` | a source fetched once for every page making the same viewer-independent request ([03 §6](03-live-data.md#live-data-pool-pages)) | new |
+| `Macaw.Live.Manager`, `.Reader`, `.Tables`, `Macaw.Live.Reader` | a source manager's process per source per host, its readers' reads of its ETS table, its tables' heir, and macaw's reader over the managers ([03 §2](03-live-data.md#live-data-monitor), §9) | new |
 | `Macaw.Live.Edge`, `Macaw.Live.Shared`, `Macaw.Live.Region`, `Macaw.Live.Visit` | changes carried between processes; the `:shared` owner; persistent regions; the visit's `:session` holder ([04](04-cross-process.md)) | new |
 | `Macaw.Live.Client`, `Macaw.Live.Shortcuts`, `Macaw.Live.Hooks` | the server side of the client: announcements, focus, the page-shortcut registry, the generated hooks module ([05](05-client.md)) | `Visualize.Hooks.Announcer`, `Visualize.Hooks` |
 | `Macaw.Live.Proxy` and its plug, fetcher and cache | the one same-origin asset proxy ([06 §1](06-assets.md#live-assets-proxy)) | `Visualize.TileProxy`, `Visualize.TileProxy.Plug`, `Visualize.TileProxy.Fetcher`, `Visualize.TileProxy.Fetcher.Httpc` |
@@ -27,10 +27,10 @@
 - **`Macaw.State`** is a surface's interaction state, changed by `apply/2` ([macaw 03 §1.5](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-value));
 - **`Macaw.Surface.fetch/2` and `render/3`** are the fetch and the render ([macaw 06 §3.5–§3.6](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch));
 - **a contained component** is a pure value with four transitions ([macaw_component 02 §7](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-contained));
-- **`Macaw.Data.Monitor`** is the source loop as a value, and **`Macaw.Data.Derived.Engine`** the derived sources' pulses as a value ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor), [02 §8](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-engine)).
+- **`Macaw.Data.Source.Manager`** is a source's holding, its readers' demand and its reads as a value, and **`Macaw.Data.Derived.Engine`** the derived sources' pulses as a value ([macaw_data 01 §6.4](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-managers), [02 §8](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-engine)).
 
 **`macaw_live` decides only where these run and how changes travel.** It never holds a second copy of what they hold, never decides what an event means, and has no case for any one component. Concretely it owns:
-- **placement:** which process holds which value (the page's LiveView, a contained cell, a persistent region, a `:shared` owner, a cross-page pool);
+- **placement:** which process holds which value (the page's LiveView, a contained cell, a persistent region, a `:shared` owner, a source manager);
 - **transport:** how a change moves between those processes and to the browser (the event wire inbound, LiveView diffs outbound, edges between processes);
 - **supervision:** what a crash takes down, and how it is shown and recovered;
 - **the client side Macaw specifies but cannot run without a page:** the bus, the announcer, focus, the page-shortcut registry and the hooks module;
@@ -101,7 +101,7 @@ What stays open there: **observation's transport** (the `observes` events a hook
 | In | Amendment | Why |
 |---|---|---|
 | macaw spec/06 §3.5 | **`Macaw.Surface.readers/2`**: each slot's reader as `fetch/2` builds it (its source, request with bound values resolved, order resolved, budget at the cell's size clamped to the ceiling), and `fetch/2` defined over it | the page's monitors ask exactly what `fetch/2` would ([03 §1](03-live-data.md#live-data-readers)) |
-| macaw spec/06 §3.5 | **`Macaw.Surface.drawn/2`**: a slot's drawn state from a delivery or a monitor status, the precedence `fetch/2` uses | one rule for drawn states with and without a socket ([03 §8](03-live-data.md#live-data-drawn)) |
+| macaw spec/06 §3.5 | **`Macaw.Surface.drawn/2`**: a slot's drawn state from a delivery or a reader's status, the precedence `fetch/2` uses | one rule for drawn states with and without a socket ([03 §8](03-live-data.md#live-data-drawn)) |
 | macaw spec/06 §3.6 | **`Macaw.Surface.cells/3`** (each cell's module, kind, classes, instance and assigns, in reading order, a contained cell's value taken from `values:` when given) and **`Macaw.Surface.chrome/2`** (the surface's markup around its cells), and `render/3` defined over them | each cell renders on its own, and the first render equals `render/3` by construction ([01 §3](01-processes.md#live-proc-render)) |
 | macaw spec/03 §1.5 | **`Macaw.State.affected/2` indexed by state name**, costing the readers of the changed names, never a walk of every reader | per-event work independent of the cell count ([07 §6](07-performance.md#live-perf-event-cost)) |
 | macaw spec/03 §1.5, §2.1 | the scopes past `:surface` (#164), **`Macaw.State.apply/3` with `scopes:`**, and **`Macaw.State.put/2`**, values carried from an owner, judged as `restore/3` judges and answering the changed names | the `:shared` owner and mirrors ([04 §4](04-cross-process.md#live-edges-shared)) |
@@ -123,10 +123,10 @@ each amended function is called through its public name, and the runtime's answe
 
 1. **Mounting one surface with pure cells**: the supervisor, `mount/3`, the cell components, proved renders, the event path and the clock ([01](01-processes.md)). The core's amendments of §5 for readers, drawn states, cells and chrome land first.
 2. **Contained cells** ([02](02-contained-cells.md)), with the reference grid and the interactive-move requirement ([07 §1](07-performance.md#live-perf-move)). This is the Frame's runtime contract, so it lands before `macaw_frame`'s first contained component is wired end to end.
-3. **Live data**: the page's monitors, turns, pulses, push and change notification ([03](03-live-data.md) §1–§5, §7–§10).
+3. **Live data**: the source managers, turns, pulses, push and change notification ([03](03-live-data.md) §1–§5, §7–§10).
 4. **The client**: the live module, the hooks module, the bus, the announcer, focus and the event wire ([05](05-client.md)).
 5. **Assets**: generated stylesheets and static files, then the proxy ([06](06-assets.md)). Map tiles are the proxy's first user.
-6. **Cross-process edges**: cross-page pools, then the `:shared` owner, then persistent regions once the core's pages exist (macaw#165) ([04](04-cross-process.md), [03 §6](03-live-data.md#live-data-pool-pages)).
+6. **Cross-process edges**: sources shared across pages, then the `:shared` owner, then persistent regions once the core's pages exist (macaw#165) ([04](04-cross-process.md), [03 §6](03-live-data.md#live-data-pool-pages)).
 
 ## 7. Out of scope {#live-overview-scope}
 

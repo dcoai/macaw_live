@@ -12,10 +12,9 @@ defmodule Macaw.Live.Notify do
 
   A host chooses it with the supervisor's `notify:` option, `{module, arg}`. **Topics are
   prefixed by the supervisor's name,** so two hosts sharing a PubSub never hear each other:
-  `"macaw:<live>:source:<name>"`, `"macaw:<live>:pool:<digest>"` and
-  `"macaw:<live>:shared:<digest>"` (`topic/3`). A page subscribes, at mount, to the topic
-  of each source name its readers read, and unsubscribes at unmount; a notification is
-  `{:macaw_live, :changed, name}` on it.
+  `"macaw:<live>:source:<name>"` and `"macaw:<live>:shared:<digest>"` (`topic/3`). Each
+  source manager subscribes, when it starts, to the topic of its source's name (spec/03
+  §7); a notification is `{:macaw_live, :changed, name}` on it.
   """
 
   @doc "Subscribes the calling process to `topic`."
@@ -29,14 +28,14 @@ defmodule Macaw.Live.Notify do
               :ok | {:error, term()}
 
   @doc """
-  A topic of the supervisor `live`, by kind (`:source`, `:pool` or `:shared`) and name.
+  A topic of the supervisor `live`, by kind (`:source` or `:shared`) and name.
 
       iex> Macaw.Live.Notify.topic(MyApp.Macaw, :source, "services")
       "macaw:MyApp.Macaw:source:services"
   """
-  @spec topic(atom(), :source | :pool | :shared, String.t()) :: String.t()
+  @spec topic(atom(), :source | :shared, String.t()) :: String.t()
   def topic(live, kind, name)
-      when is_atom(live) and kind in [:source, :pool, :shared] and is_binary(name),
+      when is_atom(live) and kind in [:source, :shared] and is_binary(name),
       do: "macaw:#{inspect(live)}:#{kind}:#{name}"
 
   @doc false

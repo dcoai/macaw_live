@@ -2,7 +2,7 @@ defmodule Macaw.Live.Edge do
   @moduledoc """
   The owner–mirror protocol (spec/04 §1): how a node of a page's DAG held in another
   process reaches the processes that read it. One protocol serves every crossing edge: a
-  cross-page pool (spec/03 §6), a `:shared` owner (spec/04 §4), and the page and its
+  `:shared` owner (spec/04 §4), the visit's and the page's scopes (spec/04 §5), and the page and its
   persistent regions once macaw has them (spec/04 §3). They differ only in where the owner
   lives and how it is found.
 

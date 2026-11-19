@@ -1,6 +1,6 @@
 # 04 — Cross-process edges {#live-edges}
 
-**Most of a page's DAG lives in one process, the page's.** Three things put a node in another: a persistent region runs in its own LiveView process ([macaw 06 §4](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-persistent)), `:shared` state has one owner across every viewer's process ([macaw 03 §2.1](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-scopes-later)), and a cross-page pool fetches for many pages ([03 §6](03-live-data.md#live-data-pool-pages)). An edge into or out of such a node crosses processes, and **`macaw_live` carries marked changes along it** ([macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)). One protocol serves all three (§1). This file settles [macaw 14](https://github.com/dcoai/macaw/blob/main/spec/14-open.md#open-deferred)'s deferred row.
+**Most of a page's DAG lives in one process, the page's.** Three things put a node in another: a persistent region runs in its own LiveView process ([macaw 06 §4](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-persistent)), `:shared` state has one owner across every viewer's process ([macaw 03 §2.1](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-scopes-later)), and a source's data is its source manager's, read for many pages ([03 §6](03-live-data.md#live-data-pool-pages)). An edge into or out of such a node crosses processes, and **`macaw_live` carries marked changes along it** ([macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)). One protocol serves the first two (§1); a manager publishes in its own table and tells its readers ([03 §2](03-live-data.md#live-data-monitor)). This file settles [macaw 14](https://github.com/dcoai/macaw/blob/main/spec/14-open.md#open-deferred)'s deferred row.
 
 | Module | What it is | From visualize |
 |---|---|---|
@@ -22,7 +22,7 @@
 
 **Two transports,** one message shape:
 - **Within one browser page** (a page and its regions), every process shares the LiveView transport, so they find each other in the supervisor's local `Registry` by the transport's pid and send directly. These edges never leave the node.
-- **Across viewers** (`:shared` owners and pools), the owner is found through the supervisor's `owners:` and publishes through the notification behavior on its topic ([03 §7](03-live-data.md#live-data-notify)), reaching every node the host's PubSub reaches.
+- **Across viewers** (`:shared` owners), the owner is found through the supervisor's `owners:` and publishes through the notification behavior on its topic ([03 §7](03-live-data.md#live-data-notify)), reaching every node the host's PubSub reaches.
 
 ```test:live-edges-protocol-rule
 over generated interleavings of publications, losses, repeats, joins and owner restarts, a mirror's values equal the owner's after each publication it applies, no change is applied twice or lost, a gap rejoins, and an unchanged owner publishes nothing; a value the reader's declaration refuses is dropped and reported; the protocol is checked against its extla model
@@ -36,7 +36,7 @@ over generated interleavings of publications, losses, repeats, joins and owner r
 | an export of a page's surface, read by a region | the page | each region | direct |
 | `:region` state and a region's exports, read by the page | the region | the page | direct |
 | `:shared` state of a surface instance | its `Macaw.Live.Shared` | every viewer's page or region mounting it | notification |
-| a viewer-independent request's delivery | its `Macaw.Live.Pool` | every page joined to it | notification ([03 §6](03-live-data.md#live-data-pool-pages)) |
+| a source's chunks | its `Macaw.Live.Manager` | every reader subscribed to it, on any page | its ETS table, and a message to each page of a reader a change concerns ([03 §2](03-live-data.md#live-data-monitor)) |
 | `:session` state | the visit's `Macaw.Live.Visit` | the page and its regions | direct |
 
 **The runtime creates no edge the validated page doesn't declare.** Each edge is a binding of the page's DAG whose two ends the runtime placed in different processes; which bindings those are follows from the page document and the scopes, never from a component.
@@ -48,7 +48,7 @@ for a page with a persistent region reading page state and an export, and the pa
 ## 3. Persistent regions {#live-edges-regions}
 
 **A region marked `persistent: true` is a sticky LiveView** ([macaw 06 §4](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-persistent)), `Macaw.Live.Region`, rendered by the page's template with `Macaw.Live.Region.live_render(socket, name)`, which is `live_render(socket, Macaw.Live.Region, id: "mw-region-<name>", sticky: true, session: %{"mw_region" => name, "mw_live" => live})`. It is a process of its own that survives live navigation between pages sharing the region:
-- **It holds its own `%Macaw.Live.Page{}`** of its surfaces, mounted as [01 §2](01-processes.md#live-proc-mount) mounts them, with its own monitors, cells and pulses. The page's document and env reach it from the page through the edge's join, never through the session, which holds only the region's name and the supervisor's, whose `Registry` it finds its page in.
+- **It holds its own `%Macaw.Live.Page{}`** of its surfaces, mounted as [01 §2](01-processes.md#live-proc-mount) mounts them, with its own subscriptions, cells and pulses. The page's document and env reach it from the page through the edge's join, never through the session, which holds only the region's name and the supervisor's, whose `Registry` it finds its page in.
 - **It registers by its transport** (`{:region, transport_pid, name}`) and the page by its (`{:page, transport_pid}`), in the supervisor's `Registry`. Each finds the other there and joins its edges; each monitors the other.
 - **On live navigation** the old page process ends and the new one registers. The region reads the old page's `:DOWN`, keeps its mirrors' values, and joins the new page's edges when it registers, taking its values whole: `:page` state is the new page's, its own `:region` state is untouched.
 - **Its components keep their processes and state across navigation;** a contained cell in a region is the region's, and its warm state survives. **Focus inside it is kept** ([05 §5](05-client.md#live-client-focus)).
@@ -70,7 +70,7 @@ a persistent region's contained cell keeps its process and value across a live n
 - **Faults** of an event at the owner (a value its declaration refuses) change nothing and are reported in its `info/1`.
 - **It lives** while a viewer is joined and `linger:` (60,000 ms) after the last leaves, so a wall display that reloads finds its state; a host that wants it longer persists it through its persistence behavior, which the owner calls as a page does ([01 §5](01-processes.md#live-proc-events)).
 - **A crashed owner** is restarted by `Owners` at its initial values (or its persisted ones); its viewers' mirrors rejoin and take them whole.
-- **Its fetching** is its viewers': each viewer's page fetches for its own surface, and a viewer-independent request is pooled across them ([03 §6](03-live-data.md#live-data-pool-pages)), so a shared surface watched by many costs one fetch per pulse.
+- **Its reading** is its viewers': each viewer's page subscribes its own surface's readers, and a viewer-independent source has one manager for all of them ([03 §6](03-live-data.md#live-data-pool-pages)), so a shared surface watched by many costs one read per change.
 
 ```test:live-edges-shared-rule
 two viewers of a shared surface see one selection; events from both are applied in the owner's arrival order and every viewer's state equals the owner's after each publication; a viewer's other writes stay its own; a second version of the surface gets its own owner; the owner lingers after the last viewer and a crashed owner is rejoined at its initial values

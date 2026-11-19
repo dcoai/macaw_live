@@ -89,9 +89,16 @@ defmodule Macaw.Live.Test.Rows do
     Delivery.new(rows,
       types: %{"t" => :time, "v" => :number, "host" => :category},
       schema: Schema.version(@schema),
-      served: [params: request.params, window: request.window]
+      served: [params: request.params, window: request.window, position: position(request)]
     )
   end
+
+  # A pushing source's snapshot states its position under the subscription it was asked
+  # for (macaw_data spec/01 §4.1): this one never pushes of its own, so it is at 0, and
+  # the increments a test pushes after it are numbered from 1.
+  @doc false
+  def position(%{subscription: ref}) when is_reference(ref), do: 0
+  def position(_request), do: nil
 
   @doc false
   def rows(n, at \\ ~U[2026-11-16 12:00:00Z]) do
@@ -133,7 +140,7 @@ defmodule Macaw.Live.Test.Answer do
     rows = if n == 0, do: [], else: Macaw.Live.Test.Rows.rows(n)
 
     served =
-      [params: request.params] ++
+      [params: request.params, position: Macaw.Live.Test.Rows.position(request)] ++
         case kind do
           :rows -> []
           :capped -> [capped: true]

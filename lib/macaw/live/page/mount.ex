@@ -2,15 +2,16 @@ defmodule Macaw.Live.Page.Mount do
   @moduledoc false
   # A surface's mount into the page (spec/01 §2 step 4, §3.3, spec/02 §1, spec/03 §9): the
   # surface fetched once at its mount's now, its readers and chrome, and every cell built.
-  # Before the socket connects every cell is proved; connected, its readers join the page's
-  # monitors, their first turns run and the mount waits up to `first_wait:` for them, each
-  # contained cell's process is started on its inputs and drawn `loading` until it answers.
+  # Before the socket connects every cell is proved, its data read through the host's
+  # source managers (`Macaw.Live.Reader`); connected, its readers subscribe to their
+  # managers and the mount waits up to `first_wait:` for their answers, each contained
+  # cell's process is started on its inputs and drawn `loading` until it answers.
   # The page's live settings are taken from its first mount, and a surface's derived
   # sources' engine is held by the page (spec/03 §3 stage 4).
   #
   # The cells are built and proved by `Macaw.Live.Page.Render`.
 
-  alias Macaw.Live.{Data, Page, Pulse, Turn}
+  alias Macaw.Live.{Data, Page, Pulse}
   alias Macaw.Live.Page.{Contained, Render}
 
   @doc false
@@ -18,9 +19,9 @@ defmodule Macaw.Live.Page.Mount do
   # and every cell built (spec/01 §2 step 4, §3.3): `{:ok, surface, chrome}`. Before the
   # socket connects every cell is proved; connected, each contained cell's process is
   # started with its inputs as its first batch and drawn `loading` until it answers
-  # (spec/02 §1, spec/03 §9). Connected, its readers join the page's monitors, their first
-  # turns run, and the mount waits up to `first_wait:` for them: what answered is built
-  # with its data, what didn't is drawn `loading` and rendered when it answers.
+  # (spec/02 §1, spec/03 §9). Connected, its readers subscribe to their managers, and the
+  # mount waits up to `first_wait:` for their answers: what answered is built with its
+  # data, what didn't is drawn `loading` and rendered when it answers.
   @spec build(Page.t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
           {:ok, Page.t(), map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def build(page, validated, state, env, now) do
@@ -48,7 +49,7 @@ defmodule Macaw.Live.Page.Mount do
       {page, fetched} =
         if env[:mode] == :live,
           do: first(page, held, now),
-          else: {page, Macaw.Surface.fetch(validated, fetch_env)}
+          else: {page, fetch(page, held, validated, fetch_env)}
 
       with {:ok, held, chrome} <- built(held, fetched, chrome, now) do
         {:ok, page, held, chrome}
@@ -84,35 +85,71 @@ defmodule Macaw.Live.Page.Mount do
       page = %{configured(page, env) | now: now}
       name = validated.surface.name
       page = %{page | surfaces: Map.put(page.surfaces, name, held)}
-      {page, keys} = engine(page, name, held)
-      page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
-      page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
-      {:ok, page |> Pulse.shown_engine(name) |> Pulse.topics(), held}
+      {page, _waiting} = engine(page, name, held)
+      {:ok, Pulse.shown_engine(page, name), held}
     else
       {:ok, page, held}
     end
   end
 
-  # A connected surface's first data (spec/03 §9): its readers in the page's monitors,
-  # each monitor ticked in a turn, waited for up to `first_wait:`.
+  # A connected surface's first data (spec/03 §9): its readers subscribed to their
+  # managers, their answers waited for up to `first_wait:`.
   defp first(page, held, now) do
     page = %{configured(page, held.env) | now: now}
     name = held.validated.surface.name
     # Held here already, so the page reads its readers while it waits; mount/3 puts it.
     page = %{page | surfaces: Map.put(page.surfaces, name, held)}
-    {page, keys} = Data.join(page, name, held, held.order)
-    {page, engine_keys} = engine(page, name, held)
-    keys = MapSet.union(keys, engine_keys)
-    deadline = Turn.deadline(page, held.env[:first_wait])
-    page = Enum.reduce(keys, page, &Pulse.tick(&2, &1))
-    page = Turn.await(page, MapSet.to_list(keys), deadline)
-    page = Enum.reduce(keys, page, &Pulse.schedule(&2, &1))
-    page = page |> Pulse.early() |> Pulse.shown_engine(name) |> Pulse.topics()
+    # The bound armed before anything subscribes (macaw_live#37).
+    deadline = Pulse.deadline(page, held.env[:first_wait])
+    {page, _waiting} = Data.join(page, name, held, held.order)
+    {page, _waiting} = engine(page, name, held)
+    page = Pulse.await(page, deadline)
+    page = page |> Pulse.shown_engine(name) |> Pulse.slides()
     {page, Data.entries(page, held, held.order)}
   end
 
+  @doc false
+  # A socketless fetch of a held surface's `validated` cells (spec/03 §9): `fetch/2` with
+  # the host's source managers as its reader (`Macaw.Live.Reader`), each manager subscribed
+  # first so the reads wait for the slowest, not their sum. A surface whose supervisor
+  # isn't running fetches its sources directly.
+  @spec fetch(Page.t(), map(), Macaw.Surface.Validated.t(), keyword()) :: map()
+  def fetch(_page, held, validated, env) do
+    live = held.env[:live]
+
+    if Macaw.Live.Supervisor.running?(live) do
+      reader =
+        Macaw.Live.Reader.new(live, env[:sources],
+          independent: independent(validated),
+          timeout: env[:timeout],
+          clock: held.env[:clock],
+          tick: held.env[:tick],
+          stale_after: held.env[:stale_after]
+        )
+
+      case Macaw.Surface.readers(validated, env) do
+        {:ok, readers} -> Macaw.Live.Reader.prefetch(reader, readers)
+        {:error, _faults} -> :ok
+      end
+
+      Macaw.Surface.fetch(validated, Keyword.put(env, :manager, {Macaw.Live.Reader, reader}))
+    else
+      Macaw.Surface.fetch(validated, env)
+    end
+  end
+
+  # The names of the sources a surface's slots read that declare themselves
+  # viewer-independent.
+  defp independent(validated) do
+    for {_name, cell} <- validated.cells,
+        {_slot, %{source: source, description: %{viewer_independent: true}}} <- cell.slots,
+        is_binary(source),
+        uniq: true,
+        do: source
+  end
+
   # A surface's derived sources' engine held by the page (spec/03 §3 stage 4), and its
-  # readers of the sources it reads put in their monitors. A pane opening keeps the engine
+  # readers of the sources it reads subscribed to their managers. A pane opening keeps the engine
   # it ran while closed.
   defp engine(%Page{derived: running} = page, name, held) do
     case held.env[:derived] do

@@ -8,19 +8,22 @@ defmodule Macaw.Live.Page do
   | Field | Holds |
   |---|---|
   | `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers, and per cell its last proved assigns, its pending inputs, its process and restarts |
-  | `monitors` | one `Macaw.Data.Monitor` per source the page reads, by `Macaw.Live.Data.key/2` (spec/03 §2) |
-  | `readers` | each reader's name in its monitor to its surface, cell, slot and monitor (spec/03 §1) |
+  | `sources` | by key, each source manager its readers subscribe to: its process, its monitor and the page's readers of it (spec/03 §2) |
+  | `readers` | each managed reader's name to its surface, cell and slot, its manager's key, and its window and budget (spec/03 §1) |
+  | `pending` | the readers subscribed or moved whose manager hasn't answered yet (spec/03 §3) |
+  | `refused` | the readers whose window their manager refused, each drawn `down` (spec/03 §8) |
+  | `sliding` | the readers of a sliding window, moved every `tick:` (spec/03 §2) |
+  | `digests` | each surface's sources' entries digested once, by surface and name, for their managers' keys |
+  | `reads` | each managed reader's last read of its window, its status and delivery (spec/03 §2.1) |
+  | `reading` | the read turns running, by manager key (Page.Reads, spec/03 §2.1) |
   | `derived` | by surface, its `Macaw.Data.Derived.Engine`, when it declares derived sources (spec/03 §3) |
   | `mirrors` | the values of other processes' nodes this page reads, each with its sequence (spec/04 §1) |
   | `scopes` | the scopes past `:surface` and `:shared` (spec/04 §5): the visit joined for `:session`, the page's `:page` owner and its readers, and each surface's `:viewer` carrier |
   | `place` | for a page `Macaw.Live.mount_page/3` mounted or a persistent region, its place in the page DAG across processes: its holder, the graph, its exports edge and its readers, and the exports edges it reads (spec/04 §2, §3, §6) |
-  | `pools` | by key, each cross-page pool its readers join: the pool's process, the mirror of its delivery and its readers' budgets (spec/03 §6) |
-  | `turn` | the running turns by monitor key, each a `Macaw.Live.Turn` (spec/03 §2.1) |
+  | `turn` | the running derived pulses by surface, each a `Macaw.Live.Turn` (spec/03 §2.1) |
   | `pulse` | the marks waiting for the next pulse and its timer, a `Macaw.Live.Pulse` (spec/03 §3) |
-  | `waiting` | the cells whose slots were asked, rendered once their monitors' turns answer (spec/03 §3) |
-  | `due` | each monitor's next due tick, its monotonic ms and timer (spec/03 §2) |
-  | `early` | the pushes of a subscription a running turn made, kept until it answers (spec/03 §4) |
-  | `topics` | the source names whose change notifications the page hears (spec/03 §7) |
+  | `waiting` | the cells whose slots were asked or changed, rendered once none of their readers waits for its manager (spec/03 §3) |
+  | `due` | the page's next slide of its sliding readers, its monotonic ms and timer (spec/03 §2) |
   | `instances` | each mounted cell's instance id to its surface and cell |
   | `processes` | each contained cell process's monitor to its instance (spec/02 §5) |
   | `now` | the instant of the last pulse (spec/01 §7) |
@@ -31,29 +34,33 @@ defmodule Macaw.Live.Page do
   | `navigation` | by surface, the faults of the last navigation step of one of its cells that its behavior or `Macaw.Page.steps/2` refused, gone once one succeeds (spec/01 §9) |
 
   **It holds no copy of a value another place holds:** a state's values are its
-  `Macaw.State`'s, a delivery is its monitor's or, once proved, its cell's assigns'.
+  `Macaw.State`'s, a source's chunks its manager's, a delivery, once proved, its cell's
+  assigns'.
 
   This module holds the value and the runtime's LiveView hooks, routing each message to
   its concern: a surface's mount (Page.Mount), its cells built, proved and rendered
   (Page.Render), the runtime's events (Page.Events), its contained cells (Page.Contained),
-  its pools (Page.Pools), its `:shared` owners (Page.Mirrors), its scopes past `:surface`
+  its `:shared` owners (Page.Mirrors), its scopes past `:surface`
   (Page.Scopes) and its place in the page DAG across processes (Page.Edges).
   """
 
   defstruct surfaces: %{},
-            monitors: %{},
+            sources: %{},
             readers: %{},
+            pending: MapSet.new(),
+            refused: %{},
+            sliding: MapSet.new(),
+            digests: %{},
+            reads: %{},
+            reading: %{},
             derived: %{},
             mirrors: %{},
             scopes: Macaw.Live.Page.Scopes.new(),
             place: nil,
-            pools: %{},
             turn: %{},
             pulse: nil,
             waiting: %{},
             due: %{},
-            early: [],
-            topics: MapSet.new(),
             instances: %{},
             processes: %{},
             now: nil,
@@ -108,19 +115,22 @@ defmodule Macaw.Live.Page do
 
   @type t :: %__MODULE__{
           surfaces: %{String.t() => surface()},
-          monitors: %{Macaw.Live.Data.key() => Macaw.Data.Monitor.t()},
-          readers: %{String.t() => {String.t(), String.t(), String.t(), Macaw.Live.Data.key()}},
+          sources: %{Macaw.Live.Manager.key() => map()},
+          readers: %{String.t() => map()},
+          pending: MapSet.t(),
+          refused: %{String.t() => Macaw.Live.Manager.status()},
+          sliding: MapSet.t(),
+          digests: %{{String.t(), String.t()} => String.t()},
+          reads: %{String.t() => {Macaw.Live.Manager.status(), Macaw.Data.Delivery.t() | nil}},
+          reading: %{Macaw.Live.Manager.key() => map()},
           derived: map(),
           mirrors: map(),
           scopes: map(),
           place: map() | nil,
-          pools: map(),
           turn: %{term() => Macaw.Live.Turn.t()},
           pulse: term(),
           waiting: %{{String.t(), String.t()} => true},
           due: %{term() => {integer(), reference(), reference()}},
-          early: [tuple()],
-          topics: MapSet.t(),
           instances: %{String.t() => {String.t(), String.t()}},
           processes: %{reference() => String.t()},
           now: DateTime.t() | nil,
@@ -148,7 +158,7 @@ defmodule Macaw.Live.Page do
   @key :macaw_live
 
   alias Macaw.Live.{Data, Pulse}
-  alias Macaw.Live.Page.{Contained, Edges, Events, Mirrors, Mount, Pools, Render, Scopes}
+  alias Macaw.Live.Page.{Contained, Edges, Events, Mirrors, Mount, Render, Scopes}
 
   @doc false
   # The page a socket holds, or `nil` for one the runtime never mounted.
@@ -190,8 +200,9 @@ defmodule Macaw.Live.Page do
     Enum.each(held.cells, fn {_name, cell} -> Contained.stop(cell, held) end)
     page = page |> Mirrors.leave(name) |> Scopes.leave(name)
     page = page |> Data.leave(name, held, held.order) |> Data.leave_engine(name, held)
-    page = Pulse.unscheduled(%{page | derived: Map.delete(page.derived, name)})
-    page = Pulse.topics(page)
+    page = Pulse.slides(%{page | derived: Map.delete(page.derived, name)})
+    digests = for {{s, _source}, _d} = kept <- page.digests, s != name, into: %{}, do: kept
+    page = %{page | digests: digests}
     waiting = for {{s, _c} = at, true} <- page.waiting, s != name, into: %{}, do: {at, true}
     page = %{page | waiting: waiting}
     instances = for {i, {s, _c} = at} <- page.instances, s != name, into: %{}, do: {i, at}
@@ -266,14 +277,27 @@ defmodule Macaw.Live.Page do
     end
   end
 
-  # A turn's liveness bound passed: it is killed, the page keeps the monitor it had with
-  # the edits replayed, and ticks again at the next due time (spec/03 §2.1).
+  # A derived pulse's liveness bound passed: it is killed, the page keeps the engine it had
+  # with the edits replayed (spec/03 §2.1).
   def handle_info({:macaw_live, :turn_timeout, key, token}, socket),
     do: {:halt, Pulse.timed_out(socket, key, token)}
 
-  # A monitor's tick came due (spec/03 §2): a poll, a retry, a sliding window.
-  def handle_info({:macaw_live, :due, key, token}, socket),
-    do: {:halt, Pulse.due(socket, key, token)}
+  # A read turn's liveness bound passed: killed, its readers keeping what they held
+  # (spec/03 §2.1).
+  def handle_info({:macaw_live, :read_timeout, key, token}, socket),
+    do: {:halt, Pulse.read_timed_out(socket, key, token)}
+
+  # The page's sliding readers came due a move (spec/03 §2).
+  def handle_info({:macaw_live, :slide, token}, socket), do: {:halt, Pulse.slide(socket, token)}
+
+  # A source manager's answer to the page's readers, or its change to their windows
+  # (spec/03 §2).
+  def handle_info({:macaw_live, :source, key, statuses}, socket) when is_map(statuses) do
+    case get(socket) do
+      %__MODULE__{} -> {:halt, Pulse.answered_source(socket, key, statuses)}
+      nil -> {:cont, socket}
+    end
+  end
 
   # The pulse's debounce passed: it runs with every mark waiting (spec/03 §3).
   def handle_info({:macaw_live, :pulse, token}, socket), do: {:halt, Pulse.fired(socket, token)}
@@ -282,23 +306,6 @@ defmodule Macaw.Live.Page do
   def handle_info({:macaw_live, :derived, surface, token}, socket),
     do: {:halt, Pulse.derived_due(socket, surface, token)}
 
-  # A push from a source a monitor subscribed (spec/03 §4).
-  def handle_info({:macaw_source, ref, _message} = message, socket) when is_reference(ref) do
-    case get(socket) do
-      %__MODULE__{} -> {:halt, Pulse.push(socket, message)}
-      nil -> {:cont, socket}
-    end
-  end
-
-  # A writer's notification that a source's data changed (spec/03 §7): every pool of it
-  # refetched in a data pulse.
-  def handle_info({:macaw_live, :changed, name}, socket) when is_binary(name) do
-    case get(socket) do
-      %__MODULE__{} -> {:halt, Pulse.notified(socket, name)}
-      nil -> {:cont, socket}
-    end
-  end
-
   # The first wait's bound, passed after the mount stopped waiting.
   def handle_info({:macaw_live, :first_wait, _token}, socket), do: {:halt, socket}
 
@@ -306,20 +313,12 @@ defmodule Macaw.Live.Page do
     page = get(socket)
 
     case page && Pulse.down(socket, ref) do
-      # A turn that crashed: the page and its monitor as they were (spec/03 §2.1).
+      # A derived pulse that crashed: the page and its engine as they were (spec/03 §2.1).
       {:ok, socket} ->
         {:halt, socket}
 
       _not_a_turn ->
         down(socket, page, ref, pid, reason)
-    end
-  end
-
-  # A cross-page pool's broadcast (spec/03 §6).
-  def handle_info({:macaw_live, :pool, key, seq, delivery}, socket) when is_integer(seq) do
-    case get(socket) do
-      %__MODULE__{} -> {:halt, Pools.received(socket, key, seq, delivery)}
-      nil -> {:cont, socket}
     end
   end
 
@@ -487,15 +486,15 @@ defmodule Macaw.Live.Page do
     end
   end
 
-  # A pool or a `:shared` owner that ended: its readers rejoin the restarted one (spec/03
-  # §6, spec/04 §4); else a contained cell's process.
+  # A source manager or a `:shared` owner that ended: its readers rejoin the restarted one
+  # (spec/03 §2, spec/04 §4); else a contained cell's process.
   defp down(socket, %__MODULE__{stream: %{ref: ref} = stream} = page, ref, _pid, _reason) do
     {:halt, put(socket, %{page | stream: %{stream | pid: nil, ref: nil}})}
   end
 
   defp down(socket, page, ref, pid, reason) do
     with %__MODULE__{} <- page,
-         :error <- Pools.down(socket, ref),
+         :error <- Pulse.manager_down(socket, ref),
          :error <- Mirrors.down(socket, ref),
          :error <- Scopes.down(socket, ref, pid),
          :error <- Edges.down(socket, ref, pid) do
@@ -608,7 +607,7 @@ defmodule Macaw.Live.Page do
 
   @doc false
   # The runtime's present state (spec/01 §6): per surface its state values, per cell its
-  # drawn state, crash reason, process, restarts and last sequence; the monitors' statuses
+  # drawn state, crash reason, process, restarts and last sequence; the readers' statuses
   # by source and reader; the turns' state; the edges' sequences, and the values each mirror dropped (spec/04 §1).
   @spec info(t()) :: map()
   def info(%__MODULE__{} = page) do
@@ -635,12 +634,11 @@ defmodule Macaw.Live.Page do
                end)
            }}
         end),
-      monitors: Data.info(page),
+      sources: Data.info(page),
       turn: turn(page),
       edges:
         page.mirrors
         |> Map.new(fn {node, %{seq: seq}} -> {node, seq} end)
-        |> Map.merge(Pools.info(page))
         |> Map.merge(Scopes.info(page))
         |> Map.merge(Edges.info(page)),
       dropped:
@@ -658,17 +656,24 @@ defmodule Macaw.Live.Page do
   defp reason({:crashed, reason}), do: reason
   defp reason(_drawn), do: nil
 
-  # The turns running, each by its source's name with whether a tick waits after it, and
-  # the cells waiting on them.
-  defp turn(%{turn: turns, waiting: waiting}) when turns == %{} and waiting == %{}, do: :idle
+  # The derived pulses running, each with whether another waits after it, and the cells
+  # waiting on their readers or pulses.
+  defp turn(%{turn: turns, reading: reading, waiting: waiting})
+       when turns == %{} and reading == %{} and waiting == %{},
+       do: :idle
 
-  defp turn(%{turn: turns, waiting: waiting}) do
+  defp turn(%{turn: turns, reading: reading, waiting: waiting}) do
     %{
       running:
-        Map.new(turns, fn
-          {{:derived, surface}, turn} -> {{:derived, surface}, %{again: turn.again}}
-          {{name, _digest}, turn} -> {name, %{again: turn.again}}
-        end),
+        turns
+        |> Map.new(fn {{:derived, surface}, turn} ->
+          {{:derived, surface}, %{again: turn.again}}
+        end)
+        |> Map.merge(
+          Map.new(reading, fn {{source, _, _, _}, turn} ->
+            {{:read, source}, %{again: MapSet.size(turn.again) > 0}}
+          end)
+        ),
       waiting: waiting |> Map.keys() |> Enum.sort()
     }
   end

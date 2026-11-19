@@ -42,37 +42,41 @@ defmodule Macaw.Live.Test.Moves do
     measured(board, fn -> render_hook(board.view, "mw-event", payload) end)
   end
 
-  # A data move: the board's push increment setting `changes` (`%{id => v}`), sent to the
-  # page under the board's subscription, numbered after the last it holds.
+  # A data move: the board's push increment setting `changes` (`%{id => v}`), sent to its
+  # source manager under the board's subscription, numbered after the last it holds.
   def data(board, changes) do
-    {ref, seq} = subscription(board)
+    {manager, ref, seq} = subscription(board)
     increment = Macaw.Live.Test.Board.increment(board.n, changes)
     message = Macaw.Data.Source.Push.increment_message(ref, seq + 1, increment)
-    measured(board, fn -> send(board.view.pid, message) end)
+    measured(board, fn -> send(manager, message) end)
   end
 
   # A data move that replaces the board with `n` items of ids `ids` (spec/07 §4): a
   # snapshot pushed under its subscription, positioned after what it holds.
   def snapshot(board, changes, ids) do
-    {ref, seq} = subscription(board)
+    {manager, ref, seq} = subscription(board)
 
     %Macaw.Live.Test.Board{delivery: delivery} =
       Macaw.Live.Test.Board.new(board.n, changes, ids: ids)
 
     delivery = %{delivery | served: %{delivery.served | position: seq + 1}}
     message = Macaw.Data.Source.Push.snapshot_message(ref, delivery)
-    measured(board, fn -> send(board.view.pid, message) end)
+    measured(board, fn -> send(manager, message) end)
   end
 
-  # The board's subscription in the page's monitor, and the position its holding is at.
+  # The board's source manager, its subscription and the position its holding is at.
   defp subscription(board) do
-    page = Host.page(board.view)
+    [{manager, info}] = Host.managers(board.view, "board")
+    {manager, info.ref, info.position}
+  end
 
-    {_key, monitor} =
-      Enum.find(page.monitors, fn {{name, _digest}, _monitor} -> name == "board" end)
-
-    [{ref, pool_key}] = Map.to_list(monitor.refs)
-    {ref, Macaw.Data.Source.Push.position(monitor.pools[pool_key].push)}
+  # The board's manager, whose drain a data move costs (spec/07 §0: every process the
+  # change touches).
+  defp manager(view) do
+    case Host.managers(view, "board") do
+      [{manager, _info}] -> manager
+      [] -> nil
+    end
   end
 
   # A counting surface of `n` cells mounted (spec/07 §2, §6), connected and settled.
@@ -120,8 +124,9 @@ defmodule Macaw.Live.Test.Moves do
   defp measured(board, move) do
     view = board.view
     cell = Host.cell_pid(view, board.instance)
+    manager = manager(view)
     turned0 = Host.page(view).turned
-    {page0, cell0} = {reductions(view.pid), reductions(cell)}
+    {page0, cell0, manager0} = {reductions(view.pid), reductions(cell), reductions(manager)}
 
     {diffs, _} =
       Diffs.during(view, fn ->
@@ -129,19 +134,21 @@ defmodule Macaw.Live.Test.Moves do
         Host.settle(view)
       end)
 
-    {page1, cell1} = {reductions(view.pid), reductions(cell)}
+    {page1, cell1, manager1} = {reductions(view.pid), reductions(cell), reductions(manager)}
     held = Host.cell(view, board.instance)
     turn = Host.page(view).turned - turned0
+    managed = manager1 - manager0
 
     %{
-      reductions: %{page: page1 - page0, cell: cell1 - cell0, turn: turn},
-      total: page1 - page0 + (cell1 - cell0) + turn,
+      reductions: %{page: page1 - page0, cell: cell1 - cell0, turn: turn, manager: managed},
+      total: page1 - page0 + (cell1 - cell0) + turn + managed,
       bytes: diffs |> Enum.map(&byte_size(JSON.encode!(&1))) |> Enum.sum(),
       entries: diffs |> Enum.map(&entries/1) |> Enum.sum(),
       flat: %{value: :erts_debug.flat_size({:value, held.assigns})}
     }
   end
 
+  defp reductions(nil), do: 0
   defp reductions(pid), do: pid |> Process.info(:reductions) |> elem(1)
 
   # The entries a keyed comprehension's diff sends the content of, wherever it is nested:
@@ -153,10 +160,11 @@ defmodule Macaw.Live.Test.Moves do
   def entries(_leaf), do: 0
 
   # The 1,000-row table mounted (spec/07 §10): the `big_table` fixture over `plain`, its
-  # cell tall enough for 1,000 rows, connected and settled.
+  # cell tall enough for 1,000 rows at the live table's 32 px a row (macaw#440), so a sort
+  # re-renders every row, connected and settled.
   def table(context) do
     s = "t#{System.unique_integer([:positive])}"
-    mounts = [{{:big_table, s}, [ceiling: 5_000, row_height: 2_000, debounce: 0]}]
+    mounts = [{{:big_table, s}, [ceiling: 5_000, row_height: 40_000, debounce: 0]}]
     {:ok, view, _html} = Host.visit(context, mounts)
     Host.settle(view)
     %{view: view, surface: s, instance: "#{s}-table"}

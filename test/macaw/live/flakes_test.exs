@@ -63,21 +63,29 @@ defmodule Macaw.Live.FlakesTest do
     Gate.hold(gate)
     render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "x", "agg" => "max"}))
     receive do: ({:held, "metrics"} -> :ok)
-    [turn] = Map.values(page(view).turn)
+    turn = held_read(view)
 
     # The old settle asked 100,000 times, about 2 s, then raised, its task with it, which
-    # ends this test; this one watches the turn's process for as long as it runs.
+    # ends this test; this one watches the manager's read turn for as long as it runs.
     settler = Task.async(fn -> settle(view) end)
-    assert watching(settler.pid, turn.pid) == :watching
-    assert Process.alive?(turn.pid)
+    assert watching(settler.pid, turn) == :watching
+    assert Process.alive?(turn)
 
     Gate.release(gate)
     assert Task.await(settler, :infinity) == :ok
-    assert page(view).turn == %{}
+    assert page(view).reading == %{}
     assert render(view) =~ "<p>x</p>"
   end
 
-  test "the fetch after a held turn's gate opens is the next turn's, started once the page takes the held turn's answer: waited on through the turns, never a receive's 100 ms (the events test's event order, under load, macaw_live#48)",
+  # The read turn a manager of the view's page holds at a gate.
+  defp held_read(view) do
+    [turn] =
+      for {_pid, %{turns: turns}} <- managers(view, "metrics"), turn <- turns, do: turn
+
+    turn
+  end
+
+  test "a read held past its gate's opening is waited on through the manager's turns, never a receive's 100 ms, and its readers moved meanwhile take its answer, read once (the events test's event order, under load, macaw_live#48)",
        context do
     s = unique("late")
     {:ok, gate} = Gate.start_link(self())
@@ -91,23 +99,23 @@ defmodule Macaw.Live.FlakesTest do
     assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
     render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "two", "agg" => "mean"}))
     render_hook(view, "mw-event", mw("#{s}-label", "pick", %{"label" => "three", "agg" => "max"}))
-    [turn] = Map.values(page(view).turn)
+    turn = held_read(view)
 
-    # The held turn's task held still, as a loaded scheduler holds it: its gate open, its
-    # answer not yet sent, so the page can't start the turn whose fetch the test waits for.
-    # The old wait, `assert_receive` with its 100 ms, failed here every time; the wait on
-    # the turns watches the held task for as long as it is held.
-    true = :erlang.suspend_process(turn.pid)
+    # The held read's task held still, as a loaded scheduler holds it: its gate open, its
+    # answer not yet sent. The old wait, `assert_receive` with its 100 ms, failed here
+    # every time; the wait on the turns watches the held task for as long as it is held.
+    true = :erlang.suspend_process(turn)
     Gate.release(gate)
     settler = Task.async(fn -> settle(view) end)
-    assert watching(settler.pid, turn.pid) == :watching
+    assert watching(settler.pid, turn) == :watching
     refute_received {:fetched, "metrics", _params, _now}
 
-    true = :erlang.resume_process(turn.pid)
+    true = :erlang.resume_process(turn)
     assert Task.await(settler, :infinity) == :ok
-    assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
+    # The readers moved back to the held read's params take its answer: no read again.
     refute_received {:fetched, "metrics", _params, _now}
-    assert page(view).turn == %{}
+    assert page(view).reading == %{}
+    assert render(view) =~ "<p>three</p>"
   end
 
   defp flush_fetches do
@@ -182,7 +190,8 @@ defmodule Macaw.Live.FlakesTest do
        context do
     tasks = Macaw.Live.Supervisor.child(context.live, :tasks)
     clock = {Arming, {context.clock, self(), tasks}}
-    page = %Macaw.Live.Page{monitors: %{key: :value}, config: [clock: clock]}
+    page = %Macaw.Live.Page{derived: %{"s" => %{engine: :value}}, config: [clock: clock]}
+    key = {:derived, "s"}
     opts = [live: context.live, clock: clock, timeout: 100]
     me = self()
 
@@ -193,20 +202,20 @@ defmodule Macaw.Live.FlakesTest do
       value
     end
 
-    page = Turn.ask(page, :key, work, opts)
-    %{key: %Turn{token: token, started: started}} = page.turn
+    page = Turn.ask(page, key, work, opts)
+    %{^key => %Turn{token: token, started: started}} = page.turn
 
     # No work running yet when the bound was armed: it is `timeout:` from the start.
-    assert_received {:arming, {:macaw_live, :turn_timeout, :key, ^token}, []}
+    assert_received {:arming, {:macaw_live, :turn_timeout, ^key, ^token}, []}
     receive do: (:worked -> :ok)
     assert started == 0
 
-    assert [{100, me, {:macaw_live, :turn_timeout, :key, token}}] ==
+    assert [{100, me, {:macaw_live, :turn_timeout, key, token}}] ==
              Manual.pending(context.clock)
 
     # 100 ms after the start, 50 of them the work's: the bound fires.
     Manual.advance(context.clock, 50)
-    assert_received {:macaw_live, :turn_timeout, :key, ^token}
+    assert_received {:macaw_live, :turn_timeout, ^key, ^token}
   end
 
   test "a gatekeeper stopped leaves its gate open at once: no transition waits on a keeper that has gone (the cell test's batches, under load)" do

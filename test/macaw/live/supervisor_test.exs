@@ -9,7 +9,7 @@ defmodule Macaw.Live.SupervisorTest do
 
   # live-proc-supervisor-rule
   @tag verifies: ["spec/01-processes.md#live-proc-supervisor-rule"]
-  test "the supervisor starts its eight children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
+  test "the supervisor starts its nine children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test" do
     a = unique()
     b = unique()
 
@@ -30,9 +30,19 @@ defmodule Macaw.Live.SupervisorTest do
     )
 
     children = Supervisor.which_children(a) |> Enum.map(fn {_id, pid, _type, _mods} -> pid end)
-    assert length(children) == 8
+    assert length(children) == 9
 
-    for child <- [:registry, :topics, :cells, :owners, :tasks, :assets, :proxy_cache, :renders] do
+    for child <- [
+          :registry,
+          :topics,
+          :cells,
+          :owners,
+          :tasks,
+          :tables,
+          :assets,
+          :proxy_cache,
+          :renders
+        ] do
       assert is_pid(Process.whereis(Live.child(a, child))), "#{child} runs under #{inspect(a)}"
     end
 
@@ -44,6 +54,7 @@ defmodule Macaw.Live.SupervisorTest do
                      :cells,
                      :owners,
                      :tasks,
+                     :tables,
                      :assets,
                      :proxy_cache,
                      :renders
@@ -52,7 +63,7 @@ defmodule Macaw.Live.SupervisorTest do
              )
 
     # Without a store, a cache or a memo that needs a process, five.
-    assert length(Supervisor.which_children(b)) == 5
+    assert length(Supervisor.which_children(b)) == 6
     assert Live.running?(a) and Live.running?(b)
 
     assert Live.start_link(nope: 1, notify: :bad, owners: {String, nil}, assets: {NoSuch, 1}) ==

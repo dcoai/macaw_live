@@ -42,7 +42,10 @@ defmodule Macaw.Live.Test.Board do
   def describe(%__MODULE__{}, _context), do: Description.new(schema: @schema, supports: [:push])
 
   @impl true
-  def fetch(%__MODULE__{delivery: delivery}, _request), do: {:ok, delivery}
+  def fetch(%__MODULE__{delivery: delivery}, request),
+    do:
+      {:ok,
+       %{delivery | served: %{delivery.served | position: Macaw.Live.Test.Rows.position(request)}}}
 
   @impl true
   def subscribe(%__MODULE__{}, _owner), do: {:ok, make_ref()}

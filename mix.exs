@@ -62,11 +62,13 @@ defmodule Macaw.Live.MixProject do
       # exports, mirrors and the page DAG (macaw#366-#368, macaw_live#33), and containers
       # with their panes (macaw#369, macaw_live#34), writes/2 (macaw#397, macaw_live#52),
       # and Graph.sharing/2 with the `:page` fan-out in Pulse.apply/4 (macaw#416, #426,
-      # macaw_live#62), and the pulse learning what ran from the engine (macaw#433; main at
-      # dc2edc1, in its second performance review); Hex `~>` then.
+      # macaw_live#62), the pulse learning what ran from the engine (macaw#433), and
+      # `Macaw.Surface.Reader`, the reader fetch/2, legal/2 and check/3 read a source manager
+      # through (macaw#443, for macaw_live#74; main at d969343, with its live table's row
+      # range and keyed rows, macaw#434, #440); Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "dc2edc1064f78fa18001f083ae8ba24caa783b9c"},
+       ref: "d969343b0b86cf43891297d92fa130699f7acc8e"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).
@@ -78,13 +80,15 @@ defmodule Macaw.Live.MixProject do
       {:macaw_component,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_component.git",
        ref: "3cbf8a4f53e1f5dd05ece2a82863b0c88612ef81"},
-      # macaw_data past macaw's pin (f409d4d): the push holding's identity index built
-      # lazily and off the heap (macaw_data#373), which keeps a turn's copy of a monitor
-      # independent of the rows held (spec/03, spec/07). macaw pins another commit and
-      # macaw_component asks for Hex ~> 0.18.0, so the resolver needs `override: true`.
+      # macaw_data by git until it releases the source manager (dco-tek/macaw/macaw#108, by
+      # git while it is built): `Macaw.Data.Source.Manager` with its subscriptions, read
+      # planner, publication and reads, the change notice and the detectors (macaw_data#396
+      # to #399; main at c12464c, still 0.18.0), which macaw_live's manager processes run
+      # (spec/03 §2, macaw_live#74). macaw pins another commit and macaw_component asks for
+      # Hex ~> 0.18.0, so the resolver needs `override: true`; Hex `~>` then.
       {:macaw_data,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_data.git",
-       ref: "7a435970e4357f4592f79bf2b80036cc90ebc69a",
+       ref: "c12464c4b07bdedd3b19790600bf60f6b13bd2f7",
        override: true},
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},

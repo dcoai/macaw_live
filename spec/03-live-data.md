@@ -1,15 +1,19 @@
 # 03 — Live data {#live-data}
 
-How a mounted surface's slots get their data while the page runs: the readers it asks (§1), the monitors that ask them (§2) in turns off the page's process (§2.1), the ranked pulses that carry a change through (§3), push sources (§4), pooling within a page (§5) and across pages (§6), change notification (§7), drawn states (§8), the first renders and the liveness bound (§9), and budgets at the measured size (§10).
+How a mounted surface's slots get their data while the page runs: the readers it asks (§1), the source managers that hold their data and the windows the readers subscribe (§2), the turns that keep work off the page's and the manager's processes (§2.1), the ranked pulses that carry a change through (§3), push sources (§4), sharing within a page (§5) and across pages (§6), change notification (§7), drawn states (§8), the first renders and the liveness bound (§9), and budgets at the measured size (§10).
 
-**What is macaw_data's and the core's stays theirs.** The source contract, push, finishing, the monitor and `Macaw.Data.Derived.Engine` are `macaw_data`'s values; budgets, orders, bound values and pooling by equal requests are the core's pure functions. `macaw_live` places them in processes and carries their changes. This settles macaw#108's first question: the page DAG's values and pooling by name are `macaw`'s; processes, the notification transport and cross-page pools are `macaw_live`'s.
+**What is macaw_data's and the core's stays theirs.** The source contract, push, finishing, the source manager (`Macaw.Data.Source.Manager`, [macaw_data 01 §6.4](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-managers)) and `Macaw.Data.Derived.Engine` are `macaw_data`'s values; budgets, orders, bound values and pooling by equal requests are the core's pure functions. `macaw_live` places them in processes and carries their changes. This settles macaw#108's first question: the page DAG's values and pooling by name are `macaw`'s; processes, the notification transport and the managers' processes are `macaw_live`'s.
 
 | Module | What it is | From visualize |
 |---|---|---|
-| `Macaw.Live.Data` | building a surface's readers into the page's monitors, and handing deliveries to cells (§1, §2, §5, §8, §10) | `Visualize.Board.Server.Budgets` |
-| `Macaw.Live.Turn` | a monitor's tick or the derived sources' pulse, run beside the page with its edits replayed (§2.1) | `Visualize.Board.Server.Turn` |
+| `Macaw.Live.Data` | subscribing a surface's readers to their sources' managers, and handing what they read to cells (§1, §2, §5, §8, §10) | `Visualize.Board.Server.Budgets` |
+| `Macaw.Live.Manager` | a source manager's process: one per source per host, per viewer for a viewer-dependent source, its reads in turns, its chunks published in ETS (§2, §4, §6, §7) | new |
+| `Macaw.Live.Manager.Reader` | a reader's window read from what its manager published, never calling it (§2) | new |
+| `Macaw.Live.Manager.Tables` | the heir of every manager's table, which keeps it a grace past its manager's end (§2) | new |
+| `Macaw.Live.Reader` | macaw's `Macaw.Surface.Reader` over the managers: the socketless render's and the request-time checks' reads (§9) | new |
+| `Macaw.Live.Page.Reads` | a page's read turns: its readers' windows read and finished off the page's process (§2.1) | new |
+| `Macaw.Live.Turn` | the derived sources' pulse, run beside the page with its edits replayed (§2.1) | `Visualize.Board.Server.Turn` |
 | `Macaw.Live.Pulse` | the marks, the debounce and the rank order of one pulse (§3) | `Visualize.Board.Server` (its pulse timer) |
-| `Macaw.Live.Pool` | one viewer-independent request, fetched once for every page that makes it (§6) | new |
 | `Macaw.Live.Notify`, `.Local`, `.PubSub` | the notification behavior, over the supervisor's registry or the host's PubSub (§7) | new |
 
 ## 1. Readers {#live-data-readers}
@@ -23,37 +27,55 @@ How a mounted surface's slots get their data while the page runs: the readers it
 | `{:derived, path, ask}` | a derived source's output, reduced to the reader's budget ([macaw_data 02 §8.5](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-as-source)) |
 | `{:invalid, faults}` | a reader `fetch/2` would draw `invalid` (a bad budget, an order no binding resolves, a bound value the source refuses, a source gone) |
 
-Because `fetch/2` is defined over `readers/2`, **a live page asks exactly what a socketless one fetches**, and pools exactly as it pools. The runtime names each reader `"<instance>/<slot>"` in its monitor.
+Because `fetch/2` is defined over `readers/2`, **a live page asks exactly what a socketless one fetches**. The runtime names each reader `"<instance>/<slot>"`, and subscribes it by that name to its source's manager (§2).
 
 ```test:live-data-readers-rule
-for every fixture surface, state and size, the readers' requests equal the requests fetch/2 sends, bound values resolved, orders resolved and budgets clamped; a state-bound slot is never fetched; an invalid reader is drawn invalid and asks nothing
+for every fixture surface, state and size, the readers' requests equal the requests fetch/2 sends, bound values resolved, orders resolved and budgets clamped, each subscribed to its source's manager, which asks the source each one's params; a state-bound slot is never fetched; an invalid reader is drawn invalid and asks nothing
 ```
 
-## 2. The page's monitors {#live-data-monitor}
+## 2. The source managers {#live-data-monitor}
 
-**The page holds one `Macaw.Data.Monitor` per source it reads** ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)), over the readers of every surface it has mounted:
-- **One monitor per source** lets each source's tick run alone (§2.1): a source that hangs delays its own readers, never another source's.
-- **The page made each monitor,** so it is the process subscribed to every pushing source, whichever process ticks ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)).
-- **A source's monitor is ticked** when its readers' requests move, when it receives a push, when it is notified (§7), when a refetch is due, and every `tick:` milliseconds while one of its pools polls or reads a sliding window (`last:`). A monitor with nothing due is not ticked at all.
-- **`tick(monitor, now: ms, at: instant)`** is given the page's monotonic milliseconds and the pulse's now ([01 §7](01-processes.md#live-proc-time)), so every request's `now` is the surface's.
-- **Its options:** `every:` the env's `tick:`, `stale_after:` the env's, `backoff_max:` 30,000 ms.
-- **A reader's request that moves** (a bound param, a window, an order, a budget) is `Monitor.ask/2`; a reader added or removed (a surface mounted or unmounted, a pane opening) is `put_reader/3` or `remove_reader/2`; a source replaced is `put_source/3` (`put_sources/3`, [01 §6](01-processes.md#live-proc-api)).
+**A source's data on a host is held by one source manager** (dco-tek/macaw/macaw#108), a `Macaw.Live.Manager` process running macaw_data's `Macaw.Data.Source.Manager` value ([macaw_data 01 §6.4](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-managers)). Readers never cause queries: each **subscribes its window** to its source's manager, and the manager reads what the windows it serves lack.
+
+- **One per source per host,** keyed (`Macaw.Live.Manager.key/4`) by the source's name, the digest of its entry in the host's `sources:`, the digest of what every read asks (the request's `params` and `as_of`) and the viewer's digest, none for a source that declares itself `viewer_independent` (§6). Everything else a request asks (its window, box, region, latest, order, budget and reducer) the reader finishes itself from what the manager holds, so readers of one source that differ only in those are one manager, one demand and one holding.
+- **Started on first subscription** under `<live>.Owners`, `:transient`, by the first reader that finds none (`Macaw.Live.Manager.ensure/3`; two racing take the one started first), with that reader's `clock:`, `tick:`, `timeout:` and `stale_after:`. It is registered in the supervisor's own `Registry` with its table, never through `owners:`: managers are per node, so a cluster reads per node, and a reader finds a manager and its table without calling it.
+- **A writer only.** It describes its source and subscribes to it where it pushes, in a turn (§2.1); plans its reads (`take_reads/1`) and runs each in a turn, its answer taken with what it cost in reductions (`answer/4`, `measured:`), a failed one tried again after `tick:` doubled per failure up to 30,000 ms; buffers its source's pushes and drains them once per burst (§4); polls a source that doesn't push every `tick:` while a reader reads it (`poll/1`: an ordered source's open chunk and later, an unordered one whole); and applies a change notice of its source's name (§7).
+- **It publishes** each change in its table, ETS with `read_concurrency`: the chunks put under `{id, write_seq}`, then one object of the published index, the held slots, the status and the served facts the chunks don't carry (a source's cap and its own reduction, macaw_data#412, and the params it answered), then the versions superseded deleted. A reader that finds a version its index names already superseded reads again from the index published since.
+- **A reader reads alone** (`Macaw.Live.Manager.Reader.read/3`): the manager's table looked up in the `Registry`, its window read with `Macaw.Data.Source.Manager.read/3` over a lookup of the table, finished for its request. It never calls the manager, so a manager busy with a write holds no reader. A window not held (the manager not started, nothing read yet, its slots not read) is `loading`, unless the source is down.
+- **The table outlives its manager by a grace:** its heir is the supervisor's `<live>.Tables`, which deletes it 60 s after the manager ends, so a reader that found it just before reads it whole and never a deleted table.
+- **It tells only the readers a change concerns.** After each burst, each page of a reader whose window covers a chunk put or dropped, of a reader whose window has become held (or that its source can't answer: refused, down, or a read failed with nothing held), and of every reader when its status moved, is sent `{:macaw_live, :source, key, %{reader => status}}`, once per page. Its status is a monitor reader's ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)): `:loading` until a read answers, `:live`, `{:down, reason}` (the last data kept), `:stale` once live and unanswered past `stale_after:`; a window the value refuses is that reader's `{:down, {:request, faults}}`.
+- **Lifetime:** while a reader is subscribed, and `linger:` (5,000 ms) after the last leaves, then it stops and unsubscribes its source, so a navigation from one page to the next, or a socketless render to its connected mount (§9), finds it warm. It watches each page holding a reader, whose readers leave at its `:DOWN`. A crashed manager is restarted by `Owners`; its pages see its `:DOWN`, subscribe again, and keep what their cells hold meanwhile.
+- **The page subscribes** each reader of a source (and each derived source's output the surface's engine doesn't run) at mount, moves its window when its request's window or reads move, and unsubscribes it at unmount, a manager left with none of its readers unwatched. A reader whose request moves only in what it finishes moves nothing in its manager, and is read again at once.
+- **A page with sliding readers** moves their windows every `tick:` to the pulse's now; a page with none arms no timer.
 
 ```test:live-data-monitor-rule
-a page with two sources holds two monitors, each subscribed by the page; a source that hangs leaves the other source's readers delivered; a monitor with nothing due is not ticked; a polled source is ticked every tick: on the manual clock and a pushing one only on pushes and moves
+a page reading two sources subscribes to two managers, each subscribed to its source; a source that hangs leaves the other source's readers delivered; a manager with nothing due reads nothing; a polled source is read every tick: on the manual clock, once for every reader of it, and a pushing one only on pushes and moves
+```
+
+```test:live-data-managers-union
+two readers subscribing overlapping windows of one source cause one manager to read their union, each row once, held once, and each reads its own window from it
+```
+
+```test:live-data-managers-poll
+a polled time series is read every tick: only its open chunk and later, its settled chunks kept as they were published
+```
+
+```test:live-data-managers-readers
+a reader reads published chunks without calling the manager: a manager suspended mid-write leaves every held window readable, through the page's key and through macaw's reader
 ```
 
 ### 2.1 Turns {#live-data-turns}
 
-**A tick never runs in the page's process** (visualize D-283). A monitor's tick (describe, fetch, subscribe, drain, finish for each reader) grows with the rows: visualize measured 0.25 to 2.8 s for 10,000 to 50,000 rows. So it runs in a **turn**, a process of its own under `<live>.Tasks`, monitored by the page, which goes on answering events and messages meanwhile:
-- **The turn is given a copy of the monitor and answers the ticked monitor.** A monitor's holdings are packed columns, binaries shared by reference, so the copy in and the copy out cost the monitor's structure, never its rows: under a millisecond (D-283).
-- **While a turn runs, what would change its monitor is kept, in order, and replayed** onto the monitor it answers: each push (`handle_message/2`), each `ask/2`, `budget/2`, `put_reader/3`, `remove_reader/2` and `refetch/1`. A tick asked meanwhile runs once after it, for every reason it was asked.
-- **The liveness bound:** a turn that hasn't answered within the env's `timeout:` (5,000 ms, the first render's bound, [macaw 06 §3.5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch)) is killed. The page keeps the monitor it had with the edits replayed, draws the source's readers that hold no delivery `loading` as `fetch/2` draws a hung fetch, and ticks again at the source's next due time.
-- **A turn that crashes** leaves the page and its monitor as they were; the page ticks again at the next due time. A fault in a source is a value in its monitor's status ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)), so a crash here is a bug and never the page's end.
-- **The derived sources' pulse is a turn too:** `Engine.run/2` runs beside the page, with `Engine.push/4` replayed the same way, so a slow derived source never holds an event.
+**No read, finish or derived pulse runs in the page's process** (visualize D-283), **nor a read in the manager's.** A source's read grows with its rows, and finishing a window (reducing 50,000 rows to a budget) is seconds of work. So each runs in a **turn**, a process of its own under `<live>.Tasks`, monitored by the process that started it, which goes on answering events and messages meanwhile:
+- **A manager's reads** (and its describe and subscribe) are its turns: the manager drains, publishes and plans while they run, and takes each answer when it comes, so its readers' moves and its pushes meanwhile are applied when the answer lands, by position (§4). A read asked while one runs for the same slots is planned once.
+- **A page's read turns** (`Macaw.Live.Page.Reads`) read its readers' windows from their managers' tables and finish each for its request: one turn per manager at a time, of every reader of it the page named; a reader named while one runs is read once after it.
+- **The derived sources' pulse is a turn too** (`Macaw.Live.Turn`): `Engine.run/2` runs beside the page, given a copy of the engine, with `Engine.push/4` made meanwhile replayed onto the engine it answers.
+- **The liveness bound:** a turn that hasn't answered within the env's `timeout:` (5,000 ms, the first render's bound, [macaw 06 §3.5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch)) is killed, its bound armed on the clock before its work begins. A killed read leaves its manager's status as it was, so a source that never answered stays `loading`, as `fetch/2` draws a hung fetch, and it is read again after the backoff; a killed read turn of a page leaves its readers what they held.
+- **A turn that crashes** is a bug, never a source's answer: a source's fault is a value in its status. A crashed read is taken as a killed one, and the manager and the page run on.
+- **The process ending ends its turns:** each turn watches the process that started it and stops at its `:DOWN`, within one message.
 
 ```test:live-data-turns-rule
-while a turn ticks a 50,000-row source the page answers an event and info/1 at once; pushes, asks and budgets made during the turn are applied in order to the monitor it answers, and a tick asked meanwhile runs once after it; a turn past timeout is killed, its readers without a delivery drawn loading, and the next due tick runs; a crashing turn leaves the page running; the copy in and out is independent of the rows held
+while a manager reads a 50,000-row source in a turn the page answers an event and info/1 at once; a push and the readers moved meanwhile are applied when it answers, and the read is made once; a read past timeout is killed, its readers without a delivery drawn loading, and the read is tried again; a crashing read leaves its manager and the page running; the published index is independent of the rows held
 ```
 
 ## 3. Pulses {#live-data-pulses}
@@ -92,54 +114,48 @@ a derived source reading two sources that change in one pulse runs once with bot
 
 ## 4. Push sources {#live-data-push}
 
-**A pushing source is the source's changelog** ([macaw_data 01 §4](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-push)), and its monitor is the loop that holds it:
-- **Subscribing** is the monitor's, at the first tick: the page is the subscriber.
-- **A push arrives at the page** as `{:macaw_source, ref, message}`. The runtime's `:handle_info` hook hands it to the source's monitor (`handle_message/2`), or keeps it for replay while a turn runs (§2.1), and marks a data pulse.
-- **Draining is coalesced:** the pushes waiting when the pulse ticks the monitor are drained once (`Push.drain/2`), whatever their number, and each reader of the pool is finished from the holding once ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)): a delivery per reader, each reduced to its own budget.
-- **A sliding window trims:** each tick drops the chunks wholly before the window (`Push.trim/2`), copying none.
-- **A gap or a resolution mismatch** is the monitor's to fetch again; the readers keep their last delivery until it answers.
+**A pushing source is the source's changelog** ([macaw_data 01 §4](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-push)), and its manager is the one holding it:
+- **Subscribing** is the manager's, in its describe turn: the manager is the subscriber, so the pushes arrive in its mailbox, never a page's.
+- **Draining is coalesced:** the pushes in its mailbox are buffered (`receive/2`) and drained once (`drain/2`) at the end of the burst, whatever their number, and published once; each reader whose window a change concerns is told, its page reading it in its next pulse, so the pushes of three sources within the debounce are one pulse (§3).
+- **A read's answer hands off by its position** ([macaw_data 01 §6.4.4](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-managers-reads)): a pushing source given the subscription states its snapshot's position, the increments after it applied after it.
+- **A gap or a resolution change** holds the increments behind it until a snapshot is handed in: the manager fetches one of the demanded window under its subscription, in a turn, and hands it in as the source's own snapshot message, once per gap (macaw_data#413); the readers keep what they hold meanwhile.
 - **Finishing per reader** means two cells reading one pushing source at two budgets each get their own delivery, from one holding and one subscription.
 
 ```test:live-data-push-rule
-fifty pushes between two pulses drain once and each reader of the source receives one delivery finished for it; a sliding window trims whole chunks; a gap fetches a snapshot while readers keep their last delivery; a push of an unmounted surface's source is ignored
+fifty pushes between two pulses drain once in their manager and each reader of the source receives one delivery finished for it; a sliding window moves with the page's now; a gap fetches a snapshot while readers keep their last delivery; a push after the last reader leaves changes no page
 ```
 
-## 5. Pooling within a page {#live-data-pool-page}
+## 5. Sharing within a page {#live-data-pool-page}
 
-**Sources are named and pooled by the page** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). Readers of one source, in any cell of any surface the page has mounted, whose requests are equal but for their budgets and reducers, are **one pool** of the source's monitor: one subscription, one holding, one fetch at the largest budget (`Finish.pooled/1`), and each reader reduced to its own (`Finish.reduce/5`). This is `fetch/2`'s pooling within a surface, extended to the page.
+**Sources are named and shared by the page** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). Readers of one source, in any cell of any surface the page has mounted, whose requests ask the same params and `as_of` with the same viewer, subscribe to **one manager**: one subscription, one holding, one read of the union of their windows, each reader finishing its own window to its own budget and reducer. A budget or an order that moves reads nothing.
 
 ```test:live-data-pool-page-rule
-two surfaces' cells reading one source with equal requests and different budgets cost one fetch at the larger budget and each receives its own reduction; a reader whose request moves alone leaves the pool and an emptied pool is unsubscribed
+two surfaces' cells reading one source with different budgets subscribe to one manager, which reads it once, each reduced to its own; a reader whose request moves in what it finishes keeps its manager, one whose params move leaves it, and a manager left with no reader is unsubscribed after its linger
 ```
 
-## 6. Pooling across pages {#live-data-pool-pages}
+## 6. Sharing across pages {#live-data-pool-pages}
 
-**A request to a source that declares itself `viewer_independent` is fetched once, with the anonymous viewer, for every page making it** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)), by a `Macaw.Live.Pool`. A source that doesn't declare it is never pooled across viewers.
+**A manager is the host's, not a page's:** every page reading a source with the same entry, params, `as_of` and viewer subscribes to the same manager, so overlapping windows are one demand and one read across pages ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)).
 
-- **Its key** is the source's name, the digest of its source term and the digest of the request without its viewer, budget and reducer (`Macaw.Layers.Document.digest/1`). A sliding window is keyed by its `last:` seconds, unresolved, so pages at slightly different nows share one pool; the pool resolves it at its own tick's now, which is then the `now` its deliveries are as of. A fixed window is keyed by its range.
-- **One pool per key,** registered through the supervisor's `owners:` ([01 §1](01-processes.md#live-proc-supervisor)) and started under `<live>.Owners`, `:transient`. A page that finds none starts it; two pages racing take the one started first (`{:already_started, pid}`).
-- **Joining:** `Pool.join(pool, page, reader, budget)` answers `{:ok, seq, delivery | nil}`, the pool's current delivery. The pool monitors each joined page, and fetches at the largest budget among them, its monitor's `budget/2` moving as pages join and leave.
-- **Delivering:** each changed delivery is broadcast once, through the notification behavior (§7), on the pool's topic, as `{:macaw_live, :pool, key, seq, delivery}`, the pooled delivery at the largest budget. **Each page reduces it to its own readers** (`Finish.reduce/5`), so a reader's delivery is the answer finished for it alone, and the pool's work doesn't grow with its readers' budgets.
-- **Sequence:** `seq` increases by one per broadcast. A page that receives one past the next it expects calls `Pool.current/1` and takes its answer (§4's handoff, one level up); an older one is ignored.
-- **Lifetime:** a pool lives while a page is joined and `linger:` (5,000 ms) after the last leaves, then stops and unsubscribes its source, so a navigation from one page to the next keeps its pool warm.
-- **A crashed pool** is restarted by `Owners`; its pages see its `:DOWN`, join again, and keep their readers' last deliveries meanwhile, drawn `loading` until the new pool answers.
-- **A surface whose state is `:shared`, watched by many viewers,** costs one fetch per pulse for each request its sources serve viewer-independently, as a visualize board did for every viewer.
+- **A source that declares itself `viewer_independent` has one manager for every viewer,** which reads it with the anonymous viewer (`Manager.new/3` takes none); a source that doesn't is never shared across viewers: each viewer has a manager of its own, keyed by the viewer's digest and reading with that viewer.
+- **A sliding window shares its manager across pages at different nows:** a manager's key holds no window, and each page subscribes its window resolved at its own now.
+- **A surface whose state is `:shared`, watched by many viewers,** costs one read per change for each source it reads viewer-independently, as a visualize board did for every viewer.
 
 ```test:live-data-pool-pages-rule
-two pages making one viewer-independent request cost one fetch, with the anonymous viewer, at the larger of their budgets, each page receiving its own reduction; a viewer-dependent source is fetched per page; a sliding window shares one pool across pages at different nows; a missed broadcast is caught up from current/1; the pool lingers after the last page leaves and then unsubscribes; a crashed pool is rejoined
+two pages reading one viewer-independent source subscribe to one manager, which reads it once with the anonymous viewer, each page reducing its own window to its own budget; a viewer-dependent source has a manager per viewer; sliding windows at different nows share one manager; a crashed manager is subscribed again; it lingers after the last reader leaves and then unsubscribes
 ```
 
 ## 7. Change notification {#live-data-notify}
 
-**"This source's data changed; re-read it"** ([macaw_data 01 §5](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-change)). A writer (an editing component after a commit, a host after an import) announces a change to a source **by the name the host maps it under**, and every reader of that name re-fetches:
+**"This source's data changed; re-read it"** ([macaw_data 01 §5](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-change)). A writer (an editing component after a commit, a host after an import) announces a change to a source **by the name the host maps it under**, and every manager of that name reads it again:
 
 ```elixir
 :ok = Macaw.Live.notify(MyApp.Macaw, "services")
 ```
 
-- **Addressed per host, by source name** (macaw#108's second question): the name in a host's `sources:` map, which is the only name a page and a writer share. A page subscribes, at mount, to the topic of each source name its readers read, and unsubscribes at unmount.
-- **What a notification does:** the page marks a data pulse that refetches every pool of that source's monitor (`refetch/1`); a cross-page pool subscribed to the same topic refetches once for all its pages. A pushing source needs no notification, and one is harmless: its monitor refetches a snapshot and the handoff drops what it already holds.
-- **Notifications coalesce** under the pulse's debounce, so a burst of writes costs one refetch.
+- **Addressed per host, by source name** (macaw#108's second question): the name in a host's `sources:` map, which is the only name a writer and a page share. Each manager subscribes, when it starts, to the topic of its source's name; pages subscribe to none.
+- **What a notification does:** its manager applies it as `notify/2` of `Change.all/1`, every held slot due a read, and reads them once; the readers whose windows the answer changes are told (§2). A pushing source needs no notification, and one is harmless.
+- **Notifications coalesce:** a burst in the manager's mailbox is one read, and the readers told are read in their pages' next pulse.
 
 **`Macaw.Live.Notify` is the transport,** a behavior over an argument ([macaw 00 goal 3](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals)):
 
@@ -151,11 +167,11 @@ two pages making one viewer-independent request cost one fetch, with the anonymo
 
 - **`Macaw.Live.Notify.Local`**, the default, reaches this node only, through a `Registry` of duplicate keys the supervisor starts (`<live>.Topics`).
 - **`Macaw.Live.Notify.PubSub`** takes a `Phoenix.PubSub` name and reaches every node the host's PubSub does.
-- **Topics** are prefixed by the supervisor's name, so two hosts sharing a PubSub never hear each other: `"macaw:<live>:source:<name>"`, `"macaw:<live>:pool:<digest>"`, `"macaw:<live>:shared:<digest>"`.
-- **A broadcast that answers an error** is reported in `info/1` and changes nothing else; a missed message is caught up by the sequence rules of §6 and [04 §1](04-cross-process.md#live-edges-protocol).
+- **Topics** are prefixed by the supervisor's name, so two hosts sharing a PubSub never hear each other: `"macaw:<live>:source:<name>"`, `"macaw:<live>:shared:<digest>"`.
+- **A broadcast that answers an error** is `Macaw.Live.notify/2`'s `{[:notify], {:broadcast, reason}}` and changes nothing else.
 
 ```test:live-data-notify-rule
-a notification by source name refetches every pool of that name on every page, once for a burst within the debounce, and a cross-page pool once for all its pages; a page that unmounted hears nothing; Local reaches this node and PubSub a second node; two supervisors sharing a PubSub never hear each other's topics
+a notification by source name reaches every manager of that name, which reads it again once for a burst and tells every page reading it; a manager with no reader left is no reader of it; Local reaches this node and PubSub a second node; two supervisors sharing a PubSub never hear each other's topics
 ```
 
 ## 8. Drawn states while data moves {#live-data-drawn}
@@ -184,33 +200,38 @@ for generated statuses and deliveries, a live cell's drawn state equals fetch/2'
 ## 9. The first renders and the liveness bound {#live-data-first}
 
 macaw#108's third question, settled:
-- **Before the socket connects**, the page fetches once with `Macaw.Surface.fetch/2`: each fetch in a bounded process, all concurrently, each bounded by `timeout:` (5,000 ms), a fetch unanswered by then drawn `loading` ([macaw 06 §3.5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch)). The HTTP request never waits longer than that for data.
-- **Connected**, the page starts its monitors and their first turns and waits up to `first_wait:` (1,000 ms) for them. What answered is rendered; what didn't is drawn `loading` and rendered when it answers. A turn is still bounded by `timeout:` (§2.1).
-- **So the loading state appears** after `timeout:` on a page with no socket, and after `first_wait:` on a connected one, and never before.
+- **Before the socket connects**, the page fetches once with `Macaw.Surface.fetch/2` through the host's source managers: macaw_live passes it `manager: {Macaw.Live.Reader, reader}` ([macaw 06 §3.5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch), macaw#443), every reader's manager subscribed first so the reads wait for the slowest, not their sum. Each window held is read at once; one not held waits, in the request, up to `timeout:` (5,000 ms) for its manager to say it is held, and is drawn `loading` after it. The HTTP request never waits longer than that for data.
+- **Connected**, the page subscribes its readers, the wait's bound armed first, and waits up to `first_wait:` (1,000 ms) for their managers' answers and the reads they start. What answered is rendered; what didn't is drawn `loading` and rendered when it answers. A read is still bounded by `timeout:` (§2.1).
+- **The managers the socketless render read linger** (§2), so the connected mount after it reads them warm: a source the socketless render waited for is drawn live at once, fetched once for both renders.
+- **So the loading state appears** after `timeout:` on a page with no socket, and after `first_wait:` on a connected one whose managers aren't warm, and never before.
+- **`Macaw.Live.Reader`** is macaw's reader over the managers for a host's own calls too: `manager: Macaw.Live.Reader.new(live, sources, independent: names)` in `Macaw.Page.check/3`'s or `Macaw.Surface.legal/2`'s env reads a field's distinct values (`distinct/4`) from the source's manager, whole, once per `{source, field}`, never calling the manager.
 
 ```test:live-data-first-rule
-a source answering after 200 ms is drawn live in both renders; one answering after 3 s is drawn live in the socketless render and loading in the connected one until it answers; one that hangs is drawn loading after timeout socketless and after first_wait connected, all on the manual clock
+a source answering after 200 ms is drawn live socketless, read through its manager, and the connected mount after it reads that manager warm, fetching nothing; one answering after 3 s is live socketless and, its manager lingered out, loading connected until it answers; one that hangs is loading after timeout socketless and after first_wait connected, its read killed at timeout, on the manual clock
 ```
 
 ## 10. Budgets at the measured size {#live-data-budgets}
 
 **A slot's budget is evaluated at the cell's size in the mode** ([macaw_component 02 §5](https://github.com/dcoai/macaw_component/blob/main/spec/02-rendering.md#components-rendering)): the declared size until the first measurement, the measured container after it.
-- **A measured size arrives** from the client ([05 §7](05-client.md#live-client-wire)). The page recomputes the cell's readers at it (`readers/2` with the cell's size), and each budget that moved is `Monitor.budget/2` or `ask/2`: a source that honors `:budget` fetches again, any other is finished again from its holding ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)).
+- **A measured size arrives** from the client ([05 §7](05-client.md#live-client-wire)). The page recomputes the cell's readers at it (`readers/2` with the cell's size), and each reader whose budget moved is read again from what its manager holds: **a budget never reads its source**, whether the source honors `:budget` or not, since a manager holds a reader's window whole.
 - **A bound setting a budget reads** moves it the same way: `affected/2` lists the slots of a cell whose settings changed ([macaw 03 §1.5](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-value)).
-- **The ceiling clamps every budget,** a clamped one `reduced_by: :runtime`; a component is never handed nothing because it asked for too much.
+- **The ceiling clamps every budget,** a clamped one `reduced_by: :runtime`; a component is never handed nothing because it asked for too much. A window larger than its reader's budget is reduced by the runtime, so its delivery says `reduced_by: :runtime` and its cell draws `capped`, as `fetch/2` draws a reduction.
 - **A moved budget recomputes the contained cell's heap limit** ([02 §6](02-contained-cells.md#live-cells-heap)).
 
 ```test:live-data-budgets-rule
-a cell measured wider asks a larger budget, a budget-honoring source fetching again and another finished from its holding; a narrower one reduces without fetching; every budget stays within the ceiling; a moved budget raises the contained cell's heap limit at once
+a cell measured wider asks a larger budget, read from the window its manager holds whole whether its source honors budgets or not, fetching nothing; a narrower one reduces without fetching; every budget stays within the ceiling; a moved budget raises the contained cell's heap limit at once
 ```
 
 ## Decisions made in this file {#live-data-decisions}
 
-- **One monitor per source, each ticked in its own turn.** `macaw_data`'s monitor makes its calls in the caller, so one monitor over every source would let one hung source hold every other's readers; a monitor per source bounds each turn by `timeout:` alone.
-- **The derived sources' pulse runs in a turn too.** visualize kept its virtual sources in the board's process (D-283); here a slow derived source must not hold a visitor's event, and `Macaw.Data.Derived.Engine` is a value that crosses as cheaply as a monitor.
-- **A cell whose slots refetch renders once, when they answer.** It never shows its new settings over its old rows. A cell whose slots don't move renders at once.
+- **A source's data is its manager's, one per source per host** (macaw#108). Pooling by request (a monitor per source on each page, a cross-page pool per request) held the rows two windows share twice and read a polled source whole each poll; a manager holds each chunk once, for every reader on the host, and reads only what its readers' windows lack.
+- **Managers are per node, registered in the supervisor's own `Registry`** with their tables, never through `owners:`: a table is readable on its node only, and a reader finds it without calling the manager.
+- **A reader never calls its manager.** A manager is a writer; its readers read its ETS table in their own processes (or turns), so a slow drain holds no reader, and the table's heir keeps it past the manager's end, so no reader ever reads a deleted table.
+- **Finishing runs in the page's read turns, not the page.** A reader's window reduced to its budget grows with the rows; a turn keeps it off the page's process as the monitor's tick was (D-283).
+- **A manager's key holds what every read asks, `params` and `as_of`, and the viewer; never the window, order or budget**, which each reader finishes. A budget therefore never reads its source again, and a budget-honoring source is read whole for its window: the cost of one holding for every reader.
+- **A manager reads the clock for its reads' `now`.** It serves every page of the host at once, so no one page's now is its; each page still reads the clock once per pulse for its own requests and contexts ([01 §7](01-processes.md#live-proc-time)).
+- **A cell whose slots move renders once, when they answer.** It never shows its new settings over its old rows. A cell whose slots don't move renders at once.
 - **Change notification is addressed by the host's source name** (macaw#108): it is the only name a writer and a page share; per-page addressing would make a writer know which pages read it.
-- **A cross-page pool broadcasts the pooled delivery, and each page reduces it for its own readers.** The pool's work stays one fetch and one finish whatever its readers ask, and the broadcast is one message per change.
-- **A sliding window pools by its `last:` seconds,** resolved at the pool's now; keyed by its resolved range, two pages would never pool.
-- **A pool lingers 5,000 ms** after its last page leaves, so live navigation between pages reading it keeps one subscription.
-- **The liveness bound and the loading state** (macaw#108): `timeout:` (5,000 ms) bounds every fetch and turn; a socketless render draws `loading` after it, a connected one after `first_wait:` (1,000 ms).
+- **A manager lingers 5,000 ms** after its last reader leaves, so live navigation between pages reading it, and a socketless render's connected mount, keep one holding.
+- **The liveness bound and the loading state** (macaw#108): `timeout:` (5,000 ms) bounds every read and turn; a socketless render draws `loading` after it, a connected one after `first_wait:` (1,000 ms).
+- **Bridges, until macaw_data's manager carries them:** a source's served cap, its own reduction and its params, carried by the manager process beside its index (macaw_data#412), and a pushing source's gap closed by a snapshot the process fetches and hands in (macaw_data#413).

@@ -6,7 +6,7 @@ defmodule Macaw.Live.PulseTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Data.{Delivery, Monitor}
+  alias Macaw.Data.Delivery
   alias Macaw.Data.Derived.Engine
   alias Macaw.Data.Source.Push
   alias Macaw.Live.Clock.Manual
@@ -49,29 +49,16 @@ defmodule Macaw.Live.PulseTest do
     end
   end
 
-  # The subscription a source's pool `pick` holds in the page's monitor, and its next
-  # increment's number.
-  defp subscription(view, source, pick \\ fn _ask -> true end) do
-    page = page(view)
-    {_key, monitor} = Enum.find(page.monitors, fn {{name, _}, _m} -> name == source end)
-    {ref, key} = Enum.find(monitor.refs, fn {_ref, {_source, ask}} -> pick.(ask) end)
-    {ref, Push.position(monitor.pools[key].push) + 1}
+  # The manager of `source` the page reads, its subscription and its next increment's
+  # number.
+  defp subscription(view, source) do
+    [{pid, info}] = managers(view, source)
+    {pid, info.ref, info.position + 1}
   end
 
-  # A push to every subscription the page holds of `source`, as the source sends one to
-  # each of its subscribers, each numbered after the last its pool holds (`gap` more).
-  defp push_all(view, source, delivery, gap \\ 0) do
-    page = page(view)
-
-    for {{name, _}, monitor} <- page.monitors, name == source, {ref, key} <- monitor.refs do
-      seq = Push.position(monitor.pools[key].push) + 1 + gap
-      send(view.pid, Push.increment_message(ref, seq, delivery))
-    end
-
-    # Taken by the page before the test moves the clock.
-    _ = :sys.get_state(view.pid)
-    :ok
-  end
+  # A push to every manager the page reads of `source`, as the source sends one to each
+  # of its subscribers, each numbered after the last it holds (`gap` more).
+  defp push_all(view, source, delivery, gap \\ 0), do: push(view, source, delivery, gap)
 
   defp rows(hosts), do: for(h <- hosts, do: %{"t" => Fixtures.now(), "v" => 1.0, "host" => h})
 
@@ -155,9 +142,10 @@ defmodule Macaw.Live.PulseTest do
 
     # An equal delivery marks nothing: a schema pushed again is drained and ticks, and no
     # cell renders.
-    {ref, _seq} = subscription(view, "services")
+    {manager, ref, _seq} = subscription(view, "services")
     {:ok, description} = Macaw.Data.Source.describe(%Macaw.Live.Test.Rows{}, nil)
-    send(pid, Push.schema_message(ref, description.schema))
+    send(manager, Push.schema_message(ref, description.schema))
+    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
     _ = :sys.get_state(pid)
     Manual.advance(clock, 250)
     settle(view)
@@ -239,7 +227,7 @@ defmodule Macaw.Live.PulseTest do
 
   # live-data-push-rule
   @tag verifies: ["spec/03-live-data.md#live-data-push-rule"]
-  test "fifty pushes between two pulses drain once and each reader of the source receives one delivery finished for it; a sliding window trims whole chunks; a gap fetches a snapshot while readers keep their last delivery; a push of an unmounted surface's source is ignored",
+  test "fifty pushes between two pulses drain once in their manager and each reader of the source receives one delivery finished for it; a sliding window moves with the page's now; a gap fetches a snapshot while readers keep their last delivery; a push after the last reader leaves changes no page",
        context do
     push(context)
   end
@@ -253,17 +241,18 @@ defmodule Macaw.Live.PulseTest do
     Reports.listen("#{s}-count_services")
     flush(:fetched)
 
-    # Fifty pushes between two pulses: one drain in one turn, one delivery per reader.
-    {ref, seq} = subscription(view, "services", &(&1.order == []))
+    # Fifty pushes between two pulses: drained by their manager, one delivery per reader,
+    # read in one read turn.
+    {manager, ref, seq} = subscription(view, "services")
     turned = page(view).turned
 
     for i <- 0..49,
-        do: send(pid, Push.increment_message(ref, seq + i, increment(["n#{i}"])))
+        do: send(manager, Push.increment_message(ref, seq + i, increment(["n#{i}"])))
 
-    _ = :sys.get_state(pid)
-
+    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
     _ = page(view)
-    assert page(view).turn == %{}
+    assert page(view).reading == %{}
     Manual.advance(clock, 250)
     settle(view)
     assert page(view).turned > turned
@@ -271,36 +260,36 @@ defmodule Macaw.Live.PulseTest do
     assert renders("#{s}-count_services") == 1
     assert flush(:fetched) == []
 
-    # Each reader of the source's pool finished for itself: the count's own budget.
-    {_key, monitor} = Enum.find(page(view).monitors, fn {{name, _}, _m} -> name == "services" end)
-    deliveries = Monitor.deliveries(monitor)
-    assert Macaw.Data.Table.size(deliveries["#{s}-count_services/rows"].rows) == 53
+    # Each reader of the source finished for itself: the count's own budget.
+    {_status, delivery} = page(view).reads["#{s}-count_services/rows"]
+    assert Macaw.Data.Table.size(delivery.rows) == 53
 
     # A gap: an increment past the next fetches a snapshot; the readers keep their last
     # delivery meanwhile.
-    {ref, seq} = subscription(view, "services", &(&1.order == []))
+    {manager, ref, seq} = subscription(view, "services")
     push_all(view, "services", increment(["late"]), 5)
     Manual.advance(clock, 250)
     settle(view)
     assert [{:fetched, "services", _, _} | _] = flush(:fetched)
     assert render(view) =~ "Services: "
 
-    # A push of a surface unmounted is ignored: its subscription is gone with its monitor.
+    # A push after the surface unmounted changes no page: its readers left their manager.
     :ok =
       run(view, fn socket ->
         {:ok, socket} = Macaw.Live.unmount(socket, s)
         {:ok, socket}
       end)
 
-    send(pid, Push.increment_message(ref, seq + 6, increment(["gone"])))
+    send(manager, Push.increment_message(ref, seq + 6, increment(["gone"])))
+    {:ok, info} = Macaw.Live.Manager.info(manager, :infinity)
     _ = page(view)
     assert Process.alive?(pid)
-    assert page(view).monitors == %{} and page(view).early == []
+    assert info.readers == %{}
+    assert page(view).sources == %{} and page(view).readers == %{}
 
     # A sliding window moves with the page's now each `tick:`: the reader is asked at the
-    # pulse's now and its monitor ticked once, which trims the holding's chunks wholly
-    # before the window (`Push.trim/2`, the monitor's own) or, when what it holds doesn't
-    # answer the window, fetches it once.
+    # pulse's now and its window moved in its manager, which reads at most what its
+    # holding doesn't answer.
     sliding(context)
   end
 
@@ -328,7 +317,7 @@ defmodule Macaw.Live.PulseTest do
     settle(view)
     flush(:fetched)
     name = "#{s}-count/rows"
-    ask = fn -> Enum.find_value(page(view).monitors, &elem(&1, 1).readers[name]).ask end
+    ask = fn -> page(view).readers[name] end
     [_from, to] = ask.().window
 
     Manual.advance(clock, 1_000)
@@ -340,6 +329,6 @@ defmodule Macaw.Live.PulseTest do
     assert length(flush(:fetched)) <= 1
     # Armed again for the next `tick:`.
     pid = view.pid
-    assert Enum.any?(Manual.pending(clock), &match?({_, ^pid, {:macaw_live, :due, _, _}}, &1))
+    assert Enum.any?(Manual.pending(clock), &match?({_, ^pid, {:macaw_live, :slide, _}}, &1))
   end
 end

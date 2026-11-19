@@ -21,9 +21,11 @@ defmodule Macaw.Live.Supervisor do
       behavior's subscribers (spec/03 §7);
     * `<name>.Cells`, a `DynamicSupervisor` of every contained cell, `:temporary`
       (spec/02);
-    * `<name>.Owners`, a `DynamicSupervisor` of every `:shared` owner and cross-page pool,
-      `:transient` (spec/04);
+    * `<name>.Owners`, a `DynamicSupervisor` of every `:shared` owner and source manager,
+      `:transient` (spec/04, spec/03 §2);
     * `<name>.Tasks`, a `Task.Supervisor` of turns and proofs (spec/03 §2.1, spec/01 §3.3);
+    * `<name>.Tables`, the heir of every source manager's table, which keeps it a grace
+      past the manager's end (spec/03 §2);
     * the asset store's process, when the store needs one: a store module exporting
       `child_spec/1` is started with its argument and `name: <name>.Assets` (spec/06 §2);
     * the proxy cache's process, when the cache needs one, the same way, as
@@ -92,21 +94,30 @@ defmodule Macaw.Live.Supervisor do
 
   @doc """
   The name of one of the supervisor's children, derived from the host's name:
-  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:assets`, `:proxy_cache` or
-  `:renders`.
+  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:tables`, `:assets`,
+  `:proxy_cache` or `:renders`.
 
       iex> Macaw.Live.Supervisor.child(MyApp.Macaw, :tasks)
       MyApp.Macaw.Tasks
   """
   @spec child(
           atom(),
-          :registry | :topics | :cells | :owners | :tasks | :assets | :proxy_cache | :renders
+          :registry
+          | :topics
+          | :cells
+          | :owners
+          | :tasks
+          | :tables
+          | :assets
+          | :proxy_cache
+          | :renders
         ) :: atom()
   def child(name, :registry), do: Module.concat(name, Registry)
   def child(name, :topics), do: Module.concat(name, Topics)
   def child(name, :cells), do: Module.concat(name, Cells)
   def child(name, :owners), do: Module.concat(name, Owners)
   def child(name, :tasks), do: Module.concat(name, Tasks)
+  def child(name, :tables), do: Module.concat(name, Tables)
   def child(name, :assets), do: Module.concat(name, Assets)
   def child(name, :proxy_cache), do: Module.concat(name, ProxyCache)
   def child(name, :renders), do: Module.concat(name, Renders)
@@ -142,7 +153,9 @@ defmodule Macaw.Live.Supervisor do
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
-        {Task.Supervisor, name: child(name, :tasks)}
+        {Task.Supervisor, name: child(name, :tasks)},
+        # The heir of every source manager's table (spec/03 §2), started before any manager.
+        {Macaw.Live.Manager.Tables, name: child(name, :tables)}
       ] ++
         store(name, :assets, opts[:assets]) ++
         store(name, :proxy_cache, opts[:proxy_cache]) ++ store(name, :renders, opts[:renders])

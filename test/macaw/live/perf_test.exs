@@ -31,7 +31,7 @@ defmodule Macaw.Live.PerfTest do
   defp assert_move(m, bound) do
     assert m.total <= bound,
            "the move walked every item: #{m.total} reductions (page #{m.reductions.page}, " <>
-             "cell #{m.reductions.cell}, turn #{m.reductions.turn}), bound #{bound}"
+             "cell #{m.reductions.cell}, turn #{m.reductions.turn}, manager #{m.reductions.manager}), bound #{bound}"
 
     assert m.bytes <= @diff, "the move resent the drawing: #{m.bytes} bytes of diff"
     m
@@ -66,7 +66,7 @@ defmodule Macaw.Live.PerfTest do
     for k <- 1..2 do
       m = Moves.data(counting, %{(10 * k) => k})
       assert m.reductions.page + m.reductions.cell <= @own
-      assert m.reductions.turn <= @turn
+      assert m.reductions.turn + m.reductions.manager <= @turn
     end
 
     # Visualize's Expert board: 480 items.
@@ -178,20 +178,13 @@ defmodule Macaw.Live.PerfTest do
     # A value ignoring a new delivery answers unchanged: its batch taken, no value copied
     # back, its component not updated.
     seq = cell(view, "#{s}-pieces").seq
-    page = page(view)
-    {_key, monitor} = Enum.find(page.monitors, fn {{name, _}, _m} -> name == "services" end)
 
-    for {ref, key} <- monitor.refs do
-      position = Macaw.Data.Source.Push.position(monitor.pools[key].push)
+    {:ok, increment} =
+      Macaw.Data.Delivery.new([%{"t" => Fixtures.now(), "v" => 9.0, "host" => "d"}],
+        types: %{"t" => :time, "v" => :number, "host" => :category}
+      )
 
-      {:ok, increment} =
-        Macaw.Data.Delivery.new([%{"t" => Fixtures.now(), "v" => 9.0, "host" => "d"}],
-          types: %{"t" => :time, "v" => :number, "host" => :category}
-        )
-
-      send(view.pid, Macaw.Data.Source.Push.increment_message(ref, position + 1, increment))
-    end
-
+    push(view, "services", increment)
     settle(view)
     pieces = cell(view, "#{s}-pieces")
     assert pieces.run.batch == List.last(before) + 1 and pieces.seq == seq
@@ -345,8 +338,8 @@ defmodule Macaw.Live.PerfTest do
     assert after_idle - before == 0
     assert page(view).due == %{}
 
-    # A page answers while its data moves: an event on a page whose 50,000-row source is
-    # mid-turn is answered, and its state applied, while the turn is still held.
+    # A page answers while its data moves: an event on a page whose 50,000-row source's
+    # manager is mid-read is answered, and its state applied, while the read is held.
     {:ok, gate} = Macaw.Live.Test.Gate.start_link(self())
     overrides = [gate: gate, metrics: 50_000, debounce: 0]
     {:ok, busy, _html} = visit(context, [{{:status, "busy"}, overrides}])
@@ -354,12 +347,13 @@ defmodule Macaw.Live.PerfTest do
     Macaw.Live.Test.Gate.hold(gate)
     label(busy, %{"label" => "one", "agg" => "max"})
     assert_receive {:held, "metrics"}, 5_000
+    [{held, _info}] = managers(busy, "metrics")
     label(busy, %{"label" => "two", "agg" => "mean"})
     assert render(busy) =~ "<p>two</p>"
-    assert page(busy).turn != %{}
+    assert {:ok, %{turns: [_read]}} = Macaw.Live.Manager.info(held, :infinity)
     Macaw.Live.Test.Gate.release(gate)
     settle(busy)
-    assert page(busy).turn == %{}
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(held, :infinity)) end)
   end
 
   # live-perf-wire-rule

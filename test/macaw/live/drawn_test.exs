@@ -107,20 +107,11 @@ defmodule Macaw.Live.DrawnTest do
     Manual.advance(clock, 0)
     settle(view)
     assert drawn(view, s, "both") == :live
-    page = page(view)
-    {_key, monitor} = Enum.find(page.monitors, fn {{name, _}, _m} -> name == "services" end)
 
-    for {ref, key} <- monitor.refs do
-      seq = Macaw.Data.Source.Push.position(monitor.pools[key].push) + 1
+    {:ok, rows} =
+      Delivery.new(Rows.rows(4), types: %{"t" => :time, "v" => :number, "host" => :category})
 
-      {:ok, rows} =
-        Delivery.new(Rows.rows(4),
-          types: %{"t" => :time, "v" => :number, "host" => :category}
-        )
-
-      send(view.pid, Macaw.Data.Source.Push.increment_message(ref, seq, rows))
-    end
-
+    push(view, "services", rows)
     settle(view)
     Manual.advance(clock, 0)
     settle(view)
@@ -129,7 +120,7 @@ defmodule Macaw.Live.DrawnTest do
 
   # live-data-first-rule
   @tag verifies: ["spec/03-live-data.md#live-data-first-rule"]
-  test "a source answering after 200 ms is drawn live in both renders; one answering after 3 s is drawn live in the socketless render and loading in the connected one until it answers; one that hangs is drawn loading after timeout socketless and after first_wait connected, all on the manual clock",
+  test "a source answering after 200 ms is drawn live socketless, read through its manager, and the connected mount after it reads that manager warm, fetching nothing; one answering after 3 s is live socketless and, its manager lingered out, loading connected until it answers; one that hangs is loading after timeout socketless and after first_wait connected, its read killed at timeout, on the manual clock",
        context do
     first(context)
   end
@@ -140,30 +131,35 @@ defmodule Macaw.Live.DrawnTest do
   defp first(context) do
     clock = context.clock
 
-    # Answering after 200 ms: live in the socketless render, and in the connected one,
-    # whose wait (1,000 ms) it answers within.
+    # Answering after 200 ms: live in the socketless render, read through the manager it
+    # starts; the connected mount after it reads that manager, warm, and fetches nothing.
     s = unique("f")
     {:ok, gate} = Gate.start_link(self(), answer: {clock, 200})
-    static = static(context, [{{:status, s}, [gate: gate]}])
-    assert count(static, s)
-
-    {:ok, view, html} =
-      connect(context, [{{:status, s}, [gate: gate]}], fn -> Gate.hold(gate) end)
-
+    Gate.hold(gate)
+    mounts = [{{:status, s}, [gate: gate, notify: self()]}]
+    static = static(context, mounts)
     assert_received {:held, "metrics"}
+    assert count(static, s)
+    assert [_one] = for({:fetched, "metrics", _params, _now} <- flush(:fetched), do: :fetched)
+
+    {:ok, view, html} = connect(context, mounts, fn -> :ok end)
     assert count(html, s)
     assert drawn(view, s, "count_metrics") == :live
+    assert for({:fetched, "metrics", _params, _now} <- flush(:fetched), do: :fetched) == []
 
-    # Answering after 3 s: live socketless; connected, loading after the first wait, live
-    # once it answers.
+    # Answering after 3 s: live socketless; connected once its manager lingered out (5 s
+    # after its last reader left), loading after the first wait, live once it answers.
     s = unique("f")
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 1_000})
     assert count(static(context, [{{:status, s}, [gate: gate]}]), s)
 
     {:ok, view, html} =
-      connect(context, [{{:status, s}, [gate: gate]}], fn -> Gate.hold(gate) end)
+      connect(context, [{{:status, s}, [gate: gate]}], fn ->
+        Manual.advance(clock, 5_000)
+        Gate.hold(gate)
+      end)
 
-    assert_received {:held, "metrics"}
+    assert_receive {:held, "metrics"}
     refute count(html, s)
     assert drawn(view, s, "count_metrics") == :loading
     Manual.advance(clock, 2_000)
@@ -171,8 +167,8 @@ defmodule Macaw.Live.DrawnTest do
     settle(view)
     assert count(render(view), s)
 
-    # Hanging: loading after `timeout:` socketless (fetch/2's bound, in the request) and
-    # after `first_wait:` connected, its turn killed at `timeout:` on the page's clock.
+    # Hanging: loading after `timeout:` socketless (the reader's bound, in the request) and
+    # after `first_wait:` connected, its read killed at `timeout:` on the clock.
     s = unique("f")
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 50})
     Gate.hold(gate)
@@ -184,19 +180,25 @@ defmodule Macaw.Live.DrawnTest do
 
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 50})
     overrides = [gate: gate, timeout: 100, first_wait: 50]
-    {:ok, view, html} = connect(context, [{{:status, s}, overrides}], fn -> Gate.hold(gate) end)
+
+    {:ok, view, html} =
+      connect(context, [{{:status, s}, overrides}], fn ->
+        Manual.advance(clock, 5_000)
+        Gate.hold(gate)
+      end)
+
     assert html =~ "mw-drawn-loading"
     assert drawn(view, s, "count_metrics") == :loading
-    assert page(view).turn != %{}
+    [{pid, %{turns: [_read]}}] = managers(view, "metrics")
     Manual.advance(clock, 50)
-    _ = page(view)
-    refute Enum.any?(page(view).turn, fn {{name, _}, _} -> name == "metrics" end)
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(pid)) end)
+    settle(view)
     assert drawn(view, s, "count_metrics") == :loading
   end
 
   # live-data-budgets-rule
   @tag verifies: ["spec/03-live-data.md#live-data-budgets-rule"]
-  test "a cell measured wider asks a larger budget, a budget-honoring source fetching again and another finished from its holding; a narrower one reduces without fetching; every budget stays within the ceiling; a moved budget raises the contained cell's heap limit at once",
+  test "a cell measured wider asks a larger budget, read from the window its manager holds whole whether its source honors budgets or not, fetching nothing; a narrower one reduces without fetching; every budget stays within the ceiling; a moved budget raises the contained cell's heap limit at once",
        context do
     budgets(context)
   end
@@ -221,10 +223,10 @@ defmodule Macaw.Live.DrawnTest do
     {600, _limit} = tallied(view, s, "finishes")
     flush(:requested)
 
-    # Measured wider: a larger budget; metrics honors it and fetches again, plain doesn't
-    # and is finished from its holding.
+    # Measured wider: a larger budget, read from the window its manager holds whole, a
+    # source that honors budgets or one that doesn't; nothing fetched.
     measure(view, "#{s}-honors", {2_400, 64})
-    assert [%{budget: 1_200}] = for({:requested, "metrics", r} <- flush(:requested), do: r)
+    assert for({:requested, "metrics", r} <- flush(:requested), do: r) == []
     {1_200, raised} = tallied(view, s, "honors")
     # The heap limit raised at once, its process kept.
     assert raised > limit

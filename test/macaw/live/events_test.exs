@@ -167,7 +167,7 @@ defmodule Macaw.Live.EventsTest do
 
   # live-proc-event-order
   @tag verifies: ["spec/01-processes.md#live-proc-event-order"]
-  test "two events arriving while a turn runs apply in arrival order, each its own changed names, and the slots they move are asked once in the turn after; a cell affected by both renders once with both",
+  test "two events arriving while a read runs apply in arrival order, each its own changed names, and the readers they move take the answers of their managers, the held read made once; a cell affected by both renders once with both",
        context do
     event_order(context)
   end
@@ -180,15 +180,15 @@ defmodule Macaw.Live.EventsTest do
     listen(["#{s}-count_metrics"])
 
     Gate.hold(gate)
-    # The first event starts a turn, held at the gate.
+    # The first event moves a reader to a manager whose read is held at the gate.
     hook(view, mw("#{s}-label", "pick", %{"label" => "one", "agg" => "max"}))
     # Waited on with no bound of its own: the turn's task still has to run, ask and reach
     # the gate. The fetch reports itself before it tells the gate, so it is here already.
     receive do: ({:held, "metrics"} -> :ok)
     assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
-    assert %{turn: %{running: running, waiting: waiting}} = Macaw.Live.info(ask(view, & &1))
-    assert Map.keys(running) == ["metrics"]
+    assert %{turn: %{waiting: waiting}} = Macaw.Live.info(ask(view, & &1))
     assert waiting == [{s, "count_metrics"}]
+    assert [{_pid, %{turns: [_read]}}] = managers(view, "metrics")
 
     # Two events while it runs, each applied in arrival order with its own changes.
     hook(view, mw("#{s}-label", "pick", %{"label" => "two", "agg" => "mean"}))
@@ -197,16 +197,12 @@ defmodule Macaw.Live.EventsTest do
     assert values(view, s)["agg"] == "max"
     refute_received {:fetched, "metrics", _params, _now}
 
-    # The turn answers; what the two moved is asked once, in the turn after.
-    # The fetch after the gate opens is the next turn's (macaw_live#48): the held turn's
-    # task answers the page, the page takes that answer and starts the turn asked
-    # meanwhile, and that turn's task fetches. Each is a process the scheduler runs in
-    # turn, so under load the chain outlasted assert_receive's 100 ms. The test waits on
-    # it as settle/1 does: each turn's `:DOWN`, the page asked again between them. The
-    # fetch is sent before its turn ends, so it is here once settle answers.
+    # The held read answers; the readers the two moved, back at its params, take its
+    # answer, and nothing is read again. The test waits on it as settle/1 does: each
+    # turn's `:DOWN`, the managers and the page asked again between them
+    # (macaw_live#48).
     Gate.release(gate)
     settle(view)
-    assert_received {:fetched, "metrics", %{"agg" => "max"}, _now}
     refute_received {:fetched, "metrics", _params, _now}
     render(view)
     assert Macaw.Live.info(ask(view, & &1)).turn == :idle
@@ -273,8 +269,8 @@ defmodule Macaw.Live.EventsTest do
         {:ok, socket}
       end)
 
-    assert_receive {:fetched, "metrics", _params, _now}
     settle(view)
+    assert_received {:fetched, "metrics", _params, _now}
     assert render(view) =~ "Metrics: 7 rows"
     refute_received {:fetched, "services", _params, _now}
 
@@ -291,7 +287,7 @@ defmodule Macaw.Live.EventsTest do
     info = Macaw.Live.info(ask(view, & &1))
 
     assert Map.keys(info) |> Enum.sort() ==
-             [:dropped, :edges, :json_library, :monitors, :now, :surfaces, :turn]
+             [:dropped, :edges, :json_library, :now, :sources, :surfaces, :turn]
 
     assert info.json_library == JSON
     assert info.surfaces["wide"].state["label"] == "from the host"
@@ -344,18 +340,21 @@ defmodule Macaw.Live.EventsTest do
     reads = Manual.reads(context.clock)
 
     event(view, mw("status-label", "pick", %{"label" => "now", "agg" => "max"}))
-    assert_receive {:fetched, "metrics", _params, ^at}
-    _ = page(view)
-    assert Manual.reads(context.clock) == reads + 1
+    settle(view)
+    assert_received {:fetched, "metrics", _params, ^at}
+    # Once by the page for its pulse, once by the manager its moved reader subscribes to,
+    # for the read it makes.
+    assert Manual.reads(context.clock) == reads + 2
 
     page = page(view)
     assert page.now == at
     assert page.surfaces["status"].cells["label"].assigns.context.now == at
     assert page.surfaces["status"].cells["count_metrics"].assigns.context.now == at
 
-    # The runtime arms no timer of its own on this step's path; the clock fires what is
-    # armed in due order (Macaw.Live.ClockTest).
-    assert Manual.pending(context.clock) == []
+    # The page arms no timer of its own on this step's path (the manager its reader left
+    # arms its linger); the clock fires what is armed in due order (Macaw.Live.ClockTest).
+    pid = view.pid
+    assert for({_due, ^pid, message} <- Manual.pending(context.clock), do: message) == []
   end
 
   # live-proc-proof-rule
@@ -455,7 +454,7 @@ defmodule Macaw.Live.EventsTest do
 
   # live-proc-page-value-rule
   @tag verifies: ["spec/01-processes.md#live-proc-page-value-rule"]
-  test "the page's value holds each state only in its Macaw.State, each delivery only in its monitor or its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value",
+  test "the page's value holds each state only in its Macaw.State, each reader's last read of its manager's chunks, its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value",
        context do
     page_value(context)
   end
@@ -471,7 +470,7 @@ defmodule Macaw.Live.EventsTest do
       for _visit <- 1..2 do
         {:ok, view, _html} = visit(context, [{:status, []}])
         Enum.each(events, &event(view, &1))
-        _ = page(view)
+        settle(view)
         render(view)
         {page(view), Macaw.Live.info(ask(view, & &1))}
       end
@@ -480,9 +479,10 @@ defmodule Macaw.Live.EventsTest do
     held = one.surfaces["status"]
     # The state is the Macaw.State's alone, and each cell's deliveries its proved assigns'.
     assert info.surfaces["status"].state == Macaw.State.values(held.state)
-    # Each delivery is its monitor's: info/1 reports each reader's status by source.
-    assert map_size(one.monitors) == 2 and one.derived == %{} and one.mirrors == %{}
-    assert info.monitors["metrics"] == %{"status-count_metrics/rows" => :live}
+    # Each source's chunks are its manager's, and each reader's last read of them the
+    # page's: info/1 reports each reader's status by source.
+    assert map_size(one.sources) == 2 and one.derived == %{} and one.mirrors == %{}
+    assert info.sources["metrics"] == %{"status-count_metrics/rows" => :live}
 
     for {_name, cell} <- held.cells do
       assert Map.keys(cell) |> Enum.sort() == [
@@ -503,7 +503,7 @@ defmodule Macaw.Live.EventsTest do
     end
 
     # The same surfaces, events and deliveries rebuild an equal value.
-    # A monitor by what it answers: its subscriptions' references are its own.
+    # A manager by its readers: its process and monitor are its own.
     # The visit the surface's preferences are held by without a viewer (macaw spec/03
     # §1.7.3, at `:session` since macaw#400) is the transport's own: its process, token
     # and sequence are its, so the value compares the surfaces joined to it.
@@ -517,10 +517,7 @@ defmodule Macaw.Live.EventsTest do
               {n, s |> Map.drop([:now]) |> Map.update!(:state, unvisited)}
             end),
           scopes: Map.update!(page.scopes, :visit, &(&1 && Map.take(&1, [:surfaces, :opts]))),
-          monitors:
-            Map.new(page.monitors, fn {key, monitor} ->
-              {key, {Macaw.Data.Monitor.status(monitor), Macaw.Data.Monitor.deliveries(monitor)}}
-            end),
+          sources: Map.new(page.sources, fn {key, source} -> {key, source.readers} end),
           turned: 0,
           # The stream names its own connection.
           stream: nil

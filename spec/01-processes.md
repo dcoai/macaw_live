@@ -31,7 +31,7 @@ children = [
 |---|---|---|
 | `name:` | required | the supervisor's registered name, an atom the host chooses; every other name below is derived from it |
 | `notify:` | `{Macaw.Live.Notify.Local, nil}` | the notification behavior and its argument ([03 §7](03-live-data.md#live-data-notify)) |
-| `owners:` | the supervisor's own `Registry` | where `:shared` owners and cross-page pools are registered: a module of the `:via` protocol (`register_name/2`, `whereis_name/1`, `unregister_name/1`, `send/2`) and its prefix, `{module, prefix}`; a host of several nodes names `:global` or its own ([04 §1](04-cross-process.md#live-edges-protocol)) |
+| `owners:` | the supervisor's own `Registry` | where `:shared` owners are registered (source managers are per node, in the supervisor's own `Registry` always, [03 §2](03-live-data.md#live-data-monitor)): a module of the `:via` protocol (`register_name/2`, `whereis_name/1`, `unregister_name/1`, `send/2`) and its prefix, `{module, prefix}`; a host of several nodes names `:global` or its own ([04 §1](04-cross-process.md#live-edges-protocol)) |
 | `assets:` | `{Macaw.Live.Assets.Store.Memory, limit: 4_096}` | the store of generated stylesheets and proxy routes ([06 §2](06-assets.md#live-assets-stylesheets)) |
 | `proxy_cache:` | `{Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456}` | the proxy's response cache ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
 | `renders:` | `{Macaw.Live.Renders.Memory, entries: 10_000, bytes: 268_435_456}` | the render memo (§3.4) |
@@ -43,8 +43,9 @@ Its children, `:one_for_one`:
 | a `Registry` (`keys: :unique`), `<name>.Registry` | each page process by its transport, each region by its transport and name, and the default owners ([04](04-cross-process.md)) |
 | a `Registry` (`keys: :duplicate`), `<name>.Topics` | the default notification behavior's subscribers ([03 §7](03-live-data.md#live-data-notify)) |
 | a `DynamicSupervisor`, `<name>.Cells` | every contained cell, `:temporary` ([02](02-contained-cells.md)) |
-| a `DynamicSupervisor`, `<name>.Owners` | every `:shared` owner and cross-page pool, `:transient` ([04](04-cross-process.md)) |
+| a `DynamicSupervisor`, `<name>.Owners` | every `:shared` owner ([04](04-cross-process.md)) and source manager ([03 §2](03-live-data.md#live-data-monitor)), `:transient` |
 | a `Task.Supervisor`, `<name>.Tasks` | turns ([03 §2.1](03-live-data.md#live-data-turns)) and proofs (§3.3) |
+| `Macaw.Live.Manager.Tables`, `<name>.Tables` | the heir of every source manager's table, which keeps it a grace past its manager's end ([03 §2](03-live-data.md#live-data-monitor)) |
 | `Macaw.Live.Assets.Store` | the asset store's process, when the store needs one ([06 §2](06-assets.md#live-assets-stylesheets)) |
 | `Macaw.Live.Proxy.Cache` | the proxy cache's process, when the cache needs one ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
 | `Macaw.Live.Renders` | the render memo's process, when the memo needs one (§3.4) |
@@ -52,7 +53,7 @@ Its children, `:one_for_one`:
 **Faults** are values, every one at once: a missing `name:` is `{[:name], :required}`, a name that isn't an atom `{[:name], {:type, :atom}}`, an unknown option `{[key], :unknown_key}`, and a `notify:`, `owners:`, `assets:`, `proxy_cache:` or `renders:` that isn't `{module, arg}` of a loaded module implementing its behavior `{[key], {:type, behavior}}`. `start_link!/1` raises them for a host at boot.
 
 ```test:live-proc-supervisor-rule
-the supervisor starts its eight children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
+the supervisor starts its nine children under the host's name, nothing runs before a host starts it, and every bad option is a fault at once by key, start_link!/1 raising them; two supervisors of different names coexist in one test
 ```
 
 ## 2. Mounting a surface {#live-proc-mount}
@@ -92,8 +93,8 @@ end
 | `persistence:` | `nil` | `nil` for none, or `[module: module, to: fun]`: a `Macaw.State.Persistence` module and, for `Url`, the host's function from params to a path, which the runtime `push_patch`es after a change (§5); it carries every held scope but `:session` and `:viewer`, which go through their own carriers ([04 §5](04-cross-process.md#live-edges-scopes)), so neither reaches a URL |
 | `clock:` | `{Macaw.Live.Clock.System, nil}` | the clock (§7) |
 | `debounce:` | `250` | milliseconds a data-driven pulse waits for more marks ([03 §3](03-live-data.md#live-data-pulses)) |
-| `tick:` | `1_000` | milliseconds between two turns while a reader polls or a window slides ([03 §2](03-live-data.md#live-data-monitor)) |
-| `stale_after:` | `nil` | the monitor's `stale_after:` in milliseconds; `nil` never stale by age |
+| `tick:` | `1_000` | milliseconds between a manager's polls of a source that doesn't push, and between the page's moves of a sliding window; a failed read's first retry ([03 §2](03-live-data.md#live-data-monitor)) |
+| `stale_after:` | `nil` | milliseconds a live source unanswered is drawn `stale`, its manager's; `nil` never stale by age |
 | `first_wait:` | `1_000` | milliseconds the connected mount waits for its first data before it renders ([03 §9](03-live-data.md#live-data-first)) |
 | `max_heap:` | `25_000_000` | the most words any cell's heap limit may be ([02 §6](02-contained-cells.md#live-cells-heap)) |
 | `cell_timeout:` | `30_000` | milliseconds a contained cell may take over one batch ([02 §7](02-contained-cells.md#live-cells-liveness)) |
@@ -108,11 +109,11 @@ end
 1. reads `env` and answers every fault at once (below);
 2. builds the surface and validates it, `Macaw.Surface.validate/3` against the registry and sources;
 3. builds the state: `state:` when given, else `Macaw.State.new/2` with `host:`;
-4. reads `connected?/1`. **Not connected** (the first render of the HTTP request): it fetches once with `Macaw.Surface.fetch/2`, proves every cell (§3.3), and assigns the mounted surface. It starts no process that outlives the call. **Connected:** it starts the surface's contained cells ([02](02-contained-cells.md)), builds its readers into the page's monitors ([03](03-live-data.md)), joins its edges ([04](04-cross-process.md)), runs the first turn, waits up to `first_wait:`, proves and assigns;
+4. reads `connected?/1`. **Not connected** (the first render of the HTTP request): it fetches once with `Macaw.Surface.fetch/2` through the host's source managers ([03 §9](03-live-data.md#live-data-first)), proves every cell (§3.3), and assigns the mounted surface. It starts no process of its own that outlives the call; the managers it reads linger ([03 §2](03-live-data.md#live-data-monitor)). **Connected:** it starts the surface's contained cells ([02](02-contained-cells.md)), subscribes its readers to their managers ([03](03-live-data.md)), joins its edges ([04](04-cross-process.md)), waits up to `first_wait:` for their answers, proves and assigns;
 5. attaches its hooks, once per socket however many surfaces it mounts: `attach_hook(socket, :macaw_live, :handle_event, …)` for the runtime's events (§5, [05 §7](05-client.md#live-client-wire)), `:handle_info` for its messages, and `:handle_params` when a mounted surface's persistence is `Url`. Each hook halts on what is the runtime's and continues on everything else, so a host's own clauses run as before;
 6. answers `{:ok, socket}` with `socket.assigns.macaw` the `%Macaw.Live.Mounted{}` (§3) and the runtime's `%Macaw.Live.Page{}` in the socket's private data (`Phoenix.LiveView.put_private/3`), never an assign, so a change to it renders nothing by itself.
 
-**Several surfaces in one LiveView** are several calls; each is held under its name. They share the page's monitors, so slots of two surfaces reading one source with one request pool ([03 §5](03-live-data.md#live-data-pool-page)).
+**Several surfaces in one LiveView** are several calls; each is held under its name. Slots of two surfaces reading one source with one request's params subscribe to one manager ([03 §5](03-live-data.md#live-data-pool-page)).
 
 **Its faults,** every one at once, in this order: `show/2`'s faults for a first argument and an `env` (every key it shares, as `show/2` words them); then the runtime's keys: `{[:live], :required}`, `{[:live], {:not_running, name}}` for a supervisor not started, `{[key], {:type, :pos_integer}}` for a bad number, `{[key], {:type, :non_neg_integer}}` for `debounce:`, `{[:clock], {:type, :clock}}`, `{[:navigation], {:type, :navigation}}`, `{[:persistence], …}` by key (`{[:persistence, :module], {:type, :persistence}}`, `{[:persistence, :to], :not_a_function}`), `{[:host], {:type, :map}}`, `{[:derived], {:type, :engine}}`, then the scope keys' ([04 §5](04-cross-process.md#live-edges-scopes)): `{[:page], {:type, :string}}`, `{[:viewer_id], {:type, :string}}`, and `{[key], {:type, :keyword}}`, `{[key, :module], {:type, :persistence}}`, `{[key, :module], :required}` and `{[key, name], :unknown_key}` for `session_persistence:` and `viewer_persistence:`; then validation's faults, unchanged; then `Macaw.State.new/2`'s; then `{[:surface], {:mounted, name}}` for a name this socket already mounts. Nothing is started, attached or assigned when any fault is answered. `mount!/3` raises them.
 
@@ -231,15 +232,17 @@ host's tree
  └ Macaw.Live.Supervisor               the host adds it (§1)
     ├ Registry                         pages and regions by transport; default owners
     ├ DynamicSupervisor  Cells         every contained cell, :temporary, restarted by its page
-    ├ DynamicSupervisor  Owners        :shared owners and cross-page pools, :transient
+    ├ DynamicSupervisor  Owners        :shared owners and source managers, :transient
     ├ Task.Supervisor    Tasks         turns and proofs
+    ├ Tables                           the heir of every manager's table
     ├ the asset store                  when it has a process
     └ the render memo                  when it has a process (§3.4)
 
 LiveView's own tree
  └ the page's LiveView                 the host's: holds %Macaw.Live.Page{}
     ├ (monitors) contained cells       one per contained cell of each mounted surface
-    ├ (monitors) its turn              while a tick runs
+    ├ (monitors) its turns             while a read or a derived pulse runs
+    ├ (monitors) its source managers   while a reader reads one
     └ sticky region LiveViews          one per persistent region, their own processes (04 §3)
 ```
 
@@ -247,11 +250,11 @@ LiveView's own tree
 |---|---|---|---|
 | **the page** (the host's LiveView) | `%Macaw.Live.Page{}` (§4.1) | the LiveView's life | itself, its contained cells (each stops on the page's `:DOWN`) and its turn; LiveView rejoins and mounts again |
 | **a contained cell** ([02](02-contained-cells.md)) | one contained value | from the connected mount to the page's end | itself only: drawn `crashed`, restarted by the page with a backoff |
-| **a turn** ([03 §2.1](03-live-data.md#live-data-turns)) | a copy of one of the page's monitors, or of its `Macaw.Data.Derived.Engine` value | one tick or pulse | itself only: the page keeps the monitor it had, and ticks again at the next turn |
+| **a turn** ([03 §2.1](03-live-data.md#live-data-turns)) | a manager's read, a page's reads of its readers' windows, or a copy of its `Macaw.Data.Derived.Engine` value | one read or pulse | itself only: a manager reads again after its backoff, a page's readers keep what they held, an engine is kept as it was |
 | **a proof** (§3.3) | one cell's assigns | one render | itself only: the cell is drawn `crashed` |
 | **a region** ([04 §3](04-cross-process.md#live-edges-regions)) | a `%Macaw.Live.Page{}` of its own surfaces | across live navigation | itself and its cells; LiveView rejoins it |
 | **a `:shared` owner** ([04 §4](04-cross-process.md#live-edges-shared)) | one surface instance's shared state | while viewers are joined, then `linger:` | itself; restarted by `Owners` at its initial values, its viewers rejoining |
-| **a cross-page pool** ([03 §6](03-live-data.md#live-data-pool-pages)) | one source's holding for one request | while readers are joined, then `linger:` | itself; restarted by `Owners`, its readers rejoining and drawn `loading` until it answers |
+| **a source manager** ([03 §2](03-live-data.md#live-data-monitor)) | one source's chunks on the host, for one params, `as_of` and viewer, published in its ETS table | while a reader is subscribed, then `linger:` | itself; restarted by `Owners`, its pages subscribing again and keeping what their cells hold until it answers |
 
 **Nothing is linked to the page, and the page traps no exits.** A LiveView's process belongs to LiveView, and trapping exits there would change how it ends with its transport. So the page **monitors** every process it starts, and each contained cell and turn **monitors the page** and stops when it goes. A crash below the page is a `:DOWN` the page reads; the page's end is a `:DOWN` each of them reads.
 
@@ -266,18 +269,20 @@ a contained cell, a turn and a proof each crashing leave the page and every othe
 | Field | Holds |
 |---|---|
 | `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns and what they rendered, its pending inputs, its process and restarts |
-| `monitors` | one `Macaw.Data.Monitor` per source the page reads, over every mounted surface's readers of it ([03 §2](03-live-data.md#live-data-monitor)) |
+| `sources` | each source manager the page's readers subscribe to, by key, with the page's readers of it ([03 §2](03-live-data.md#live-data-monitor)) |
+| `readers` | each managed reader: its cell and slot, its manager's key, its window and budget ([03 §1](03-live-data.md#live-data-readers)) |
+| `reads` | each managed reader's last read of its window: its status and delivery ([03 §2.1](03-live-data.md#live-data-turns)) |
 | `derived` | the page's `Macaw.Data.Derived.Engine`, when any derived source is declared ([03 §3](03-live-data.md#live-data-pulses)) |
 | `mirrors` | the values of other processes' nodes this page reads, each with its sequence ([04 §1](04-cross-process.md#live-edges-protocol)) |
-| `turn` | the running turn, its waiting edits and askers, or `nil` ([03 §2.1](03-live-data.md#live-data-turns)) |
+| `turn`, `reading` | the running derived pulses with their waiting edits, and the running read turns ([03 §2.1](03-live-data.md#live-data-turns)) |
 | `pulse` | the marks waiting for the next pulse and its timer ([03 §3](03-live-data.md#live-data-pulses)) |
 | `instances` | each mounted cell's instance id to its surface and cell |
 | `now` | the instant of the last pulse (§7) |
 
-**It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a delivery is its monitor pool's or its derived value's, a contained value is its cell's and, once proved, its component's assigns.
+**It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a source's chunks are its manager's and a reader's delivery its last read's or its derived value's, a contained value is its cell's and, once proved, its component's assigns.
 
 ```test:live-proc-page-value-rule
-the page's value holds each state only in its Macaw.State, each delivery only in its monitor or its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value
+the page's value holds each state only in its Macaw.State, each reader's last read of its manager's chunks, its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value
 ```
 
 ## 5. The event path {#live-proc-events}
@@ -303,7 +308,7 @@ with Url persistence a changed sort is push_patched to the host's path and a rel
 ```
 
 ```test:live-proc-event-order
-two events arriving while a turn runs apply in arrival order, each its own changed names, and the slots they move are asked once in the turn after; a cell affected by both renders once with both
+two events arriving while a read runs apply in arrival order, each its own changed names, and the readers they move take the answers of their managers, the held read made once; a cell affected by both renders once with both
 ```
 
 ## 6. The host's calls {#live-proc-api}
@@ -312,12 +317,12 @@ two events arriving while a turn runs apply in arrival order, each its own chang
 |---|---|
 | `Macaw.Live.state(socket, surface)` | `{:ok, %Macaw.State{}}` the mounted surface's state, or `:error` for a name not mounted |
 | `Macaw.Live.apply(socket, surface, event)` | a host's or the system's `%Macaw.Data.Event{}` (initiator `:system`), applied by §5's path from step 3: `{:ok, socket}` or `{:error, faults}`, nothing changed on a fault; `{[:surface], {:not_mounted, name}}` for a name not mounted |
-| `Macaw.Live.put_sources(socket, surface, sources)` | the surface's sources replaced: readers rebuilt, pools whose source changed fetched again, a slot whose source is gone or malformed drawn `invalid` as `fetch/2` draws it: `{:ok, socket}` or `{:error, faults}` |
-| `Macaw.Live.unmount(socket, surface)` | the surface's cells stopped, its readers removed from the monitor, its edges left and its entry removed from `Mounted`: `{:ok, socket}`, or `{:error, [{[:surface], {:not_mounted, name}}]}` |
+| `Macaw.Live.put_sources(socket, surface, sources)` | the surface's sources replaced: readers rebuilt, the readers of a source whose entry changed subscribed to its new manager, a slot whose source is gone or malformed drawn `invalid` as `fetch/2` draws it: `{:ok, socket}` or `{:error, faults}` |
+| `Macaw.Live.unmount(socket, surface)` | the surface's cells stopped, its readers unsubscribed from their managers, its edges left and its entry removed from `Mounted`: `{:ok, socket}`, or `{:error, [{[:surface], {:not_mounted, name}}]}` |
 | `Macaw.Live.notify(live, source)` | change notification for a source name ([03 §7](03-live-data.md#live-data-notify)): `:ok` |
 | `Macaw.Live.announce(socket, instance, attrs)` | a server announcement ([05 §4](05-client.md#live-client-announcer)) |
 | `Macaw.Live.focus(socket, id)` | focus moved to an element by id ([05 §5](05-client.md#live-client-focus)) |
-| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; the monitor's status by reader; the turn's state; the edges' sequences, and the values a mirror dropped ([04 §1](04-cross-process.md#live-edges-protocol)); and `json_library`, the module Phoenix encodes the wire with (`Phoenix.json_library/0`), so a host on another than `JSON` sees it ([07 §10](07-performance.md#live-perf-wire)) |
+| `Macaw.Live.info(socket)` | the runtime's present state: per surface its state values, and per cell its drawn state, crash reason, process, restarts and last sequence; `sources`, each managed reader's status by source and reader; the turns' state; the edges' sequences, and the values a mirror dropped ([04 §1](04-cross-process.md#live-edges-protocol)); and `json_library`, the module Phoenix encodes the wire with (`Phoenix.json_library/0`), so a host on another than `JSON` sees it ([07 §10](07-performance.md#live-perf-wire)) |
 
 Each takes a socket the runtime mounted; one it didn't is a wrong call.
 
@@ -327,7 +332,7 @@ apply/3 changes the state as a click would and renders only what it affects; put
 
 ## 7. Time {#live-proc-time}
 
-**The runtime reads the clock in one place, the page, once per pulse** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). That instant is the surface's now: every request's `now` and the monitor's `at:`, every cell's context `now`, every event's `time`. No source, component, cell or turn reads a clock.
+**A page reads the clock in one place, once per pulse** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). That instant is the surface's now: every request's `now`, every cell's context `now`, every event's `time`. **A source manager reads it once for the reads of a burst**, their `now`, since it serves every page of the host ([03 §2](03-live-data.md#live-data-monitor)). No source, component, cell or turn reads a clock.
 
 `Macaw.Live.Clock` is a behavior over an argument, so a test's clock can hold state without a global:
 
@@ -348,13 +353,13 @@ in a pulse every request's now, every context's now and every event's time is on
 ## 8. Pages, regions and containers {#live-proc-page}
 
 **A page mounts as its surfaces do.** Once the core's page value exists (macaw#165), `Macaw.Live.mount_page(socket, page, env)` mounts it: the template stack is the core's to resolve, and each region's surfaces are mounted by §2 in the process that holds them:
-- **a region that isn't persistent** lives in the page's process: its surfaces are mounted there and share the page's monitors and pulses;
+- **a region that isn't persistent** lives in the page's process: its surfaces are mounted there and share the page's subscriptions and pulses;
 - **a persistent region** is a sticky LiveView of its own process, `Macaw.Live.Region` ([04 §3](04-cross-process.md#live-edges-regions)), rendered by the page's template with `live_render/3` and `sticky: true`.
 
 `mount_page/3` answers `{:ok, socket}` or every fault at once: the page's validation's (the page DAG's cycles among them, [macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)), then each surface's as §2 orders them, at `[:regions, region, i | path]`.
 
 **A container's panes compute eagerly and render lazily** ([macaw 05 §5](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-containers)):
-- a closed pane's surface is mounted: its state exists, its readers are in the monitor while some node outside the pane reads its exports, and its derived sources run;
+- a closed pane's surface is mounted: its state exists, its readers are subscribed while some node outside the pane reads its exports, and its derived sources run;
 - its cells have no components rendered and no contained processes until it opens;
 - opening it is a view change, an event on the container's state, which renders the pane's cells and starts its contained cells; closing it stops them and keeps the pane's state.
 

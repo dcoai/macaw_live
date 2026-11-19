@@ -11,7 +11,7 @@
 
 ## 0. How cost is counted {#live-perf-counting}
 
-- **Server work** is the reductions every process the change touches spends on it, summed: the page, the contained cell, any proof process and any turn, each read with `Process.info(pid, :reductions)` before and after (a spawned process from its start). Reductions see neither native code nor time waiting, so a bound is a bound on work, set from measured counts with headroom and asserted as a bound, never an exact count.
+- **Server work** is the reductions every process the change touches spends on it, summed: the page, the contained cell, any proof process, any turn and any source manager, each read with `Process.info(pid, :reductions)` before and after (a spawned process from its start). Reductions see neither native code nor time waiting, so a bound is a bound on work, set from measured counts with headroom and asserted as a bound, never an exact count.
 - **The milliseconds beside each bound** are what the reductions took when measured: visualize measured a 2,500-cell move at 3.6 to 4.2 M reductions for 70 to 90 ms of work (D-206), so 100 ms is taken as 5 M reductions, 25 ms as 1.25 M.
 - **Wire bytes** are the LiveView diff of the change, JSON-encoded as the socket carries it, and the binary stream's frames of the change, each as the socket's serializer writes it ([05 §9.2](05-client.md#live-client-stream-frame)), counted together, **uncompressed**: socket compression is a host's option and counts for nothing here (D-202).
 - **Flat size** (`:erts_debug.flat_size/1`) counts the words a send copies; a binary of more than 64 bytes counts its reference, not its bytes.
@@ -64,9 +64,9 @@ on the reference grid a move changing 3 items sends exactly 3 comprehension entr
 | Crossing | Bound |
 |---|---|
 | a 50,000-row, two-column table delivery, page to cell | **≤ 4,000 words** of flat size, and within 10% of a 500-row one's plus its extra chunks' references |
-| a monitor into and out of a turn | independent of the rows held; under 1 ms (D-283) |
+| a read turn's answer, its readers' deliveries, into the page | independent of the rows held beyond its chunks' references (D-283) |
 | the reference grid's value, cell to page, per change | **≤ 100,000 words** of flat size, independent of the bytes its segments hold |
-| one delivery pooled for N readers of a page ([03 §5](03-live-data.md#live-data-pool-page)) | **one set of binaries** in the page and every cell; each cell's words independent of N and of the rows beyond its chunks' references; the page's growth with the rows at most one table's chunk references per reader and four more, never the bytes (the per-reader copy is the monitor's, flattened by its turn's answer, until macaw_data#323) |
+| one delivery pooled for N readers of a page ([03 §5](03-live-data.md#live-data-pool-page)) | **one set of binaries** in the page and every cell; each cell's words independent of N and of the rows beyond its chunks' references; the page's growth with the rows at most one table's chunk references per reader and four more, never the bytes (the per-reader copy is the read turn's answer's, one delivery a reader) |
 | a 50,000-item value of the reference grid, cell to page, per change | **≤ 1,350,000 words** and **≤ 6,000 reductions** of the cell's send (measured 1,221,322 and 3,993, about 9.5 ms): over the 2,500-item bound's share, a measurement reported, with no projection added |
 
 A component's value crosses once per change ([02 §4](02-contained-cells.md#live-cells-proof)); one whose crossing passes its share of §1's budget keeps its drawing as binaries, as the reference grid does. `macaw_frame`'s Frame is held to §1 through this runtime by its own gates ([macaw_frame 12](https://github.com/dcoai/macaw_frame/blob/main/spec/12-performance.md)), which is where a projection of the value for render would be proposed if the crossing broke it.
@@ -91,7 +91,7 @@ an event affecting one cell costs the runtime at most 60,000 reductions on a 10-
 
 - **Hover stays on the client:** a session of pointer motion over a page of components sharing a `local` key sends the server nothing ([05 §8](05-client.md#live-client-never)).
 - **An idle page costs nothing:** a mounted surface whose sources neither poll, slide nor push, and whose values declare no tick, arms no timer and spends no reductions over ten minutes of the manual clock.
-- **A page answers while its data moves:** an event on a page whose 50,000-row source is mid-turn is answered without waiting for the turn ([03 §2.1](03-live-data.md#live-data-turns)).
+- **A page answers while its data moves:** an event on a page whose 50,000-row source's manager is mid-read is answered without waiting for the read ([03 §2.1](03-live-data.md#live-data-turns)).
 
 ```test:live-perf-client-rule
 pointer motion sends nothing to the server; an idle surface arms no timer and spends no reductions over ten minutes of the manual clock; an event mid-turn is answered before the turn ends
@@ -99,7 +99,7 @@ pointer motion sends nothing to the server; an idle surface arms no timer and sp
 
 ## 8. The harness {#live-perf-harness}
 
-`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's and §10's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
+`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's, §10's and §11's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
 
 ```test:live-perf-harness-rule
 the bench task runs every scenario of this file and reports reductions, milliseconds, bytes and flat sizes for each; every bound of this file is asserted by a test in reductions, bytes or words and none in milliseconds
@@ -135,6 +135,22 @@ on the reference canvas a 2,500-item move's diff and frames together are between
 
 ```test:live-perf-wire-rule
 the test host encodes with Elixir's JSON, which info/1 reports; a sort of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 30% of Jason's reductions
+```
+
+## 11. A source read by many pages {#live-perf-managed}
+
+**A source is read once a change for every page that reads it** (dco-tek/macaw/macaw#108, [03 §2](03-live-data.md#live-data-monitor)). The reference is `Macaw.Live.Test.Series`: a polled time series of 1,000,000 rows, one a second, in ten-minute chunks, viewer-independent; ten pages each mount it in three overlapping sliding windows (the last hour, an hour and a half and two hours), each a surface of its own. One poll is measured: the clock's `tick:`, every page settled.
+
+| Bound | One poll |
+|---|---|
+| the source's reads | **at most 2**, its one manager's: the open chunk and later |
+| the rows they answer | **at most two chunks' rows** (1,204) |
+| managers | **one**, for every page and window |
+
+Measured 2026-11-19, against the cross-page pools before it (one pool per request, three requests): reads **3 → 1** a poll, rows read **16,203 → 2 to 4**, the managers' (the pools') reductions **91,447–123,678 → 37,063–41,664**, the pages' **113,488–119,715 → 196,224–210,719**, and the node's whole **6.3–6.6 M → 19.7–30.4 M**. The node's grew: every reader whose window covers the changed open chunk reads its window again in its page's read turn and finishes it to its budget, thirty finishes of up to two hours of rows where the three pools finished once each. Finishing an ask once for every reader asking it is #76's. A page's process memory is unchanged at it (231,192 → 230,856 bytes, 53,192 → 52,705 binary bytes referenced), which #75 brings down.
+
+```test:live-perf-managed-rule
+a polled 1,000,000-row time series read by 10 pages in 3 overlapping sliding windows costs one manager's reads a poll, its open chunk and later, not a read a window a page
 ```
 
 ## Decisions made in this file {#live-perf-decisions}

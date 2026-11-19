@@ -9,10 +9,9 @@ defmodule Macaw.Live.DataTest do
   import Macaw.Live.Test.Host
   import ExUnit.CaptureLog
 
-  alias Macaw.Data.Monitor
   alias Macaw.Live.{Data, Page}
   alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.Test.{Fixtures, Gate, Rows}
+  alias Macaw.Live.Test.{Fixtures, Gate}
   alias Macaw.Surface
 
   setup :start_live
@@ -46,8 +45,8 @@ defmodule Macaw.Live.DataTest do
     flush(:requested) |> Enum.map(&elem(&1, 2)) |> Enum.sort()
   end
 
-  # Each fetched reader asked of its monitor as readers/2 builds it; a state reader and an
-  # invalid one asked of none.
+  # Each managed reader subscribed to its source's manager as readers/2 builds it, its
+  # window its request's; a state reader and an invalid one subscribed to none.
   defp assert_readers(page, held) do
     {:ok, readers} =
       Surface.readers(held.validated, Page.fetch_env(held.env, held.state, page.now))
@@ -58,19 +57,22 @@ defmodule Macaw.Live.DataTest do
       name = Data.reader_name(held, reader)
 
       case reader.reader do
-        {kind, _source, request} when kind in [:source, :derived] ->
-          monitor = Map.fetch!(page.monitors, Data.key_of(held, reader))
-          assert monitor.readers[name].ask == Data.ask(request)
+        {kind, source, request} when kind in [:source, :derived] ->
+          assert %{key: {^source, _entry, _reads, _viewer} = key, window: window} =
+                   Map.fetch!(page.readers, name)
+
+          assert window == request.window
+          assert MapSet.member?(page.sources[key].readers, name)
 
         _state_or_invalid ->
-          refute Enum.any?(page.monitors, fn {_key, m} -> Map.has_key?(m.readers, name) end)
+          refute Map.has_key?(page.readers, name)
       end
     end
   end
 
   # live-data-readers-rule
   @tag verifies: ["spec/03-live-data.md#live-data-readers-rule"]
-  test "for every fixture surface, state and size, the readers' requests equal the requests fetch/2 sends, bound values resolved, orders resolved and budgets clamped; a state-bound slot is never fetched; an invalid reader is drawn invalid and asks nothing",
+  test "for every fixture surface, state and size, the readers' requests equal the requests fetch/2 sends, bound values resolved, orders resolved and budgets clamped, each subscribed to its source's manager, which asks the source each one's params; a state-bound slot is never fetched; an invalid reader is drawn invalid and asks nothing",
        context do
     readers(context)
   end
@@ -83,12 +85,24 @@ defmodule Macaw.Live.DataTest do
       settle(view)
       page = page(view)
       held = page.surfaces[s]
-      live = flush(:requested) |> Enum.map(&elem(&1, 2)) |> Enum.sort()
-      assert live == socketless_requests(held, page.now)
+      # The managers the socketless render warmed read nothing more; what fetch/2 asks,
+      # its readers ask their managers.
+      assert flush(:requested) == []
+      fetched = socketless_requests(held, page.now)
+
+      for {source, request} <- fetched do
+        assert Enum.any?(Map.values(page.readers), fn %{key: {name, _, _, _}} ->
+                 name == source
+               end)
+
+        assert is_map(request.params)
+      end
+
       assert_readers(page, held)
     end
 
-    # A state moved: the requests it moves are asked again, and equal fetch/2's at it.
+    # A state moved: the reader whose params it moves subscribes to that request's manager,
+    # which reads the source once with them; the budget is the reader's own.
     s = unique("r")
     {:ok, view, _html} = visit(context, [{{:status, s}, [notify: self(), ceiling: 2]}])
     settle(view)
@@ -99,7 +113,8 @@ defmodule Macaw.Live.DataTest do
     held = page.surfaces[s]
     assert_readers(page, held)
     [request] = flush(:requested) |> Enum.map(&elem(&1, 2))
-    assert request.params == %{"agg" => "max"} and request.budget == 2
+    assert request.params == %{"agg" => "max"} and request.budget == nil
+    assert [%{reader: {:source, "metrics", %{budget: 2}}}] = held.readers["count_metrics"]
 
     # A budget past the ceiling is clamped, and its delivery says the runtime reduced it.
     s = unique("r")
@@ -138,67 +153,74 @@ defmodule Macaw.Live.DataTest do
 
   # live-data-monitor-rule
   @tag verifies: ["spec/03-live-data.md#live-data-monitor-rule"]
-  test "a page with two sources holds two monitors, each subscribed by the page; a source that hangs leaves the other source's readers delivered; a monitor with nothing due is not ticked; a polled source is ticked every tick: on the manual clock and a pushing one only on pushes and moves",
+  test "a page reading two sources subscribes to two managers, each subscribed to its source; a source that hangs leaves the other source's readers delivered; a manager with nothing due reads nothing; a polled source is read every tick: on the manual clock, once for every reader of it, and a pushing one only on pushes and moves",
        context do
-    monitors(context)
+    managed(context)
   end
 
-  defp monitors(context) do
+  defp managed(context) do
     clock = context.clock
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 1_000})
     s = unique("m")
     # A data pulse at once (spec/03 §3's debounce is the pulses' to test).
     mounts = [{{:status, s}, [notify: self(), gate: gate, debounce: 0]}]
-    {:ok, view, html} = connect(context, mounts, fn -> Gate.hold(gate) end)
 
-    # Two sources, two monitors, each subscribed by the page's process.
+    # The managers the socketless render warmed linger out before the socket connects, so
+    # the connected mount reads afresh.
+    {:ok, view, html} =
+      connect(context, mounts, fn ->
+        Manual.advance(clock, 5_000)
+        Gate.hold(gate)
+      end)
+
+    # Two sources, two managers, each subscribed to its source.
     page = page(view)
-    assert map_size(page.monitors) == 2
-    pid = view.pid
+
+    assert page.sources |> Map.keys() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [
+             "metrics",
+             "services"
+           ]
+
+    managers = for {_key, %{pid: pid}} <- page.sources, into: MapSet.new(), do: pid
 
     # Metrics hangs past the first wait: the services readers are delivered, the metrics
-    # one loading. The first wait ends when the held fetch moves the clock, which can be
-    # before services' turn has answered (macaw_live#37), so its delivery is waited for.
-    assert_received {:held, "metrics"}
+    # one loading.
+    assert_receive {:held, "metrics"}
     assert html =~ "Loading"
     until(fn -> page(view).surfaces[s].cells["count_services"].assigns.drawn == :live end)
-    # Each subscribed in its turn, before the turn answered.
-    assert_receive {:subscribed, "services", ^pid, _ref}
-    assert_receive {:subscribed, "metrics", ^pid, _ref}
+    subscribed = for {:subscribed, _name, owner, _ref} <- flush(:subscribed), do: owner
+    assert MapSet.subset?(managers, MapSet.new(subscribed))
     assert render(view) =~ "Services: 3 rows"
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     Gate.release(gate)
     settle(view)
     assert render(view) =~ "Metrics: 4 rows"
 
-    # Pushing sources with nothing due: ten minutes of the clock tick nothing.
+    # Pushing sources with nothing due: ten minutes of the clock read nothing, and arm the
+    # page nothing.
     flush(:fetched)
+    pid = view.pid
     Manual.advance(clock, 600_000)
     _ = page(view)
     assert flush(:fetched) == []
-    refute Enum.any?(Manual.pending(clock), &match?({_, ^pid, {:macaw_live, :due, _, _}}, &1))
+    assert for({_due, ^pid, message} <- Manual.pending(clock), do: message) == []
 
-    # A move asks the pushing source again; a push ticks its monitor.
+    # A move asks the pushing source again; a push reaches its manager and the page.
     event(view, "#{s}-label", "pick", %{"label" => "x", "agg" => "max"})
     settle(view)
     assert [{:fetched, "metrics", %{"agg" => "max"}, _now}] = flush(:fetched)
-
-    {_key, monitor} = Enum.find(page(view).monitors, fn {{name, _}, _m} -> name == "services" end)
-    # The count's pool: its request has no order, the table's sorts.
-    {ref, _pool} = Enum.find(monitor.refs, fn {_ref, {_source, ask}} -> ask.order == [] end)
     rows = [%{"t" => Fixtures.now(), "v" => 9.0, "host" => "d"}]
 
     {:ok, increment} =
-      Macaw.Data.Delivery.new(rows,
-        types: %{"t" => :time, "v" => :number, "host" => :category}
-      )
+      Macaw.Data.Delivery.new(rows, types: %{"t" => :time, "v" => :number, "host" => :category})
 
-    send(pid, Macaw.Data.Source.Push.increment_message(ref, 1, increment))
+    push(view, "services", increment)
     settle(view)
     assert render(view) =~ "Services: 4 rows"
     assert flush(:fetched) == []
 
-    # A polled source is ticked every `tick:` on the manual clock, and only then.
+    # A polled source is read every `tick:` on the manual clock, and only then: once for
+    # every reader of it, the table's sorted request and the count's of services one read.
     s = unique("m")
 
     {:ok, view, _html} =
@@ -213,14 +235,13 @@ defmodule Macaw.Live.DataTest do
       assert flush(:fetched) == []
       Manual.advance(clock, 1)
       settle(view)
-      # Each pool once: the table's sorted request and the count's of services, and metrics.
-      assert length(flush(:fetched)) == 3
+      assert flush(:fetched) |> Enum.map(&elem(&1, 1)) |> Enum.sort() == ["metrics", "services"]
     end
   end
 
   # live-data-turns-rule
   @tag verifies: ["spec/03-live-data.md#live-data-turns-rule"]
-  test "while a turn ticks a 50,000-row source the page answers an event and info/1 at once; pushes, asks and budgets made during the turn are applied in order to the monitor it answers, and a tick asked meanwhile runs once after it; a turn past timeout is killed, its readers without a delivery drawn loading, and the next due tick runs; a crashing turn leaves the page running; the copy in and out is independent of the rows held",
+  test "while a manager reads a 50,000-row source in a turn the page answers an event and info/1 at once; a push and the readers moved meanwhile are applied when it answers, and the read is made once; a read past timeout is killed, its readers without a delivery drawn loading, and the read is tried again; a crashing read leaves its manager and the page running; the published index is independent of the rows held",
        context do
     turns(context)
   end
@@ -236,67 +257,65 @@ defmodule Macaw.Live.DataTest do
       ])
 
     settle(view)
-    assert render(view) =~ "Metrics: 1000 rows"
-    pid = view.pid
-    assert_received {:subscribed, "metrics", ^pid, ref}
+    # Reduced to its budget from the 50,000 rows its manager holds: drawn capped, as
+    # fetch/2 draws a runtime reduction.
+    assert metrics_rows(view, s) == {1_000, :capped}
     flush(:fetched)
 
-    # A turn held on the 50,000-row source: the page answers an event and info/1 at once.
+    # A read held on the 50,000-row source: the page answers an event and info/1 at once.
     Gate.hold(gate)
     event(view, "#{s}-label", "pick", %{"label" => "one", "agg" => "max"})
     assert_receive {:held, "metrics"}
     event(view, "#{s}-label", "pick", %{"label" => "two", "agg" => "mean"})
     assert render(view) =~ "<p>two</p>"
+    assert %{sources: %{"metrics" => _statuses}} = Macaw.Live.info(page_socket(view))
 
-    assert %{turn: %{running: %{"metrics" => %{again: true}}}} =
-             Macaw.Live.info(page_socket(view))
+    # Moved back while the read runs, and a push to it meanwhile: taken when it answers.
+    event(view, "#{s}-label", "pick", %{"label" => "three", "agg" => "max"})
 
-    # A push, then two more asks, while it runs: kept in order for the monitor it answers.
+    [{held, %{turns: [_read]}}] =
+      Enum.filter(managers(view, "metrics"), fn {_pid, i} -> i.turns != [] end)
+
     {:ok, increment} =
       Macaw.Data.Delivery.new([%{"t" => Fixtures.now(), "v" => 0.5, "host" => "z"}],
         types: %{"t" => :time, "v" => :number, "host" => :category}
       )
 
-    send(pid, Macaw.Data.Source.Push.increment_message(ref, 1, increment))
-    event(view, "#{s}-label", "pick", %{"label" => "three", "agg" => "max"})
-    [turn] = Map.values(page(view).turn)
-    assert length(turn.edits) == 3
-
+    {:ok, info} = Macaw.Live.Manager.info(held)
+    send(held, Macaw.Data.Source.Push.increment_message(info.ref, 1, increment))
     Gate.release(gate)
     settle(view)
-    # The held tick, then the one asked meanwhile, once.
-    assert [
-             {:fetched, "metrics", %{"agg" => "max"}, _},
-             {:fetched, "metrics", %{"agg" => "max"}, _}
-           ] =
-             flush(:fetched)
-
-    page = page(view)
-    {_key, monitor} = Enum.find(page.monitors, fn {{name, _}, _m} -> name == "metrics" end)
-    assert monitor.readers["#{s}-count_metrics/rows"].ask.params == %{"agg" => "max"}
+    # The held read, once.
+    assert [{:fetched, "metrics", %{"agg" => "max"}, _}] = flush(:fetched)
     assert render(view) =~ "<p>three</p>"
+    assert metrics_rows(view, s) == {1_000, :capped}
 
-    # A turn past its timeout is killed; its reader without a delivery stays loading, and
-    # the next due tick runs.
+    # A read past its timeout is killed; its reader without a delivery stays loading, and
+    # the read is tried again after the backoff.
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 1_000})
     s = unique("t")
-
     mounts = [{{:status, s}, [gate: gate, debounce: 0]}]
-    {:ok, view, _html} = connect(context, mounts, fn -> Gate.hold(gate) end)
 
-    assert_received {:held, "metrics"}
+    {:ok, view, _html} =
+      connect(context, mounts, fn ->
+        Manual.advance(clock, 5_000)
+        Gate.hold(gate)
+      end)
+
+    assert_receive {:held, "metrics"}
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
+    [{pid, _info}] = managers(view, "metrics")
     Manual.advance(clock, 4_000)
-    page = page(view)
-    refute Enum.any?(page.turn, fn {{name, _}, _turn} -> name == "metrics" end)
-    assert page.surfaces[s].cells["count_metrics"].assigns.drawn == :loading
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(pid)) end)
+    settle(view)
+    assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     Manual.advance(clock, 1_000)
     assert_receive {:held, "metrics"}
     Gate.release(gate)
     settle(view)
     assert render(view) =~ "Metrics: 4 rows"
 
-    # A turn whose work crashes leaves the page running and its monitor as it was.
+    # A read that crashes leaves its manager and the page running.
     capture_log(fn ->
       s = unique("t")
       {:ok, view, html} = visit(context, [{{:status, s}, [fail: :raise]}])
@@ -304,17 +323,24 @@ defmodule Macaw.Live.DataTest do
       assert Process.alive?(view.pid)
       assert html =~ "Services: 3 rows"
       assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
+      assert [{pid, _info}] = managers(view, "metrics")
+      assert Process.alive?(pid)
     end)
 
-    # The copies into and out of a turn cost the monitor's structure, never its rows: its
-    # chunks' references, held in its holding, its finished answer and its reductions.
-    # Measured 2026-11-17: 2,532 words for 500 rows, 8,217 for 50,000 (seven chunks of 191).
-    {small, _} = ticked(500)
-    {large, chunks} = ticked(50_000)
+    # A reader's read copies the published index and the views of its chunks: the index
+    # grows with the rows only by its chunks' entries.
+    {small, _} = published(500)
+    {large, chunks} = published(50_000)
     assert large <= 1.1 * (small + chunks)
   end
 
   defp page_socket(view), do: ask(view, & &1)
+
+  # The metrics count's rows and drawn state.
+  defp metrics_rows(view, s) do
+    cell = page(view).surfaces[s].cells["count_metrics"]
+    {length(Macaw.Data.Delivery.rows!(cell.assigns.deliveries["rows"])), cell.assigns.drawn}
+  end
 
   @tag verifies: ["spec/03-live-data.md#live-data-turns-rule"]
   test "the turn's replay model holds over every ordering, and breaks when the kept edits are dropped or a killed turn's answer is left in the mailbox" do
@@ -329,31 +355,23 @@ defmodule Macaw.Live.DataTest do
     assert ExTLA.Trace.format(left.violation) =~ "never_stale"
   end
 
-  # A monitor over a source of `n` packed rows ticked: its flat size, the words a turn
-  # copies each way, and the words its extra chunks' references add.
-  defp ticked(n) do
+  # A manager's published index over a source of `n` packed rows: its flat size, and the
+  # words its extra chunks' entries add.
+  defp published(n) do
     source = Macaw.Live.Test.Board.new(n)
-
-    {:ok, monitor} =
-      Monitor.new(%{"board" => {source, nil}}, %{
-        "r" => [source: "board", ask: [budget: 1_000]]
-      })
-
-    {:ok, monitor} = Monitor.tick(monitor, now: 0, at: Fixtures.now())
-    [pool] = Map.values(monitor.pools)
-    table = Macaw.Data.Source.Push.held(pool.push).rows
-    chunks = Macaw.Data.Table.chunks(table)
-    extra = (length(chunks) - 1) * :erts_debug.flat_size(hd(chunks)) * 5
-    {:erts_debug.flat_size(monitor), extra}
+    {:ok, description} = Macaw.Data.Source.describe(source, nil)
+    {:ok, m} = Macaw.Data.Source.Manager.new("board", description)
+    {:ok, m} = Macaw.Data.Source.Manager.subscribe(m, :r, nil, 1_000)
+    {[read], m} = Macaw.Data.Source.Manager.take_reads(m)
+    {:ok, request} = Macaw.Data.Source.Manager.request(m, read, Fixtures.now())
+    {:ok, delivery} = Macaw.Data.Source.fetch(source, description, request)
+    {:ok, m} = Macaw.Data.Source.Manager.answer(m, read.id, {:ok, delivery})
+    m = Macaw.Data.Source.Manager.drain(m, fn _name -> {:error, :none} end)
+    {publication, _m} = Macaw.Data.Source.Manager.take(m)
+    chunks = length(publication.index.chunks)
+    extra = (chunks - 1) * :erts_debug.flat_size(hd(publication.index.chunks))
+    {:erts_debug.flat_size(publication.index), extra}
   end
 
   doctest Macaw.Live.Data
-
-  test "a reader's ask is its request's fields but now and subscription" do
-    request = Macaw.Data.Source.Request.new!(params: %{"a" => 1}, budget: 5, now: Fixtures.now())
-    ask = Data.ask(request)
-    refute Map.has_key?(ask, :now) or Map.has_key?(ask, :subscription)
-    assert ask.budget == 5 and ask.params == %{"a" => 1}
-    _ = Rows
-  end
 end

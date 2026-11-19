@@ -34,12 +34,8 @@ defmodule Macaw.Live.NotifyTest do
 
   defp requested(source), do: for({:requested, ^source, r} <- flush(:requested), do: r)
 
-  defp pools(view, source) do
-    {_key, monitor} =
-      Enum.find(page(view).monitors, fn {{name, _}, _m} -> name == source end)
-
-    monitor.pools
-  end
+  # The managers the view's page reads of `source`.
+  defp pools(view, source), do: managers(view, source)
 
   defp rows(view, surface, cell) do
     held = page(view).surfaces[surface].cells[cell]
@@ -48,7 +44,7 @@ defmodule Macaw.Live.NotifyTest do
 
   # live-data-pool-page-rule
   @tag verifies: ["spec/03-live-data.md#live-data-pool-page-rule"]
-  test "two surfaces' cells reading one source with equal requests and different budgets cost one fetch at the larger budget and each receives its own reduction; a reader whose request moves alone leaves the pool and an emptied pool is unsubscribed",
+  test "two surfaces' cells reading one source with different budgets subscribe to one manager, which reads it once, each reduced to its own; a reader whose request moves in what it finishes keeps its manager, one whose params move leaves it, and a manager left with no reader is unsubscribed after its linger",
        context do
     pool_page(context)
   end
@@ -59,42 +55,52 @@ defmodule Macaw.Live.NotifyTest do
     {:ok, view, _html} = connect(context, mounts, fn -> flush(:requested) end)
     settle(view)
 
-    # Both surfaces' tallies are one pool of services: one fetch, at their budget.
-    assert [%{budget: 10}] = requested("services")
-    assert map_size(pools(view, "services")) == 1
+    # Both surfaces' tallies subscribe to services' one manager, warmed by the socketless
+    # render: nothing more is read.
+    assert requested("services") == []
+    assert length(pools(view, "services")) == 1
 
-    # Different budgets: one pool still, each reduced to its own, the smaller fetched never.
+    # Different budgets: one manager still, each reduced to its own, nothing read.
     event(view, "#{b}-picker", "pick", %{"budget" => 2})
     assert requested("services") == []
     assert rows(view, a, "tally") == 3 and rows(view, b, "tally") == 2
 
-    # A larger budget moves the pool's: one fetch, at the larger.
+    # A larger budget reads nothing either: the manager holds the window whole.
     event(view, "#{b}-picker", "pick", %{"budget" => 20})
-    assert [%{budget: 20}] = requested("services")
-    assert map_size(pools(view, "services")) == 1
+    assert requested("services") == []
+    assert length(pools(view, "services")) == 1
     assert rows(view, a, "tally") == 3 and rows(view, b, "tally") == 3
 
-    # A reader whose request moves alone leaves the pool; an emptied pool is unsubscribed.
+    # A reader whose request moves in its order keeps its manager: one for every reader.
     {s, t} = {unique("s"), unique("t")}
     mounts = [{{:status, s}, [notify: self()]}, {{:status, t}, [notify: self()]}]
     {:ok, view, _html} = visit(context, mounts)
     settle(view)
-    before = map_size(pools(view, "services"))
+    assert length(pools(view, "services")) == 1
     flush(:unsubscribed)
+    flush(:requested)
 
     sort = %{"sort" => "host", "order" => "asc"}
     event(view, "#{s}-table_services", "sort", sort)
-    assert map_size(pools(view, "services")) == before + 1
-    assert flush(:unsubscribed) == []
+    assert length(pools(view, "services")) == 1
+    assert requested("services") == []
 
-    event(view, "#{t}-table_services", "sort", sort)
-    assert map_size(pools(view, "services")) == before
-    assert [{:unsubscribed, "services"}] = flush(:unsubscribed)
+    # Readers whose params move leave their manager, which, left with none, lingers and
+    # is unsubscribed.
+    [{old, _info}] = pools(view, "metrics")
+    event(view, "#{s}-label", "pick", %{"label" => "x", "agg" => "max"})
+    event(view, "#{t}-label", "pick", %{"label" => "x", "agg" => "max"})
+    assert [{new, _info}] = pools(view, "metrics")
+    assert new != old
+    assert flush(:unsubscribed) == []
+    Manual.advance(context.clock, 5_000)
+    until(fn -> not Process.alive?(old) end)
+    assert [{:unsubscribed, "metrics"}] = flush(:unsubscribed)
   end
 
   # live-data-notify-rule
   @tag verifies: ["spec/03-live-data.md#live-data-notify-rule"]
-  test "a notification by source name refetches every pool of that name on every page, once for a burst within the debounce, and a cross-page pool once for all its pages; a page that unmounted hears nothing; Local reaches this node and PubSub a second node; two supervisors sharing a PubSub never hear each other's topics",
+  test "a notification by source name reaches every manager of that name, which reads it again once for a burst and tells every page reading it; a manager with no reader left is no reader of it; Local reaches this node and PubSub a second node; two supervisors sharing a PubSub never hear each other's topics",
        context do
     notify(context)
   end
@@ -108,20 +114,20 @@ defmodule Macaw.Live.NotifyTest do
     settle(two)
     flush(:fetched)
 
-    # A burst of three, by the host's name: each page refetches each services pool once.
+    # A burst of three, by the host's name: services' one manager, shared by both pages
+    # (one source, one viewer), reads it again once.
+    [{manager, _info}] = pools(one, "services")
+    assert [{^manager, _info}] = pools(two, "services")
+
     for _write <- 1..3, do: assert(Macaw.Live.notify(context.live, "services") == :ok)
-    _ = page(one)
-    _ = page(two)
-    assert flush(:fetched) == []
-    Manual.advance(clock, 250)
+    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
     settle(one)
     settle(two)
     fetched = for {:fetched, "services", _params, _now} <- flush(:fetched), do: :services
-    # Two pools a page (the table's order and the count's), on two pages.
-    assert length(fetched) == 4
-    assert map_size(pools(one, "services")) == 2
+    assert length(fetched) == 1
 
-    # A page that unmounted hears nothing: it left the topic.
+    # Managers hear the topic, pages don't; a manager of a page that unmounted lingers,
+    # and still reads for the page that reads it.
     :ok =
       run(two, fn socket ->
         {:ok, socket} = Macaw.Live.unmount(socket, t)
@@ -131,13 +137,14 @@ defmodule Macaw.Live.NotifyTest do
     topic = Notify.topic(context.live, :source, "services")
     topics = Macaw.Live.Supervisor.child(context.live, :topics)
     refute topic in Registry.keys(topics, two.pid)
-    assert topic in Registry.keys(topics, one.pid)
+    refute topic in Registry.keys(topics, one.pid)
+    assert topic in Registry.keys(topics, manager)
     Macaw.Live.notify(context.live, "services")
-    _ = page(one)
+    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    settle(one)
     Manual.advance(clock, 250)
     settle(one)
-    _ = page(two)
-    assert length(flush(:fetched)) == 2
+    assert length(flush(:fetched)) == 1
 
     # Local reaches this node's subscribers.
     assert Notify.subscribe(context.live, "macaw:test:local") == :ok

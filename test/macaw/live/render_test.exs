@@ -237,8 +237,9 @@ defmodule Macaw.Live.RenderTest do
     hint_4cf26505(context)
   end
 
-  # A turn whose work crashes leaves the page and its other readers running; the page
-  # ending stops a running turn within one message (spec/03 §2.1).
+  # A read whose work crashes leaves the page and its other readers running; the page
+  # ending leaves a manager's held read to its manager, which drops the page's readers at
+  # its `:DOWN` (spec/03 §2, §2.1).
   defp turn_crash_scope(context) do
     capture_log(fn ->
       {:ok, view, html} = visit(context, [{{:status, "turn"}, [fail: :raise]}])
@@ -254,12 +255,21 @@ defmodule Macaw.Live.RenderTest do
       mw = JSON.encode!(%{"instance" => "held-label", "name" => "pick", "value" => payload})
       render_hook(view, "mw-event", %{"mw" => mw})
       assert_receive {:held, "metrics"}
-      [turn] = Map.values(page(view).turn)
-      ref = Process.monitor(turn.pid)
-      refute turn.pid in elem(Process.info(view.pid, :links), 1)
+      [{manager, %{turns: [turn]}}] = managers(view, "metrics")
+      refute turn in elem(Process.info(view.pid, :links), 1)
+      refute manager in elem(Process.info(view.pid, :links), 1)
       Process.flag(:trap_exit, true)
       Process.exit(view.pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 5_000
+
+      until(fn ->
+        match?(
+          {:ok, %{readers: readers}} when readers == %{},
+          Macaw.Live.Manager.info(manager, :infinity)
+        )
+      end)
+
+      assert Process.alive?(manager)
+      Macaw.Live.Test.Gate.release(gate)
     end)
   end
 
