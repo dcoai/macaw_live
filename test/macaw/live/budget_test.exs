@@ -8,7 +8,7 @@ defmodule Macaw.Live.BudgetTest do
   import Macaw.Live.Test.Host
 
   alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.Test.Work
+  alias Macaw.Live.Test.{Frozen, Work}
 
   doctest Macaw.Live.Visit.Budget
 
@@ -167,7 +167,9 @@ defmodule Macaw.Live.BudgetTest do
   # path over the page's socket in a process of its own, so nothing else the page process
   # handles is counted. Measured 2026-11-19 and pinned: a client event dropped past the
   # budget costs the handler 40 reductions, the clock read and the spend, the same after
-  # two drops as after two hundred; an event admitted under the default budget costs 35
+  # two drops as after two hundred; measured again 2026-11-23 on a frozen clock
+  # (`Macaw.Live.Test.Frozen`), 25 on every run, where the manual clock's call read 38 or
+  # 42 as its reply was waited for or not (macaw_live#127); an event admitted under the default budget costs 35
   # more than the same event under `:unlimited` (3,733 and 3,698 over #74's source
   # managers), the event's own work unchanged.
   @dropped 100
@@ -187,13 +189,15 @@ defmodule Macaw.Live.BudgetTest do
     params = %{"mw" => payload}
     handle = fn socket -> fn -> Macaw.Live.Page.handle_event("mw-event", params, socket) end end
 
-    # Dropped: the bucket emptied by forty events, then by two hundred.
+    # Dropped: the bucket emptied by forty events, then by two hundred, each spend counted
+    # on a clock frozen at the page's instant, so its count is the spend's and never the
+    # wait for the manual clock's reply (macaw_live#127).
     {:ok, view, _html} = visit(context, [{:wide, []}])
     for i <- 1..42, do: pick(view, "d#{i}")
-    early = ask(view, & &1)
+    early = Frozen.frozen(ask(view, & &1))
     {few, {:halt, after_few}} = Work.gate(handle.(early))
     for i <- 1..200, do: pick(view, "e#{i}")
-    {many, {:halt, _socket}} = Work.gate(handle.(ask(view, & &1)))
+    {many, {:halt, _socket}} = Work.gate(handle.(Frozen.frozen(ask(view, & &1))))
 
     # Dropped, so the state is as the socket held it.
     {:ok, state} = Macaw.Live.state(after_few, "wide")
