@@ -43,7 +43,7 @@ defmodule Macaw.Live.Pulse do
 
   alias Macaw.Data.Derived.Engine
   alias Macaw.Live.{Clock, Data, Page, Turn}
-  alias Macaw.Live.Page.Reads
+  alias Macaw.Live.Page.{Legal, Reads}
 
   defstruct marks: %{}, due: nil, timer: nil, token: nil
 
@@ -105,10 +105,12 @@ defmodule Macaw.Live.Pulse do
   # A pulse on a surface's changed states (spec/01 §5 step 6, spec/03 §3 stage 1), run at
   # once: the cells whose bound settings changed and whose slots didn't render now; the
   # slots whose requests moved are asked (stage 2), and their cells render when every
-  # reader they wait on is answered, once each.
-  @spec event(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], DateTime.t()) ::
+  # reader they wait on is answered, once each. `legal` is what the event's write check
+  # read of the current legal values, which the controls it renders now are handed
+  # without reading them again (spec/01 §5.3).
+  @spec event(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], DateTime.t(), map()) ::
           Phoenix.LiveView.Socket.t()
-  def event(socket, surface, changed, now) do
+  def event(socket, surface, changed, now, legal \\ %{}) do
     page = %{Page.get(socket) | now: now}
     held = Map.fetch!(page.surfaces, surface)
     affected = Macaw.State.affected(held.state, changed)
@@ -120,7 +122,7 @@ defmodule Macaw.Live.Pulse do
     fetching = affected.fetch |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
 
     socket
-    |> Page.rendered(surface, affected.render -- fetching, %{})
+    |> Page.rendered(surface, affected.render -- fetching, %{}, legal)
     |> ask(surface, fetching)
     |> Macaw.Live.Page.Edges.carry(surface, changed, now)
   end
@@ -482,7 +484,9 @@ defmodule Macaw.Live.Pulse do
   end
 
   # Each cell reading the named readers marked, handed its entry once none of its readers
-  # waits; a surface's engine reading one is shown its delivery (stage 4).
+  # waits; a surface's engine reading one is shown its delivery (stage 4). Each control
+  # offering a state whose `values_from` reads one of their sources is marked too, and
+  # renders with its values read anew (spec/01 §5.3).
   defp delivered(socket, []), do: socket
 
   defp delivered(socket, names) do
@@ -491,6 +495,11 @@ defmodule Macaw.Live.Pulse do
 
     marked =
       Enum.reduce(cells, page.waiting, fn at, waiting -> Map.put_new(waiting, at, :delivered) end)
+
+    marked =
+      Enum.reduce(offering(page, names), marked, fn at, waiting ->
+        Map.put(waiting, at, :offered)
+      end)
 
     socket = Page.put(socket, %{page | waiting: marked})
 
@@ -530,12 +539,35 @@ defmodule Macaw.Live.Pulse do
       entries =
         for {{_surface, cell}, why} <- cells,
             entry = Data.entry(Page.get(socket), held, cell),
-            why == :asked or not Data.same?(entry, Page.held_entry(Map.fetch!(held.cells, cell))),
+            why in [:asked, :offered] or
+              not Data.same?(entry, Page.held_entry(Map.fetch!(held.cells, cell))),
             into: %{},
             do: {cell, entry}
 
       Page.rendered(socket, surface, Map.keys(entries), entries)
     end)
+  end
+
+  # The controls of the page's surfaces offering a state read from a source the named
+  # readers read, `[{surface, cell}]`: none, and no source looked up, on a page whose
+  # surfaces' controls offer no `values_from` state.
+  defp offering(page, names) do
+    case for({surface, %{validated: %{offered: [_ | _]}}} <- page.surfaces, do: surface) do
+      [] ->
+        []
+
+      surfaces ->
+        sources =
+          for name <- names,
+              {:ok, %{key: {source, _, _, _}}} <- [Map.fetch(page.readers, name)],
+              uniq: true,
+              do: source
+
+        for surface <- surfaces,
+            cell <- Legal.controls(Map.fetch!(page.surfaces, surface).validated, sources),
+            Map.has_key?(Map.fetch!(page.surfaces, surface).cells, cell),
+            do: {surface, cell}
+    end
   end
 
   # Whether a cell still waits: a reader of it not yet answered by its manager, or its

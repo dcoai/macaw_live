@@ -36,7 +36,8 @@ defmodule Macaw.Live.Test.Fixtures do
 
   # The fixtures' two sources. `notify:` reports their fetches; `gate:` holds metrics'
   # fetches; `push: false` makes both pulled; `fail:` makes metrics fail (`:error`) or
-  # raise (`:raise`); `metrics:` is how many rows metrics holds (4).
+  # raise (`:raise`); `metrics:` is how many rows metrics holds (4); `services:`, an Agent
+  # holding services' rows, lets a test change them.
   def sources(opts \\ []) do
     push = Keyword.get(opts, :push, true)
 
@@ -45,7 +46,13 @@ defmodule Macaw.Live.Test.Fixtures do
       "hosts" => {%Macaw.Live.Test.Hosts{}, nil},
       "sorted" => {%Macaw.Live.Test.Events{}, nil},
       "services" =>
-        {%Rows{rows: rows(), notify: opts[:notify], name: "services", push: push}, nil},
+        {%Rows{
+           rows: rows(),
+           held: opts[:services],
+           notify: opts[:notify],
+           name: "services",
+           push: push
+         }, nil},
       "events" =>
         {%Rows{rows: Rows.rows(2), notify: opts[:notify], name: "events", push: push}, nil},
       "shared" =>
@@ -80,7 +87,7 @@ defmodule Macaw.Live.Test.Fixtures do
     }
   end
 
-  @source_options [:notify, :gate, :shared_gate, :push, :fail, :metrics, :switch]
+  @source_options [:notify, :gate, :shared_gate, :push, :fail, :metrics, :switch, :services]
 
   # The fixtures' sources answering as told (`Macaw.Live.Test.Answer`), by name.
   def answers(answers) do
@@ -286,6 +293,39 @@ defmodule Macaw.Live.Test.Fixtures do
 
   # `:legal` without the four states no picker writes.
   def surface(:legal_alone, name), do: legal(name, false)
+
+  # The declared view controls (macaw spec/05 §6.7) offering states from the data: a
+  # filter of `host`, from the services' hosts (a fetch), one of `kind`, from the hosts
+  # source's declared values (no fetch), and a sort over closed values, which reads no
+  # source; and the services' table, whose reader a change of the services reaches.
+  def surface(:controls, name) do
+    Surface.build!(name,
+      state: %{
+        "host" => %{type: :category, values_from: "services.host"},
+        "kind" => %{type: :category, values_from: "hosts.host"},
+        "services.sort" => %{type: :text, values: ["host", "v"], initial: "host"},
+        "services.order" => %{type: :category, values: ["asc", "desc"], initial: "asc"}
+      },
+      cells: [
+        {"macaw.filter",
+         name: "host",
+         kind: :control,
+         actions: [%{on: "filter", set: "host", value: {:event, :value}}]},
+        {"macaw.filter",
+         name: "kind",
+         kind: :control,
+         actions: [%{on: "filter", set: "kind", value: {:event, :value}}]},
+        {"macaw.sort",
+         name: "sort",
+         kind: :control,
+         actions: [
+           %{on: "sort", set: "services.sort", value: {:event, [:value, "sort"]}},
+           %{on: "sort", set: "services.order", value: {:event, [:value, "order"]}}
+         ]},
+        {"macaw.table", name: "services", source: "services"}
+      ]
+    )
+  end
 
   # Components that raise, throw, loop and grow their heap in render, beside one that draws.
   def surface(:crash, name) do

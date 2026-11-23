@@ -12,7 +12,7 @@ defmodule Macaw.Live.Page.Mount do
   # The cells are built and proved by `Macaw.Live.Page.Render`.
 
   alias Macaw.Live.{Data, Page, Pulse}
-  alias Macaw.Live.Page.{Contained, Render}
+  alias Macaw.Live.Page.{Contained, Legal, Render}
 
   @doc false
   # A surface fetched once with `Macaw.Surface.fetch/2` at `now`, its readers and chrome,
@@ -183,17 +183,19 @@ defmodule Macaw.Live.Page.Mount do
   defp configured(page, _env), do: page
 
   # Every cell built from its entry: before the socket connects, every cell proved;
-  # connected, each contained cell's process started and the rest proved.
+  # connected, each contained cell's process started and the rest proved. Its controls'
+  # legal values are read once for them all (spec/01 §5.3).
   defp built(held, fetched, chrome, now) do
     validated = held.validated
+    legal = Legal.offer(held, validated.order, now, %{})
 
     {processes, rest} =
       if held.env[:mode] == :live,
         do: Enum.split_with(validated.order, &Render.contained?(validated, &1)),
         else: {[], validated.order}
 
-    with {:ok, proved} <- Render.proved(held, fetched, rest, now),
-         {:ok, started} <- started(held, fetched, processes, now) do
+    with {:ok, proved} <- Render.proved(held, fetched, rest, now, legal),
+         {:ok, started} <- started(held, fetched, processes, now, legal) do
       cells = Map.new(proved ++ started, &{&1.name, &1})
       {:ok, %{held | cells: cells}, chrome}
     end
@@ -201,10 +203,10 @@ defmodule Macaw.Live.Page.Mount do
 
   # The named contained cells of a connected mount, each with its process started on its
   # inputs and drawn `loading` until its first proved value (spec/02 §1).
-  defp started(_held, _fetched, [], _now), do: {:ok, []}
+  defp started(_held, _fetched, [], _now, _legal), do: {:ok, []}
 
-  defp started(held, fetched, names, now) do
-    with {:ok, specs} <- Render.specs(held, fetched, names, now, true) do
+  defp started(held, fetched, names, now, legal) do
+    with {:ok, specs} <- Render.specs(held, fetched, names, now, true, legal) do
       {:ok,
        Enum.map(specs, fn spec ->
          inputs =

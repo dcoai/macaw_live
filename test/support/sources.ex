@@ -9,7 +9,7 @@ defmodule Macaw.Live.Test.Rows do
   # `budget: false` it honors no budget, so the runtime reduces it; with `switch:`, an Agent
   # holding `nil`, `:error` or `:raise`, a test makes it fail and recover; with
   # `independent: true` it declares itself viewer-independent, pooled across pages
-  # (spec/03 §6).
+  # (spec/03 §6); with `held:`, an Agent holding its rows, a test changes what it holds.
   @behaviour Macaw.Data.Source
 
   alias Macaw.Data.{Delivery, Schema}
@@ -24,6 +24,7 @@ defmodule Macaw.Live.Test.Rows do
             fail: nil,
             budget: true,
             switch: nil,
+            held: nil,
             independent: false
 
   @schema Schema.new!(%{
@@ -81,10 +82,12 @@ defmodule Macaw.Live.Test.Rows do
   end
 
   defp delivered(source, request) do
+    held = if source.held, do: Agent.get(source.held, & &1), else: source.rows
+
     rows =
       if request.budget && source.budget,
-        do: Enum.take(source.rows, request.budget),
-        else: source.rows
+        do: Enum.take(held, request.budget),
+        else: held
 
     Delivery.new(rows,
       types: %{"t" => :time, "v" => :number, "host" => :category},

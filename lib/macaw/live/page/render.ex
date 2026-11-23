@@ -12,15 +12,17 @@ defmodule Macaw.Live.Page.Render do
   # renders a surface's moved cells with `rendered/4`.
 
   alias Macaw.Live.Page
-  alias Macaw.Live.Page.{Contained, Panes}
+  alias Macaw.Live.Page.{Contained, Legal, Panes}
 
   @doc false
   # Each named cell as `Macaw.Surface.cell/4` builds it, one cell's input at that cell's
   # cost (spec/07 §6): `{:ok, [spec]}` in the order named. A contained cell is built without
-  # its value (`values:`), which its proof or its process builds.
-  @spec specs(map(), map(), [String.t()], DateTime.t(), boolean()) ::
+  # its value (`values:`), which its proof or its process builds. `legal` is the turn's
+  # legal values (`Macaw.Live.Page.Legal.offer/4`), which a control cell offering a
+  # `values_from` state is handed as `legal:` (spec/01 §5.3); no other cell is.
+  @spec specs(map(), map(), [String.t()], DateTime.t(), boolean(), map()) ::
           {:ok, [map()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def specs(held, fetched, names, now, contained) do
+  def specs(held, fetched, names, now, contained, legal) do
     renv = Page.render_env(held.env, held.state, now)
     validated = held.validated
 
@@ -28,6 +30,12 @@ defmodule Macaw.Live.Page.Render do
       env = if contained, do: Keyword.put(renv, :values, %{name => nil}), else: renv
       # A container cell of a page's surface is handed a marker for each pane it shows.
       env = Keyword.merge(env, Panes.markers(held, name))
+
+      env =
+        case Legal.offered(validated, [name]) do
+          [] -> env
+          offered -> Keyword.put(env, :legal, Map.take(legal, offered))
+        end
 
       case Macaw.Surface.cell(validated, name, fetched, env) do
         {:ok, spec} -> {:cont, {:ok, [measured_context(held, name, spec) | specs]}}
@@ -69,17 +77,18 @@ defmodule Macaw.Live.Page.Render do
   # builds it. A pure cell whose assigns equal the ones it last tried keeps its outcome and
   # is not proved again (spec/01 §3.3: the same assigns would fail the same way); one whose
   # key the supervisor's render memo holds is placed from it, unproved (spec/01 §3.4), and
-  # one proved is put there.
-  @spec proved(map(), map(), [String.t()], DateTime.t()) ::
+  # one proved is put there. `legal` is the turn's legal values for the named cells'
+  # controls (`Macaw.Live.Page.Legal.offer/4`).
+  @spec proved(map(), map(), [String.t()], DateTime.t(), map()) ::
           {:ok, [Page.cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def proved(_held, _fetched, [], _now), do: {:ok, []}
+  def proved(_held, _fetched, [], _now, _legal), do: {:ok, []}
 
-  def proved(held, fetched, names, now) do
+  def proved(held, fetched, names, now, legal) do
     validated = held.validated
     {contained, pure} = Enum.split_with(names, &contained?(validated, &1))
 
-    with {:ok, pure_specs} <- specs(held, fetched, pure, now, false),
-         {:ok, contained_specs} <- specs(held, fetched, contained, now, true) do
+    with {:ok, pure_specs} <- specs(held, fetched, pure, now, false, legal),
+         {:ok, contained_specs} <- specs(held, fetched, contained, now, true, legal) do
       {tried, untried} =
         Enum.split_with(pure_specs, fn spec ->
           case Map.fetch(held.cells, spec.name) do
@@ -293,12 +302,15 @@ defmodule Macaw.Live.Page.Render do
   @doc false
   # The named cells of a surface rendered at the page's now with their deliveries as held,
   # `fetched` replacing those just answered, each proved, and each whose outcome moved sent
-  # to its component with the next sequence, in reading order (spec/01 §3.2, §5).
-  @spec rendered(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], map()) ::
+  # to its component with the next sequence, in reading order (spec/01 §3.2, §5). `legal`
+  # is what the turn read of the current legal values already, its event's write check's:
+  # the named controls' offered names it lacks are read here, once for them all
+  # (spec/01 §5.3).
+  @spec rendered(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], map(), map()) ::
           Phoenix.LiveView.Socket.t()
-  def rendered(socket, _surface, [], _fetched), do: socket
+  def rendered(socket, _surface, [], _fetched, _legal), do: socket
 
-  def rendered(socket, surface, names, fetched) do
+  def rendered(socket, surface, names, fetched, legal) do
     page = Page.get(socket)
     held = Map.fetch!(page.surfaces, surface)
 
@@ -321,8 +333,10 @@ defmodule Macaw.Live.Page.Render do
         do: Enum.split_with(names, &contained?(held.validated, &1)),
         else: {[], names}
 
-    with {:ok, cells} <- proved(held, fetched, rest, page.now),
-         {:ok, specs} <- specs(held, fetched, processes, page.now, true) do
+    legal = Legal.offer(held, names, page.now, legal)
+
+    with {:ok, cells} <- proved(held, fetched, rest, page.now, legal),
+         {:ok, specs} <- specs(held, fetched, processes, page.now, true, legal) do
       connected? = Page.live?(socket)
 
       {cells, socket} =

@@ -258,8 +258,9 @@ defmodule Macaw.Live.Page do
   end
 
   @doc false
-  # The named cells built and proved: `Macaw.Live.Page.Render.proved/4`.
-  defdelegate proved(held, fetched, names, now), to: Render
+  # The named cells built and proved: `Macaw.Live.Page.Render.proved/5`, with the turn's
+  # legal values for their controls.
+  defdelegate proved(held, fetched, names, now, legal), to: Render
 
   @doc false
   # The runtime's `:handle_event` hook (spec/01 §5): `"mw-event"` is the runtime's and
@@ -619,8 +620,9 @@ defmodule Macaw.Live.Page do
   defdelegate apply_event(socket, surface, event, now), to: Events
 
   @doc false
-  # The named cells of a surface rendered: `Macaw.Live.Page.Render.rendered/4`.
-  defdelegate rendered(socket, surface, names, fetched), to: Render
+  # The named cells of a surface rendered: `Macaw.Live.Page.Render.rendered/5`, `legal`
+  # what the turn read of the current legal values already (`%{}`: nothing).
+  defdelegate rendered(socket, surface, names, fetched, legal \\ %{}), to: Render
 
   @doc false
   # What a cell holds of its last fetch: `Macaw.Live.Page.Render.held_entry/1`.

@@ -352,6 +352,27 @@ connected, a live write of a value a values_from state's data holds is applied a
 an event writing one values_from state costs one lookup of its source: the read counts the same within 2 % whether or not the surface declares four more values_from states, over four other sources, that the event doesn't write, and the handler's reductions are pinned
 ```
 
+### 5.3 Declared controls offer the data's values {#live-proc-controls}
+
+**A declared view control offers its states' current legal values, live as without a socket** ([macaw 05 §6.7](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-controls), macaw#452). `macaw.sort`, `macaw.filter` and `macaw.theme_switch` are `Macaw.Control`s: each `set` action on the event a control chooses with is a choice, and its options are the state's closed `values`, the registry's themes for `theme`, or, for a `values_from` state, the legal values the render is handed as `legal:`. `Macaw.Surface.cell/4` reads none itself, and a control handed none for a `values_from` state draws `loading`. So the page hands them:
+
+- **Read with the lookup the write check makes** (§5.2): `Macaw.Surface.legal/3` with `names:` the `values_from` states the rendered controls offer, read from the validated surface's own declaration of them (a control cell's `choices` among the surface's `offered`), through the host's source with the page's viewer. Each control cell is handed the values of its own offered states as `legal:`; no other cell is handed any. Closed values and themes need no lookup.
+- **Once a turn.** The values the event's write check read are handed on to the pulse it runs (§5 step 6), and its render reads only the offered names they lack, one `legal/3` for every control it renders. Which controls a change renders is the core's `Macaw.State.affected/2`, which names a control among the readers of each state it chooses (macaw#463, #464): a filter's event is checked and its control rendered at the new current in one turn, with one lookup. A refused write changes no state and renders nothing. Each live form carries a stable id (macaw#464), so LiveView recovers it after a reconnect. A render with no event before it (a mount's, a delivery's, an edge's) reads them once for all its controls. When one source can't answer, each name is read alone, so only that source's controls draw `loading`.
+- **A page with no controls pays no lookup.** A surface whose controls offer no `values_from` state answers at its first clause, whatever states it declares, so neither its renders nor its deliveries read anything for controls.
+- **A delivery re-reads them.** When a source's manager delivers to a reader of the page, every control offering a state whose `values_from` reads that source is rendered again with its values read anew; an unchanged answer leaves its proved assigns equal, and it sends nothing (§5). A control over another source is not rendered. The values are read from the host's source, as the write check reads them, so a change reaches a control as it reaches the source: a change notice ([03 §7](03-live-data.md#live-data-notify)) or a poll that delivers it.
+
+```test:live-proc-controls-rule
+connected, each declared control draws its options, which equal the data's values: a filter of a fetched field's hosts, one of a field's declared values and a sort of closed values; a filter's event is checked and its control rendered at the new current with one lookup of its source, the render handed what the check read; no control's form lacks an id
+```
+
+```test:live-proc-controls-delivery
+a delivery of the source a control's values_from state reads renders the control again with the values the data holds now; a control over another source is not rendered again
+```
+
+```test:live-proc-controls-cost
+a page with no controls pays no lookup: over a surface declaring five values_from states and no control, the render's read of its controls' legal values and the controls a delivery renders again cost their pinned reductions and fetch nothing
+```
+
 ## 6. The host's calls {#live-proc-api}
 
 | Function | Contract |

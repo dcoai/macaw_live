@@ -66,11 +66,12 @@ defmodule Macaw.Live.MixProject do
       # `Macaw.Surface.Reader`, the reader fetch/2, legal/2 and check/3 read a source manager
       # through (macaw#443, for macaw_live#74, with its live table's row range and keyed
       # rows, macaw#434, #440), legal/3 reading only the named states (macaw#456, #458,
-      # macaw_live#82) and the declared view controls (macaw#460; main at 1cc6d83); Hex `~>`
-      # then.
+      # macaw_live#82), the declared view controls (macaw#460) and a control a reader of
+      # its own states, with its form ids (macaw#464, for macaw_live#90; !204 at 0488859);
+      # Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "1cc6d83f79038b3037192d051a16022d26e8e752"},
+       ref: "0488859f54b6eec92dc53b3c0e3562c78ee33c53"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).

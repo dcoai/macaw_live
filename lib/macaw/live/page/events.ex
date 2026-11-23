@@ -257,7 +257,7 @@ defmodule Macaw.Live.Page.Events do
            socket
            |> persisted(surface, held)
            |> Scopes.changed(surface, changed, now)
-           |> Pulse.event(surface, changed, now)
+           |> Pulse.event(surface, changed, now, legal)
            |> navigated(held, event)}
       end
     end
