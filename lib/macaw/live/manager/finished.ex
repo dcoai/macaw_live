@@ -81,7 +81,7 @@ defmodule Macaw.Live.Manager.Finished do
     {:reductions, before} = Process.info(self(), :reductions)
     result = compute.()
     {:reductions, spent} = Process.info(self(), :reductions)
-    count(table, spent - before)
+    count(table, kept?(result), spent - before)
 
     if kept?(result) do
       :ets.insert(table, {key, {:done, result}})
@@ -159,7 +159,8 @@ defmodule Macaw.Live.Manager.Finished do
   end
 
   @doc """
-  How many asks `table`'s readers finished, and the reductions finishing them took:
+  How many asks `table`'s readers finished, and the reductions finishing took (a finish
+  tried again on a fresh index among them):
   `%{count: n, reductions: r}`, each since the table was made (spec/07 §11's measure).
   """
   @spec counted(:ets.tid()) :: %{count: non_neg_integer(), reductions: non_neg_integer()}
@@ -168,9 +169,11 @@ defmodule Macaw.Live.Manager.Finished do
     %{count: :counters.get(counters, 1), reductions: :counters.get(counters, 2)}
   end
 
-  defp count(table, reductions) do
+  # A finish counted when kept (one that found a chunk superseded under it is tried again
+  # on the fresh index, and is no window finished); its reductions always.
+  defp count(table, kept?, reductions) do
     counters = :ets.lookup_element(table, :finishes, 2)
-    :counters.add(counters, 1, 1)
+    if kept?, do: :counters.add(counters, 1, 1)
     :counters.add(counters, 2, reductions)
   end
 

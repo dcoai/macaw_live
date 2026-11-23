@@ -333,9 +333,11 @@ defmodule Macaw.Live.ManagersTest do
       assert poll.calls <= 2, inspect(poll)
       # Each window's ask finished once for its ten pages and their proofs (§2.3): once a
       # publication. A poll's tick is read at two publications (the pages moving their
-      # sliding windows before the poll's answer is published, and again after), at three
-      # under load (measured 3 to 4); thirty readers and thirty proofs finished sixty.
+      # sliding windows before the poll's answer is published, and again after), more
+      # under load (measured 3 to 4); thirty readers and thirty proofs finished sixty. What
+      # finishing costs is bounded under the pools' whole poll (6.3 M reductions).
       assert poll.finishes <= 3 * 3, inspect(poll)
+      assert poll.finishing <= 5_000_000, inspect(poll)
       assert poll.rows <= 2 * (10 * 60 + 2), inspect(poll)
     end
 

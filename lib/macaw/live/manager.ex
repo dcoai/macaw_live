@@ -46,6 +46,7 @@ defmodule Macaw.Live.Manager do
   alias Macaw.Data.Source.{Change, Description, Detector, Ranges, Request, Subscriptions}
   alias Macaw.Data.Source.Manager, as: Value
   alias Macaw.Live.{Clock, Edge, Notify, Owners}
+  alias Macaw.Live.Manager.Budget
 
   @linger 5_000
   @backoff_max 30_000
@@ -156,6 +157,31 @@ defmodule Macaw.Live.Manager do
   @spec info(pid(), timeout()) :: {:ok, map()} | {:error, term()}
   def info(manager, timeout \\ 5_000) when is_pid(manager), do: Edge.call(manager, :info, timeout)
 
+  @doc """
+  The host's memory as its managers see it (spec/03 §2.4), read in the caller's process,
+  never a manager's: `budget`, the supervisor's `memory:` (`nil` for none); `managers`,
+  each manager's chunk bytes by key, as each last put them (only with a budget); `binary`, the BEAM's binary
+  memory (`:erlang.memory(:binary)`), which counts a chunk until every process holding it
+  has dropped it and been collected; and `holders`, the ten processes holding the most
+  binary memory (`Macaw.Live.Manager.Budget.holders/1`), so a reader keeping evicted chunks
+  alive is named. Each manager's evictions and reads of evicted slots again are its
+  `info/2`'s `manager.evicted` and `manager.reread`.
+  """
+  @spec memory(atom()) :: %{
+          budget: pos_integer() | nil,
+          managers: %{key() => non_neg_integer()},
+          binary: non_neg_integer(),
+          holders: [map()]
+        }
+  def memory(live) do
+    %{
+      budget: Budget.bytes(live),
+      managers: live |> Budget.table() |> :ets.tab2list() |> Map.new(),
+      binary: :erlang.memory(:binary),
+      holders: Budget.holders(10)
+    }
+  end
+
   @doc false
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -167,7 +193,7 @@ defmodule Macaw.Live.Manager do
     key = Keyword.fetch!(opts, :key)
     heir = Process.whereis(Macaw.Live.Supervisor.child(live, :tables))
 
-    heir = if is_pid(heir), do: {:heir, heir, nil}, else: {:heir, :none}
+    heir = if is_pid(heir), do: {:heir, heir, {:manager, key}}, else: {:heir, :none}
     table = :ets.new(:macaw_live_manager, [:set, :public, {:read_concurrency, true}, heir])
     :ok = Macaw.Live.Manager.Finished.counting(table)
 
@@ -223,7 +249,9 @@ defmodule Macaw.Live.Manager do
       last_ok: nil,
       errors: [],
       detector: detector(live, name),
-      every: nil
+      every: nil,
+      budget: Budget.bytes(live),
+      share: nil
     }
 
     {state, _nobody} = publish(state)
@@ -269,6 +297,16 @@ defmodule Macaw.Live.Manager do
   def handle_info({:macaw_live, :changed, name, what}, %{name: name, value: %Value{}} = state) do
     {:noreply, state |> noticed([%Change{source: name, what: what}]) |> work()}
   end
+
+  # Chunks dropped under the budget: collected now the work that dropped them has returned.
+  def handle_info({:macaw_live, :collect}, state) do
+    :erlang.garbage_collect()
+    {:noreply, state}
+  end
+
+  # Another manager found the host over its budget (spec/03 §2.4): this one to its share.
+  def handle_info({:macaw_live, :budget}, %{value: %Value{}} = state),
+    do: {:noreply, budgeted(state, :quiet)}
 
   def handle_info({:macaw_live, :timer, kind, token}, state) do
     case Map.fetch(state.timers, kind) do
@@ -319,6 +357,7 @@ defmodule Macaw.Live.Manager do
   @impl true
   def terminate(_reason, state) do
     if state.ref, do: Source.unsubscribe(elem(state.entry, 0), state.ref)
+    if state.budget, do: Budget.leave(state.live, state.key)
     :ok
   end
 
@@ -342,7 +381,8 @@ defmodule Macaw.Live.Manager do
         errors: state.errors,
         turns: for({_ref, %{pid: pid}} <- state.flight, do: pid),
         work: state.work,
-        finished: Macaw.Live.Manager.Finished.counted(state.table)
+        finished: Macaw.Live.Manager.Finished.counted(state.table),
+        memory: %{budget: state.budget, share: state.share}
       }}, state}
   end
 
@@ -439,6 +479,7 @@ defmodule Macaw.Live.Manager do
     state = published(state, publication)
     {state, everyone} = publish(state)
     state = notified(state, MapSet.union(MapSet.new(publication.readers), everyone))
+    state = budgeted(state, :tell)
     state = if Map.has_key?(state.timers, :retry), do: state, else: read(state)
     state = snapshot(state)
     polled(state)
@@ -769,6 +810,53 @@ defmodule Macaw.Live.Manager do
   end
 
   defp unretry(state), do: disarm(state, :retry)
+
+  # -- the host's memory budget -------------------------------------------------------------
+
+  # The manager's bytes put in the host's budget (spec/03 §2.4); over its share, the chunks
+  # no reader covers evicted down to it and the eviction published, its superseded rows
+  # deleted, and the drop followed by a collection, so the binaries it held are freed now
+  # rather than at this process's next collection: its heap holds the chunks' structure,
+  # never their bytes, so the collection is short. The collection is its own message, run
+  # once the work that dropped them has returned, since the work's frames still reference
+  # the value it evicted from. `:tell` asks every other manager to do the same when the
+  # host is over its budget.
+  defp budgeted(%{budget: nil} = state, _tell), do: state
+  defp budgeted(%{value: nil} = state, _tell), do: state
+
+  defp budgeted(state, tell) do
+    %{bytes: mine} = Value.info(state.value)
+
+    state =
+      case Budget.put(state.live, state.key, mine, state.budget) do
+        :fits ->
+          %{state | share: nil}
+
+        {:ok, share} ->
+          {:ok, value} = Value.evict(state.value, share)
+          {publication, value} = Value.take(value)
+          state = published(%{state | value: value, share: share}, publication)
+          state = notified(state, MapSet.new(publication.readers))
+          %{bytes: left} = Value.info(state.value)
+          _ = Budget.put(state.live, state.key, left, state.budget)
+          if left < mine, do: send(self(), {:macaw_live, :collect})
+          state
+      end
+
+    if tell == :tell and Budget.over?(state.live, state.budget), do: tell_budget(state)
+    state
+  end
+
+  defp tell_budget(state) do
+    registry = Macaw.Live.Supervisor.child(state.live, :registry)
+
+    for {key, _bytes} <- :ets.tab2list(Budget.table(state.live)),
+        key != state.key,
+        [{pid, _table}] <- [Registry.lookup(registry, {:manager, key})],
+        do: send(pid, {:macaw_live, :budget})
+
+    :ok
+  end
 
   # -- change detectors and notices -------------------------------------------------------
 

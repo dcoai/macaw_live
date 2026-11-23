@@ -1,0 +1,155 @@
+defmodule Macaw.Live.MemoryTest do
+  # The host's memory budget for its managers (spec/03 §2.4), over the time series on the
+  # manual clock. Not async: it reads the BEAM's binary memory, which every test shares.
+  use ExUnit.Case, async: false
+
+  alias Macaw.Data.Delivery
+  alias Macaw.Data.Source.{Ranges, Request}
+  alias Macaw.Live.Clock.Manual
+  alias Macaw.Live.Manager
+  alias Macaw.Live.Manager.Reader, as: Read
+  alias Macaw.Live.Test.{Fixtures, Series}
+
+  defp flush(tag) do
+    receive do
+      message when elem(message, 0) == tag -> [message | flush(tag)]
+    after
+      0 -> []
+    end
+  end
+
+  defp slot(seconds_ago), do: div(DateTime.to_unix(Fixtures.now()) - seconds_ago, 600)
+
+  # A supervisor whose managers may hold `bytes` together, on its own manual clock.
+  defp budgeted(bytes) do
+    live = :"Elixir.Macaw.Live.MemoryTest.L#{System.unique_integer([:positive])}"
+    clock = start_supervised!({Manual, at: Fixtures.now()}, id: {:clock, live})
+    start_supervised!({Macaw.Live.Supervisor, name: live, memory: bytes}, id: live)
+    %{live: live, clock: clock}
+  end
+
+  defp request(from, to) do
+    now = Fixtures.now()
+
+    Request.new!(
+      window: [DateTime.add(now, -from, :second), DateTime.add(now, -to, :second)],
+      now: now
+    )
+  end
+
+  @tag verifies: ["spec/03-live-data.md#live-data-budget-rule"]
+  test "under the host's budget a manager evicts only uncovered chunks, never a covered or open one; a holder of evicted chunks is named, and once it ends none holds them; a manager that ends leaves the budget",
+       _context do
+    context = budgeted(50_000)
+    sources = %{"series" => {%Series{n: 20_000, notify: self()}, nil}}
+
+    reader =
+      Macaw.Live.Reader.new(context.live, sources,
+        independent: ["series"],
+        timeout: 60_000,
+        clock: {Manual, context.clock}
+      )
+
+    # Two hours read and left: no reader covers them.
+    old = request(4 * 3_600, 2 * 3_600)
+    # Read in a process of its own, so this test's frames never hold the rows.
+    read =
+      Task.async(fn ->
+        match?({:ok, %Delivery{}}, Macaw.Live.Reader.window(reader, "series", old))
+      end)
+
+    assert Task.await(read, 60_000)
+    key = Manager.key("series", sources["series"], old, true)
+    {:ok, manager, _table} = Manager.lookup(context.live, key)
+
+    # A process keeping that read's rows: its chunks, as the table held them.
+    me = self()
+
+    keeper =
+      spawn(fn ->
+        {_status, %Delivery{} = kept} = Read.read(context.live, key, old)
+        send(me, :kept)
+        receive do: (:stop -> kept)
+      end)
+
+    assert_receive :kept, 60_000
+
+    # The last hour subscribed: read, held, covered, its open chunk among it.
+    recent = request(3_600, 0)
+    :ok = Manager.subscribe(manager, {self(), :recent}, recent.window, nil)
+    assert_receive {:macaw_live, :source, ^key, _readers}, 60_000
+    {:ok, info} = Manager.info(manager, :infinity)
+
+    # Over the budget: the old slots evicted, the covered hour and its open chunk kept.
+    assert info.manager.evicted > 0
+    assert info.memory.share != nil
+    refute Ranges.covers?(info.held, {slot(4 * 3_600), slot(2 * 3_600 + 600)})
+    assert Ranges.covers?(info.held, {slot(3_600), slot(0)})
+    assert {:live, %Delivery{}} = Read.read(context.live, key, recent)
+    assert {:loading, nil} = Read.read(context.live, key, old)
+
+    # The keeper is named: it holds the evicted chunks now that the table doesn't.
+    memory = Manager.memory(context.live)
+    assert memory.budget == 50_000
+    assert Map.has_key?(memory.managers, key)
+    assert Enum.any?(memory.holders, &(&1.pid == keeper))
+
+    # Its chunks' buffers (its binaries of 4 KB and more; smaller ones are names and
+    # digests every reader shares), once it ends, are held by none of the runtime's
+    # processes: the table and the manager dropped them at eviction, so the BEAM frees
+    # them with it.
+    kept =
+      for(
+        {id, bytes, _refs} <- elem(Process.info(keeper, :binary), 1),
+        bytes >= 4_096,
+        into: MapSet.new(),
+        do: id
+      )
+
+    assert MapSet.size(kept) > 0
+    watch = Process.monitor(keeper)
+    send(keeper, :stop)
+    assert_receive {:DOWN, ^watch, :process, ^keeper, :normal}
+    :erlang.garbage_collect()
+
+    # The runtime's processes: the manager, the supervisor's children and its turns, and
+    # this test. (A tool tracing the run may hold a reference a moment; it is no reader.)
+    tasks = Macaw.Live.Supervisor.child(context.live, :tasks)
+
+    runtime = [
+      self(),
+      manager | Supervisor.which_children(context.live) |> Enum.map(&elem(&1, 1))
+    ]
+
+    runtime = runtime ++ Task.Supervisor.children(tasks)
+
+    holding =
+      for pid <- runtime,
+          is_pid(pid),
+          {:binary, binaries} <- [Process.info(pid, :binary)],
+          {id, bytes, _refs} <- binaries,
+          bytes > 64 and MapSet.member?(kept, id),
+          uniq: true,
+          do: pid
+
+    assert holding == []
+
+    # Its last reader gone and its linger passed, the manager ends and leaves the budget.
+    down = Process.monitor(manager)
+    :ok = Manager.unsubscribe(manager, {self(), :recent})
+    {:ok, _info} = Manager.info(manager, :infinity)
+    Manual.advance(context.clock, 5_000)
+    assert_receive {:DOWN, ^down, :process, ^manager, :normal}, 60_000
+    refute Map.has_key?(Manager.memory(context.live).managers, key)
+    _ = flush(:series)
+  end
+
+  @tag verifies: ["spec/03-live-data.md#live-data-budget-rule"]
+  test "a budget that is no positive integer is the supervisor's fault; a manager's share is the whole budget while the host fits it, and in proportion to what it holds once over" do
+    assert {:error, [{[:memory], {:type, :pos_integer}}]} =
+             Macaw.Live.Supervisor.start_link(name: :nope, memory: 0)
+
+    assert Macaw.Live.Manager.Budget.share(1_000, 300, 800) == 1_000
+    assert Macaw.Live.Manager.Budget.share(1_000, 300, 1_500) == 200
+  end
+end

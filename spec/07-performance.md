@@ -156,6 +156,8 @@ With identical asks finished once (macaw_live#76, [03 §2.3](03-live-data.md#liv
 
 With notices routed by what they name and detectors beside managers (macaw_live#77, [03 §7](03-live-data.md#live-data-notify)), measured 2026-11-23: unchanged, since the scenario is polled and names no detector (node reductions a poll 1.86–2.35 M, the pages' 176,725–186,545, finishes 3–4). A detector would replace the poll: a settled series reads nothing until its detector sees a change.
 
+With the host's memory budget (macaw_live#79, [03 §2.4](03-live-data.md#live-data-budget)), measured 2026-11-23: unchanged, since the scenario sets no budget (node reductions a poll 1.92–2.38 M, the pages' 179,375–188,272, the managers' 36,323–41,215; a page's referenced binaries 4,706–4,727 bytes).
+
 ```test:live-perf-managed-rule
 a polled 1,000,000-row time series read by 10 pages in 3 overlapping sliding windows costs one manager's reads a poll, its open chunk and later, not a read a window a page
 ```

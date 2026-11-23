@@ -109,7 +109,22 @@ The table is therefore `:public`: readers write only their finished asks, under 
 readers asking one window at once finish it once, each answered the same delivery, and a one-off ask is finished in its asker's own process; an entry is deleted once its manager supersedes a chunk it read
 ```
 
+### 2.4 The host's memory budget {#live-data-budget}
+
+**A host bounds what its managers hold together** (dco-tek/macaw/macaw#108 "Memory"), with the supervisor's `memory:` option: the bytes every manager's chunks may hold, a positive integer, none by default. Memory is counted as the BEAM sees it, since a chunk's binaries are freed only once every process referencing them has dropped them and been collected.
+
+- **Each manager puts its chunks' bytes** (macaw_data's `Source.Manager.info/1`) in the supervisor's budget table after each publication (`Macaw.Live.Manager.Budget`). While the host's total fits the budget nothing is evicted.
+- **Over the budget, each manager has a share,** the budget in proportion to what it holds, and every manager over its share evicts down to it (`Source.Manager.evict/2`): the chunks no reader covers, the oldest and cheapest to read again first; **the open chunk and every covered chunk never.** The manager that finds the host over tells every other manager, so an idle manager's uncovered chunks go too. An eviction is published as any change: the evicted chunks leave the index and their rows the table, and the finished windows that read them go with them (§2.3). A window evicted and asked again is `loading`, and is read again when a reader subscribes it.
+- **A collection after the drop:** the manager collects its own heap once the work that evicted has returned (a message to itself, since that work's frames still reference the value it evicted from), so the dropped binaries are freed now rather than at its next collection. Its heap holds the chunks' structure, never their bytes, so the collection is short.
+- **Reported:** a manager's `info/2` gives its budget and share (`memory`), its evictions and its reads of evicted slots again (`manager.evicted`, `manager.reread`). `Macaw.Live.Manager.memory/1`, read in the caller's process, gives the host's budget, each manager's bytes, the BEAM's binary memory, and the ten processes holding the most binary memory (`Budget.holders/1`, as `recon`'s `bin_leak/1` finds them), so a reader that keeps evicted chunks alive is named.
+- **A manager that ends leaves the budget:** its row is deleted when it stops, or by its table's heir when it crashes.
+
+```test:live-data-budget-rule
+under the host's budget a manager evicts only uncovered chunks, never a covered or open one; a holder of evicted chunks is named, and once it ends none holds them; a manager that ends leaves the budget; a budget that is no positive integer is the supervisor's fault; a manager's share is the whole budget while the host fits it, and in proportion to what it holds once over
+```
+
 ## 3. Pulses {#live-data-pulses}
+
 
 
 **A change reaches the cells in ranked pulses** ([macaw 03 §6](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-dag)): a change marks its readers, a pulse comes after a debounce, each node runs at most once per pulse in rank order, and an unchanged result stops propagating. `Macaw.Live.Pulse` is the page's pulse as a value: the marks waiting, when the pulse is due, and its stages.
@@ -289,6 +304,7 @@ a cell measured wider asks a larger budget, read from the window its manager hol
 - **A manager reads the clock for its reads' `now`.** It serves every page of the host at once, so no one page's now is its; each page still reads the clock once per pulse for its own requests and contexts ([01 §7](01-processes.md#live-proc-time)).
 - **A cell whose slots move renders once, when they answer.** It never shows its new settings over its old rows. A cell whose slots don't move renders at once.
 - **Change notification is addressed by the host's source name** (macaw#108): it is the only name a writer and a page share; per-page addressing would make a writer know which pages read it.
+- **A host's memory budget is shared among its managers in proportion to what each holds** (macaw_live#79): no manager is starved for being first, eviction stays each manager's (its value decides what is uncovered and cheap to read again), and no coordinating process is needed; the budget table is a public ETS table the managers write their own rows of.
 - **A notice says what changed, and a manager reads only that** (macaw_live#77): a range, identities or everything, as macaw_data's notice carries them, so a write to one hour of a year-long series re-reads that hour.
 - **Detectors are named by the host on the supervisor, not by the source** (macaw_live#77): what to watch and how often is the host's knowledge of its backend (a cheap watermark query, a directory), and a detector polls on the host's interval. It runs in the manager's turns rather than a process of its own, since its state is the manager's to keep and a turn already bounds and isolates a poll; a process per detector would add a mailbox and a monitor and buy nothing.
 - **A manager lingers 5,000 ms** after its last reader leaves, so live navigation between pages reading it, and a socketless render's connected mount, keep one holding.

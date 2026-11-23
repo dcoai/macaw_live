@@ -50,7 +50,8 @@ defmodule Macaw.Live.Supervisor do
     assets: {Macaw.Live.Assets.Store.Memory, limit: 4_096},
     proxy_cache: {Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456},
     renders: {Macaw.Live.Renders.Memory, entries: 10_000, bytes: 268_435_456},
-    detectors: %{}
+    detectors: %{},
+    memory: nil
   ]
 
   @doc """
@@ -61,12 +62,15 @@ defmodule Macaw.Live.Supervisor do
   `:via` protocol's four functions, its default the supervisor's own `Registry`).
   `detectors:` maps a source's name to its change detector (spec/03 §7.1): `{module, opts}`
   or `{module, opts, every: ms}` of a module implementing macaw_data's
-  `Macaw.Data.Source.Detector`, `%{}` by default.
+  `Macaw.Data.Source.Detector`, `%{}` by default. `memory:` is the bytes the host's source
+  managers may hold together (spec/03 §2.4), a positive integer, `nil` (no budget) by
+  default.
 
   Faults: `{[:name], :required}`, `{[:name], {:type, :atom}}`, `{[key], :unknown_key}`, and
   `{[key], {:type, behavior}}` for a `notify:`, `owners:`, `assets:`, `proxy_cache:` or `renders:` it
   can't use, `{[:detectors], {:type, :map}}`, and `{[:detectors, name], {:type,
-  Macaw.Data.Source.Detector}}` for a detector it can't use. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
+  Macaw.Data.Source.Detector}}` for a detector it can't use, and `{[:memory], {:type,
+  :pos_integer}}`. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
   """
   @spec start_link(term()) :: {:ok, pid()} | {:error, [Macaw.Layers.Fault.t(), ...] | term()}
   def start_link(opts) do
@@ -154,14 +158,16 @@ defmodule Macaw.Live.Supervisor do
            assets: store_arg(name, :assets, opts[:assets]),
            proxy_cache: store_arg(name, :proxy_cache, opts[:proxy_cache]),
            renders: store_arg(name, :renders, opts[:renders]),
-           detectors: Keyword.fetch!(opts, :detectors)
+           detectors: Keyword.fetch!(opts, :detectors),
+           memory: Keyword.fetch!(opts, :memory)
          ]},
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
         {Task.Supervisor, name: child(name, :tasks)},
         # The heir of every source manager's table (spec/03 §2), started before any manager.
-        {Macaw.Live.Manager.Tables, name: child(name, :tables)}
+        {Macaw.Live.Manager.Tables,
+         name: child(name, :tables), budget: Macaw.Live.Manager.Budget.table(name)}
       ] ++
         store(name, :assets, opts[:assets]) ++
         store(name, :proxy_cache, opts[:proxy_cache]) ++ store(name, :renders, opts[:renders])
@@ -219,7 +225,14 @@ defmodule Macaw.Live.Supervisor do
           :error -> []
         end
 
-      case Macaw.Layers.Fault.sort(name ++ unknown ++ behaviors ++ detectors) do
+      memory =
+        case Keyword.get(opts, :memory) do
+          nil -> []
+          bytes when is_integer(bytes) and bytes > 0 -> []
+          _other -> [{[:memory], {:type, :pos_integer}}]
+        end
+
+      case Macaw.Layers.Fault.sort(name ++ unknown ++ behaviors ++ detectors ++ memory) do
         [] -> {:ok, Keyword.merge(@defaults, opts)}
         faults -> {:error, faults}
       end

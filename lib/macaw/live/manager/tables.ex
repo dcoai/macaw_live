@@ -5,7 +5,9 @@ defmodule Macaw.Live.Manager.Tables do
   # `grace` later, never at once. A reader that found the table just before its manager
   # ended reads it whole; no reader ever reads a deleted table, which would raise.
   #
-  # One per supervisor, `<live>.Tables`.
+  # One per supervisor, `<live>.Tables`. It also owns the host's memory budget table
+  # (`Macaw.Live.Manager.Budget`, spec/03 §2.4), public, of each manager's bytes, and
+  # deletes a manager's row when its table passes here.
 
   use GenServer
 
@@ -14,17 +16,24 @@ defmodule Macaw.Live.Manager.Tables do
 
   @doc false
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, Keyword.get(opts, :grace, @grace),
+    GenServer.start_link(
+      __MODULE__,
+      {Keyword.get(opts, :grace, @grace), Keyword.fetch!(opts, :budget)},
       name: Keyword.fetch!(opts, :name)
     )
   end
 
   @impl true
-  def init(grace), do: {:ok, %{grace: grace}}
+  def init({grace, budget}) do
+    _table = :ets.new(budget, [:named_table, :public, :set, {:write_concurrency, true}])
+    {:ok, %{grace: grace, budget: budget}}
+  end
 
   @impl true
-  # A manager ended: its table is this process's now, deleted after the grace.
-  def handle_info({:"ETS-TRANSFER", table, _from, _data}, state) do
+  # A manager ended: its table is this process's now, deleted after the grace, and its
+  # bytes leave the budget.
+  def handle_info({:"ETS-TRANSFER", table, _from, data}, state) do
+    with {:manager, key} <- data, do: :ets.delete(state.budget, key)
     Process.send_after(self(), {:macaw_live, :delete, table}, state.grace)
     {:noreply, state}
   end
