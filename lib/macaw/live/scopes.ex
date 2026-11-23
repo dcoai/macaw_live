@@ -73,11 +73,72 @@ defmodule Macaw.Live.Scopes do
 
   @doc """
   The values of `values` that `state` declares at `scope`, so a reader puts only its own
-  names, never another surface's as unknown.
+  names, never another surface's as unknown: at `:session`, its overlays among them
+  (`held/2`).
   """
   @spec scoped(Macaw.State.t(), atom(), map()) :: map()
   def scoped(%Macaw.State{} = state, scope, values) when is_map(values),
-    do: Map.take(values, Map.keys(Macaw.State.values(state, scope)))
+    do: Map.take(values, Map.keys(held(state, scope)))
+
+  @doc """
+  What `state` holds at `scope`, by name: `Macaw.State.values/2`'s, and at `:session` the
+  visitor's overlay of each source its actions change too (macaw spec/13 §3.3), under its
+  name `{:overlay, source}`, a tuple no state's name can be. The visit holds them as it
+  holds the `:session` values (spec/04 §5): its edge carries them, and a page lands them.
+
+      iex> surface =
+      ...>   Macaw.Surface.build!("s",
+      ...>     state: %{"menu" => %{type: :text, scope: :session}},
+      ...>     cells: [{"macaw.reset", name: "again", kind: :control}]
+      ...>   )
+      iex> registry = Macaw.Registry.new!([Macaw.Builtin])
+      iex> {:ok, validated} = Macaw.Surface.validate(surface, registry, %{})
+      iex> {:ok, state} = Macaw.State.new(validated)
+      iex> held = Macaw.Live.Scopes.held(state, :session)
+      iex> {Map.fetch(held, "menu"), Enum.filter(Map.keys(held), &is_tuple/1)}
+      {{:ok, nil}, []}
+  """
+  @spec held(Macaw.State.t(), atom()) :: map()
+  def held(%Macaw.State{overlays: overlays} = state, :session) when map_size(overlays) > 0,
+    do: Map.merge(Macaw.State.values(state, :session), overlays(state))
+
+  def held(%Macaw.State{} = state, scope), do: Macaw.State.values(state, scope)
+
+  defp overlays(%Macaw.State{overlays: overlays}),
+    do: Map.new(overlays, fn {source, overlay} -> {{:overlay, source}, overlay} end)
+
+  @doc """
+  `values` put into `state` (`Macaw.State.put/2`), each judged by its declaration, and an
+  overlay among them (`{:overlay, source}`, `held/2`) taken as its holder published it,
+  for a source the state changes: `{:ok, state, changed, dropped}`, `changed` the moved
+  overlays first and then the changed names, as `Macaw.State.apply/2` answers them. An
+  overlay of a source the state doesn't change is left out, as an undeclared name is.
+  """
+  @spec land(Macaw.State.t(), map()) ::
+          {:ok, Macaw.State.t(), list(), [Macaw.Layers.Fault.t()]}
+  def land(%Macaw.State{overlays: overlays} = state, values)
+      when is_map(values) and map_size(overlays) == 0,
+      do: Macaw.State.put(state, values)
+
+  def land(%Macaw.State{} = state, values) when is_map(values) do
+    {overlays, plain} = Map.split_with(values, fn {name, _value} -> overlay?(name) end)
+    {:ok, state, changed, dropped} = Macaw.State.put(state, plain)
+
+    moved =
+      for {{:overlay, source} = name, %Macaw.Overlay{} = overlay} <- overlays,
+          {:ok, held} <- [Map.fetch(state.overlays, source)],
+          held != overlay,
+          do: {name, overlay}
+
+    taken =
+      for {{:overlay, source}, overlay} <- moved, into: state.overlays, do: {source, overlay}
+
+    names = for {name, _overlay} <- moved, do: name
+    {:ok, %{state | overlays: taken}, Enum.sort(names) ++ changed, dropped}
+  end
+
+  defp overlay?({:overlay, source}) when is_binary(source), do: true
+  defp overlay?(_name), do: false
 
   @doc """
   An owner of `scope` under the edge `key`, holding no surface yet. `opts` are
@@ -162,10 +223,8 @@ defmodule Macaw.Live.Scopes do
   """
   @spec adopt(t(), Macaw.State.t()) :: {t(), Macaw.State.t(), Edge.publication() | nil}
   def adopt(%__MODULE__{} = owner, %Macaw.State{} = state) do
-    {:ok, state, _changed, _dropped} =
-      Macaw.State.put(state, scoped(state, owner.scope, owner.edge.values))
-
-    fresh = Map.drop(Macaw.State.values(state, owner.scope), Map.keys(owner.edge.values))
+    {:ok, state, _changed, _dropped} = land(state, scoped(state, owner.scope, owner.edge.values))
+    fresh = Map.drop(held(state, owner.scope), Map.keys(owner.edge.values))
     {edge, publication} = Edge.publish(owner.edge, fresh)
     {%{owner | edge: edge}, state, publication}
   end
@@ -194,12 +253,19 @@ defmodule Macaw.Live.Scopes do
     with {:ok, state} <- registered(owner, surface),
          {:ok, state, changed} <-
            Macaw.State.apply(state, event, scopes: [owner.scope], legal: legal) do
-      values = Map.take(Macaw.State.values(state), changed)
+      values = changed_values(state, changed)
       owner = %{owner | states: Map.put(owner.states, surface, state)}
       {owner, publication} = put(owner, values, surface)
       {:ok, owner, values, publication}
     end
   end
+
+  # The changed names' values, a moved overlay's (`{:overlay, source}`) among them.
+  defp changed_values(%Macaw.State{overlays: overlays} = state, changed)
+       when map_size(overlays) > 0,
+       do: Map.take(Map.merge(Macaw.State.values(state), overlays(state)), changed)
+
+  defp changed_values(state, changed), do: Map.take(Macaw.State.values(state), changed)
 
   defp registered(owner, surface) do
     case Map.fetch(owner.states, surface) do
@@ -243,7 +309,7 @@ defmodule Macaw.Live.Scopes do
   end
 
   defp put_state(state, scope, values) do
-    {:ok, state, _changed, _dropped} = Macaw.State.put(state, scoped(state, scope, values))
+    {:ok, state, _changed, _dropped} = land(state, scoped(state, scope, values))
     state
   end
 
@@ -253,7 +319,9 @@ defmodule Macaw.Live.Scopes do
   holds for those scopes' names, every other scope's values as they were, and the faults
   of the values the carrier holds that the declaration refuses. A carrier is one scope's
   (the visit's for `:session`, the viewer's for `:viewer`) or the page's, so a scope's
-  values are never taken from another's carrier.
+  values are never taken from another's carrier. A `:session` restore takes the
+  visitor's overlays the carrier holds too, each row judged again (macaw spec/13 §3.5):
+  the changes a host's policy holds `:session`, which a URL never carries.
   """
   @spec restore(Macaw.State.t(), [atom()], module(), term()) ::
           {Macaw.State.t(), [Macaw.Layers.Fault.t()]}
@@ -267,7 +335,8 @@ defmodule Macaw.Live.Scopes do
           do: (acc -> Map.merge(acc, Macaw.State.values(restored, scope)))
 
     {:ok, state, _changed, _put} = Macaw.State.put(state, values)
-    {state, dropped}
+    overlays = if :session in scopes, do: restored.overlays, else: state.overlays
+    {%{state | overlays: overlays}, dropped}
   end
 
   @doc """

@@ -351,6 +351,26 @@ defmodule Macaw.Live.Test.Fixtures do
     )
   end
 
+  # A visitor's changes to the services' rows (macaw spec/13 §3, #94): an add form adding
+  # to them, the table with a remove control in each row, the reset control taking every
+  # change back, and a label reading nothing, which no change renders. Its host's policy is
+  # the mount's `overlays:` override, built by `mount/4`.
+  def surface(:changes, name) do
+    Surface.build!(name,
+      cells: [
+        {"macaw.add_form", name: "add", kind: :control, actions: [%{on: "add", add: "services"}]},
+        {"macaw.table",
+         name: "services",
+         source: "services",
+         settings: %{"identity" => "host", "remove" => "Remove"},
+         actions: [%{on: "remove", remove: "services"}]},
+        {"macaw.reset",
+         name: "start_over", kind: :control, actions: [%{on: "press", reset: :all}]},
+        {"test.label", name: "other", settings: %{"label" => "untouched"}}
+      ]
+    )
+  end
+
   # Components that raise, throw, loop and grow their heap in render, beside one that draws.
   def surface(:crash, name) do
     Surface.build!(name,
@@ -607,6 +627,18 @@ defmodule Macaw.Live.Test.Fixtures do
     # An engine is built here: a session carries the overrides as data.
     env = if env[:derived] == :engine, do: Keyword.put(env, :derived, engine()), else: env
 
+    # The changes fixture's policy is built here too, its row rules a function: the
+    # session names its other keys (`write:`, `held:`, `max:`).
+    env =
+      case env[:overlays] do
+        opts when is_list(opts) ->
+          policy = [rules: &__MODULE__.rules/1, filters: %{}] ++ opts
+          Keyword.put(env, :overlays, %{"services" => policy})
+
+        _other ->
+          env
+      end
+
     # A counting surface of `cells:` cells is built here too, and a pooled one of
     # `readers:` contained readers of the board.
     {surface, env} =
@@ -733,6 +765,11 @@ defmodule Macaw.Live.Test.Fixtures do
   end
 
   def href(params), do: "/host?" <> Plug.Conn.Query.encode(params)
+
+  # The changes fixture's row rules (macaw spec/13 §3.1): a negative `v` is refused at its
+  # field in the host's own words.
+  def rules(%{"v" => v}) when is_number(v) and v < 0, do: {:error, [{["v"], "can't be negative"}]}
+  def rules(_row), do: :ok
 
   # The derived sources of the `:derived` fixture: `both`, a row per services and metrics
   # row, failing while services holds more than five rows; `total`, a row per `both` row.

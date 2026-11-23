@@ -17,6 +17,11 @@ defmodule Macaw.Live.Page.Reads do
   #   the delivery dropped with the turn; what draws the cell reads it again. A derived
   #   source's output is read so too: its engine runs in the host's process for it, never
   #   the page (`Macaw.Live.Derived`).
+  # - **Through the visitor's overlay** (macaw spec/13 §3.4, #94): a reader of a source its
+  #   surface's state holds a non-empty overlay of reads its window through it
+  #   (`Macaw.Live.Manager.Reader.read/4`), the overlay packed, in the turn's process; its
+  #   read carries the overlay, so what draws its cell reads the same, and a moved overlay
+  #   is a moved read.
   #
   # The page's `reads` holds each reader's last `{status, read}`, `reading` the turns
   # running by manager key. Every function takes and answers the page.
@@ -97,9 +102,9 @@ defmodule Macaw.Live.Page.Reads do
     %{at: {surface, cell, slot}} = Map.fetch!(page.readers, name)
 
     with {:ok, held} <- Map.fetch(page.surfaces, surface),
-         %{reader: {_kind, _source, request}} = reader <-
+         %{reader: {_kind, source, request}} = reader <-
            held.readers |> Map.get(cell, []) |> Enum.find(&(&1.slot == slot)) do
-      {request, Map.get(reader, :clamped, false)}
+      {request, Map.get(reader, :clamped, false), overlay(held, cell, slot, source)}
     else
       _gone -> nil
     end
@@ -115,9 +120,9 @@ defmodule Macaw.Live.Page.Reads do
     {pid, ref} =
       spawn_monitor(fn ->
         reads =
-          Map.new(asks, fn {name, {request, clamped}} ->
-            {status, delivery} = Read.read(live, key, request)
-            {name, {status, answer(live, key, request, clamped, status, delivery)}}
+          Map.new(asks, fn {name, {request, clamped, overlay}} ->
+            {status, delivery} = Read.read(live, key, request, overlay)
+            {name, {status, answer({live, key, request, clamped, overlay}, status, delivery)}}
           end)
 
         {:reductions, spent} = Process.info(self(), :reductions)
@@ -141,12 +146,29 @@ defmodule Macaw.Live.Page.Reads do
   # What a turn answers of a reader's read: a table, as a manager's read answers, held as
   # its read; anything else (a delivery no chunks name) as itself; nothing for a window not
   # held.
-  defp answer(_live, _key, _request, _clamped, _status, nil), do: nil
+  defp answer(_ask, _status, nil), do: nil
 
-  defp answer(live, key, request, clamped, status, %Delivery{rows: %Table{}} = d),
-    do: Macaw.Live.Manager.Read.of(live, key, request, clamped, status, clamp(d, clamped))
+  defp answer({live, key, request, clamped, o}, status, %Delivery{rows: %Table{}} = d),
+    do: Macaw.Live.Manager.Read.of(live, key, request, clamped, status, clamp(d, clamped), o)
 
-  defp answer(_live, _key, _request, clamped, _status, d), do: clamp(d, clamped)
+  defp answer({_live, _key, _request, clamped, _o}, _status, d), do: clamp(d, clamped)
+
+  # The visitor's overlay of the source a reader reads (macaw spec/13 §3.4): the overlay
+  # its surface's state holds of it, with the policy's filters and the slot's description,
+  # or `nil` for a source the visitor hasn't changed, read as it always is.
+  defp overlay(held, cell, slot, source) do
+    with {:ok, overlay} <- Map.fetch(held.state.overlays, source),
+         false <- Macaw.Overlay.empty?(overlay),
+         %{description: description} <- held.validated.cells[cell].slots[slot] do
+      %{
+        overlay: overlay,
+        filters: Map.fetch!(held.state.policies, source).filters,
+        description: description
+      }
+    else
+      _unchanged -> nil
+    end
+  end
 
   # A slot the ceiling cut says the runtime brought it within budget (spec/03 §10).
   defp clamp(%Delivery{served: served} = delivery, true),

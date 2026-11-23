@@ -9,6 +9,8 @@ defmodule Macaw.Live.Manager.Read do
   - `live` and `key`: the supervisor and the manager whose table holds the window;
   - `request`: the reader's request, finished for it alone, and `clamped`, whether the
     ceiling cut its budget (the delivery then says `reduced_by: :runtime`);
+  - `overlay`: the visitor's overlay of the source it was read through
+    (`Macaw.Live.Manager.Reader.read/4`, macaw spec/13 §3.4), `nil` for none;
   - `status`: the manager's status the read was made at, and `drawn`, the slot's drawn
     state from it and the delivery (`Macaw.Surface.drawn/2`);
   - `signature`: the window's chunks as the delivery held them, each `{id, version, first,
@@ -23,7 +25,7 @@ defmodule Macaw.Live.Manager.Read do
   alias Macaw.Data.Table.Chunk
   alias Macaw.Live.Manager.Reader
 
-  defstruct [:live, :key, :request, :status, :drawn, signature: [], clamped: false]
+  defstruct [:live, :key, :request, :status, :drawn, signature: [], clamped: false, overlay: nil]
 
   @type t :: %__MODULE__{
           live: atom(),
@@ -32,12 +34,14 @@ defmodule Macaw.Live.Manager.Read do
           status: Macaw.Live.Manager.status(),
           drawn: atom(),
           signature: term(),
-          clamped: boolean()
+          clamped: boolean(),
+          overlay: Reader.overlay() | nil
         }
 
   @doc """
-  A read of a table delivery the reader's window answered: its status, drawn state and
-  chunk signature kept, the delivery itself not.
+  A read of a table delivery the reader's window answered, through the visitor's
+  `overlay` (`nil` for none): its status, drawn state and chunk signature kept, the
+  delivery itself not.
   """
   @spec of(
           atom(),
@@ -45,9 +49,10 @@ defmodule Macaw.Live.Manager.Read do
           Macaw.Data.Source.Request.t(),
           boolean(),
           term(),
-          Delivery.t()
+          Delivery.t(),
+          Reader.overlay() | nil
         ) :: t()
-  def of(live, key, request, clamped, status, %Delivery{} = delivery) do
+  def of(live, key, request, clamped, status, %Delivery{} = delivery, overlay \\ nil) do
     {:ok, drawn} = Macaw.Surface.drawn(status, delivery)
 
     %__MODULE__{
@@ -55,6 +60,7 @@ defmodule Macaw.Live.Manager.Read do
       key: key,
       request: request,
       clamped: clamped,
+      overlay: overlay,
       status: status,
       drawn: drawn,
       signature: signature(delivery)
@@ -72,8 +78,8 @@ defmodule Macaw.Live.Manager.Read do
   end
 
   @doc """
-  The read's window read again from its manager's table, finished for its request and
-  clamped as it was: `{:ok, delivery}`, the delivery its signature names; `{:moved,
+  The read's window read again from its manager's table, finished for its request,
+  through its overlay, and clamped as it was: `{:ok, delivery}`, the delivery its signature names; `{:moved,
   delivery}`, the window as its manager publishes it now, when that has moved since the
   read (its page told and reading it again); or `:gone` when the table no longer holds it
   (its manager restarted, its slots evicted). A delivery given is its own.
@@ -82,7 +88,7 @@ defmodule Macaw.Live.Manager.Read do
   def resolve(%Delivery{} = delivery), do: {:ok, delivery}
 
   def resolve(%__MODULE__{} = read) do
-    case Reader.read(read.live, read.key, read.request) do
+    case Reader.read(read.live, read.key, read.request, read.overlay) do
       {_status, %Delivery{rows: %Table{}} = delivery} ->
         delivery = clamp(delivery, read.clamped)
         if signature(delivery) == read.signature, do: {:ok, delivery}, else: {:moved, delivery}

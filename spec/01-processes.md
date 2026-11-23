@@ -338,7 +338,7 @@ two events arriving while a read runs apply in arrival order, each its own chang
 
 - **A token bucket, `Macaw.Live.Visit.Budget`, kept by the page process the visit's events arrive at.** It holds `burst` events and refills at `per_second`, in integer milli-events, so one spend is constant work: refill by the milliseconds since the last spend, then take one event.
 - **Set by the host,** as `event_budget:` (§2): `[per_second: 20, burst: 40]` unless given, either key alone taking the other's default, or `:unlimited`, which spends nothing. The page takes it from its first mount, as it takes its clock.
-- **Spent once per client event the runtime acts on,** before the event is read: `"mw-event"` (§5), `"mw-request"`, `"mw-size"` and `"mw-shortcut"` ([05 §6, §7](05-client.md#live-client-wire)). A host's `Macaw.Live.apply/3` is the host's own and spends nothing; an event the host's own clauses take is never the runtime's.
+- **Spent once per client event the runtime acts on,** before the event is read: `"mw-event"` (§5), `"mw-submit"` (§5.4), `"mw-request"`, `"mw-size"` and `"mw-shortcut"` ([05 §6, §7](05-client.md#live-client-wire)). A form's submit is spent before `Macaw.State.submit/4` reads it, so a row past the budget is never judged by the host's rules nor added. A host's `Macaw.Live.apply/3` is the host's own and spends nothing; an event the host's own clauses take is never the runtime's.
 - **Read on the page's clock** (§7): `Macaw.Live.Clock.monotonic_ms/1`, once per client event, so a test steps the refill with `Macaw.Live.Clock.Manual.advance/2` and never sleeps. A reading earlier than the last spend refills nothing.
 - **Past the budget the event is dropped, never acted on and never a crash.** Its fault, `{[:event], {:over_budget, %{per_second: n, burst: n}}}`, is kept and counted, and `Macaw.Live.info/1` reports `budget: %{per_second:, burst:, dropped:, limited:, fault:}` (`:unlimited` for none). **The visit is told it was limited:** `@macaw.limited` (§3, `Macaw.Live.Mounted`) turns true at the first event dropped and false at the next one admitted, assigned only when it turns, so a template can say so and a flood re-renders nothing per dropped event.
 - **The bucket is the page's, not `Macaw.Live.Visit`'s process.** A live navigation's next page and a persistent region's process each keep their own: joining a channel is the transport's to bound, as `macaw_plug` bounds the socket's connects, and costs a visitor far more than the burst a fresh bucket admits.
@@ -353,6 +353,10 @@ event_budget: is judged with mount's other keys: a value neither a keyword list 
 
 ```test:live-proc-budget-cost
 a spend costs constant reductions whatever the events before it, gated with Work.gate; the page's handling of a client event admitted under the budget, and of one dropped past it, each costs its pinned reductions on the handler's path
+```
+
+```test:live-proc-budget-submit
+mw-submit is spent from the event budget: past it a row is dropped, never judged or added, and counted among the dropped
 ```
 
 ### 5.2 Legal values from the data {#live-proc-event-legal}
@@ -390,6 +394,32 @@ a delivery of the source a control's values_from state reads renders the control
 
 ```test:live-proc-controls-cost
 a page with no controls pays no lookup: over a surface declaring five values_from states and no control, the render's read of its controls' legal values and the controls a delivery renders again cost their pinned reductions and fetch nothing
+```
+
+### 5.4 Forms and a visitor's row changes {#live-proc-submit}
+
+**A visitor adds a row and removes one, for that visitor only, live as with no socket** ([macaw 13 §3](https://github.com/dcoai/macaw/blob/main/spec/13-writes.md#writes-overlay), macaw#446 needs 4 and 5, #94). macaw holds the changes in the state, an **overlay** of each source a cell's `add` or `remove` action changes, never written to the source, and parses and applies every form a page sends with `Macaw.State.submit/4`. The runtime routes the forms, decides where the overlays are held, and reads through them.
+
+- **The host's policy is passed at mount,** `overlays:` among the env's keys (§2), as `host:` is, and given to `Macaw.State.new/2`: each changed source's row rules, whether this viewer may write, where the changes are held, its params' filters and its cap ([macaw 13 §3.1](https://github.com/dcoai/macaw/blob/main/spec/13-writes.md#writes-overlay-policy)). The runtime reads no Application env and holds no global state for it. A surface whose actions change a source given no policy is `new/2`'s `{[:overlays, source], :required}`, so nothing mounts.
+- **The visit holds the overlays** ([04 §5](04-cross-process.md#live-edges-scopes)): an overlay is `:session` state, `{:session, visit, {:overlay, source}}`, so a surface holding one joins its transport's `Macaw.Live.Visit` as one declaring `:session` state does, and the visit alone applies an `add`, a `remove` and a `reset: :all`, in arrival order, publishing the overlay to every joined page. **A visit's changes survive its live navigations and end with it.** Held `:visit`, the policy's default, that is all; held `:session`, the visit also writes them through the host's `session_persistence:` and restores them at its start, as it does `:session` values. A URL never carries them.
+- **`"mw-submit"`, an add form's row.** The runtime's `:handle_event` hook takes it and halts, spent from the budget first (§5.1). The payload's instance routes it as step 1 routes `"mw-event"`; then `Macaw.State.submit/4` judges it against the page's state at the page's now, with the legal values of the states its event writes (§5.2). The changes a socketless page carries in its forms (`"mw-changes"`) are left out: live, the visit holds them.
+  - **Refused,** the page's state holds the cell's feedback, the text entered and each fault by field, and **the form's cell alone renders again**, showing each refusal at its field in macaw's words or the host rule's own ([macaw 05 §6.8](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-changes)). Nothing is sent to the visit, and no reader is read.
+  - **Taken,** the cell's feedback is cleared and its event, the row read at this edge by the source's schema as its value, goes by §5's path from step 3: forwarded to the visit, which applies the `add`.
+  - **Any other payload,** a remove control's or a reset's sent as a form, is read as `"mw-event"` is.
+- **A remove control and the reset control send `"mw-event"`** (§5): the remove's identity and a `reset: :all` are forwarded to the visit as `:session` writes; the reset's view states are the page's own, applied in step 3.
+- **Exactly the affected cells render again.** The visit's publication lands the overlay in each surface changing that source (`Macaw.Live.Scopes.land/2`), its name `{:overlay, source}` among the changed names; `Macaw.State.affected/2` answers the slots reading the source and the cells changing it. The overlay moves no request, so the pulse reads those readers again through it ([03 §2.5](03-live-data.md#live-data-overlay)), and their cells and the changers render; no other cell does, and another visitor's page reads the same manager and renders nothing.
+- **Faults** of a forwarded change the visit refuses (a row its policy refuses, a removal by a viewer who may not write, `:forbidden`) change nothing and are kept in the visit's `info/1`.
+
+```test:live-proc-changes-visitor
+live, a row added through the add form and one removed through its control show in that visitor's table alone, the changers rendered again and no other cell; another visitor's page over the same manager shows the source's rows, which its manager holds unchanged; the changes survive a live navigation within the visit and end with it
+```
+
+```test:live-proc-changes-refused
+live, a refused row shows its faults at their fields, macaw's words and the host rule's text, the entered text kept, the visit holding no change and the table not rendered again; the next row taken clears them
+```
+
+```test:live-proc-changes-reset
+live, after rows added and removed, the reset control's reset: all restores the source's rows in the table and leaves the visit holding no change
 ```
 
 ## 6. The host's calls {#live-proc-api}
@@ -496,4 +526,5 @@ follow/3 to a target of one surface and to one of forty costs the same pinned re
 - **The connected mount waits `first_wait:` (1,000 ms) for its first data,** then renders and lets the rest arrive. The first render already showed the data the HTTP request fetched, so waiting briefly avoids drawing `loading` over it, and bounding the wait keeps a slow source from holding the join (macaw#108).
 - **The persistence carrier is written by the runtime only where it can:** a URL through `push_patch`, a session handed to the host, which alone can write it.
 - **A visitor's events are bounded by a per-visit budget the host sets, 20 a second with a burst of 40 unless it says otherwise** (§5.1, macaw_live#81). *Who knows the right bound:* the host, from how publicly its page is exposed; that is intent, set at the host's layer, never guessed by the runtime. *Set wrong:* a visitor sending faster than the budget is visibly limited, the event dropped with a reported fault and `@macaw.limited` set, never silently degraded and never a crash. The default admits any human's clicking and a client's coalesced sizes; `:unlimited` is the host's explicit choice for a trusted page. The bucket is the page process's, spent without a message, so the bound adds no round trip and no other process's mailbox to an event's path.
+- **A visitor's row changes are the visit's, not the page's** (§5.4, #94). *Who knows:* the host knows the viewer and the row rules, so the policy is its, passed at mount; the visit knows the changes, since it alone outlives a live navigation and ends with the visitor. *Set wrong:* a surface changing a source with no policy fails its mount with `new/2`'s fault; a row the rules refuse is shown at its field and never held. The page judges a form against its own copy only to show the visitor its refusals at once; the visit applies the change, so a page holding a stale copy never decides what the visitor's overlay is.
 - **A pure cell that failed is tried again on its next change, not on a timer.** Its failure is a function of its assigns; a contained cell, which holds state, restarts with a backoff.

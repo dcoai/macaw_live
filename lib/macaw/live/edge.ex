@@ -217,11 +217,13 @@ defmodule Macaw.Live.Edge.Mirror do
   state, changed}`, `changed` the names whose values changed in name order. Each is judged
   by the reader's declaration as `Macaw.State.restore/3` judges a stored value
   (`Macaw.State.put/2`); a value it refuses is left out, the state's own value kept, and
-  its faults appended to the mirror's `dropped`.
+  its faults appended to the mirror's `dropped`. A visitor's overlay the visit carries
+  is taken as the visit holds it, its name `{:overlay, source}` first among `changed`
+  (`Macaw.Live.Scopes.land/2`).
   """
-  @spec land(t(), Macaw.State.t(), map()) :: {t(), Macaw.State.t(), [String.t()]}
+  @spec land(t(), Macaw.State.t(), map()) :: {t(), Macaw.State.t(), list()}
   def land(%__MODULE__{} = mirror, %Macaw.State{} = state, values) when is_map(values) do
-    {:ok, state, changed, dropped} = Macaw.State.put(state, values)
+    {:ok, state, changed, dropped} = Macaw.Live.Scopes.land(state, values)
     {%{mirror | dropped: mirror.dropped ++ dropped}, state, changed}
   end
 end

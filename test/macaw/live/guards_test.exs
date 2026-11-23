@@ -10,12 +10,12 @@ defmodule Macaw.Live.GuardsTest do
   # (spec/00 §3).
   @forbidden_deps ~w(visualize metresis collpa macaw_frame macaw_edit)a
 
-  # The Macaw namespaces lib/ may name: its own, the core's surfaces, state, registry,
-  # pages and regions, and the libraries under it. A component's or a source's package is
-  # never named
+  # The Macaw namespaces lib/ may name: its own, the core's surfaces, state (a visitor's
+  # overlay among it, macaw spec/13 §3), registry, pages and regions, and the libraries
+  # under it. A component's or a source's package is never named
   # (spec/00 §1); the core's built-ins are components too.
-  @allowed ~w(Macaw.Live Macaw.Surface Macaw.State Macaw.Registry Macaw.Page Macaw.Region Macaw.Container
-              Macaw.Component Macaw.Data Macaw.Layers)
+  @allowed ~w(Macaw.Live Macaw.Surface Macaw.State Macaw.Overlay Macaw.Registry Macaw.Page Macaw.Region
+              Macaw.Container Macaw.Component Macaw.Data Macaw.Layers)
 
   # Every module a source file names, by alias or remote call: [Macaw.Data.Table, ...].
   defp modules(file) do

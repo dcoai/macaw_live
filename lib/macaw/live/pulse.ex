@@ -106,8 +106,10 @@ defmodule Macaw.Live.Pulse do
   # slots whose requests moved are asked (stage 2), and their cells render when every
   # reader they wait on is answered, once each. `legal` is what the event's write check
   # read of the current legal values, which the controls it renders now are handed
-  # without reading them again (spec/01 §5.3).
-  @spec event(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], DateTime.t(), map()) ::
+  # without reading them again (spec/01 §5.3). A visitor's overlay among the changed names
+  # (`{:overlay, source}`, macaw spec/13 §3.3) moves no request, so the readers of its
+  # source among the cells it fetches are read again through it, and nothing else is.
+  @spec event(Phoenix.LiveView.Socket.t(), String.t(), list(), DateTime.t(), map()) ::
           Phoenix.LiveView.Socket.t()
   def event(socket, surface, changed, now, legal \\ %{}) do
     page = %{Page.get(socket) | now: now}
@@ -127,10 +129,12 @@ defmodule Macaw.Live.Pulse do
         do: Macaw.Live.Page.Theme.changed(socket, surface, now),
         else: socket
 
+    overlaid = for {:overlay, source} <- changed, do: source
+
     socket
     |> Page.rendered(surface, affected.render -- fetching, %{}, legal)
-    |> ask(surface, fetching)
-    |> Macaw.Live.Page.Edges.carry(surface, changed, now)
+    |> ask(surface, fetching, overlaid)
+    |> Macaw.Live.Page.Edges.carry(surface, Enum.filter(changed, &is_binary/1), now)
   end
 
   # -- data marks -----------------------------------------------------------------------
@@ -200,11 +204,14 @@ defmodule Macaw.Live.Pulse do
   # each cell's readers are recomputed at the page's now: a reader whose window or reads
   # moved moves its subscription, and its cell waits for its manager's answer and renders
   # once, with its settings and its data together; a cell none of whose readers waits
-  # renders at once.
-  @spec ask(Phoenix.LiveView.Socket.t(), String.t(), [String.t()]) :: Phoenix.LiveView.Socket.t()
-  def ask(socket, _surface, []), do: socket
+  # renders at once. `overlaid` names the sources whose visitor's overlay moved: their
+  # readers among the cells' are read again, though their requests didn't move.
+  @spec ask(Phoenix.LiveView.Socket.t(), String.t(), [String.t()], [String.t()]) ::
+          Phoenix.LiveView.Socket.t()
+  def ask(socket, surface, names, overlaid \\ [])
+  def ask(socket, _surface, [], _overlaid), do: socket
 
-  def ask(socket, surface, names) do
+  def ask(socket, surface, names, overlaid) do
     page = Page.get(socket)
     held = Map.fetch!(page.surfaces, surface)
     # A closed pane's cells aren't built, so none of them is asked (spec/01 §8).
@@ -215,7 +222,10 @@ defmodule Macaw.Live.Pulse do
         socket
 
       held.env[:mode] == :live ->
-        socket |> moved(surface, names) |> waiting(surface, names, :asked) |> ready()
+        socket
+        |> moved(surface, names, overlaid)
+        |> waiting(surface, names, :asked)
+        |> ready()
 
       true ->
         fetched_now(socket, surface, MapSet.new(names))
@@ -243,8 +253,9 @@ defmodule Macaw.Live.Pulse do
   end
 
   # The named cells' readers at the page's now, moved in their managers; a moved budget
-  # raises a contained cell's heap limit (spec/03 §10).
-  defp moved(socket, surface, names) do
+  # raises a contained cell's heap limit (spec/03 §10). The managed readers of an
+  # `overlaid` source are read again too.
+  defp moved(socket, surface, names, overlaid \\ []) do
     page = Page.get(socket)
     held = Map.fetch!(page.surfaces, surface)
     names = MapSet.new(names)
@@ -266,6 +277,7 @@ defmodule Macaw.Live.Pulse do
 
         held = %{held | readers: Map.merge(held.readers, Map.take(fresh, MapSet.to_list(names)))}
         page = %{page | surfaces: Map.put(page.surfaces, surface, held)}
+        moved = MapSet.union(moved, overlaid_readers(held, names, overlaid))
         # A reader that moved only in what it finishes is read again now; one its manager
         # must answer first is read when it answers.
         page = Reads.read(page, Enum.reject(moved, &MapSet.member?(page.pending, &1)))
@@ -279,6 +291,18 @@ defmodule Macaw.Live.Pulse do
       {:error, _faults} ->
         socket
     end
+  end
+
+  # The managed readers of the named cells that read a source of `overlaid`.
+  defp overlaid_readers(_held, _names, []), do: MapSet.new()
+
+  defp overlaid_readers(held, names, overlaid) do
+    for cell <- names,
+        reader <- Map.get(held.readers, cell, []),
+        Data.managed?(held, reader),
+        Data.source(reader) in overlaid,
+        into: MapSet.new(),
+        do: Data.reader_name(held, reader)
   end
 
   defp waiting(socket, surface, names, why) do

@@ -84,7 +84,7 @@ two viewers of a shared surface see one selection; events from both are applied 
 | `:surface` | the process that mounts the surface: the page, or a region | — |
 | `:page` | the page | to regions, by edge |
 | `:region` | the region | to the page, by edge |
-| `:session` | the visit's `Macaw.Live.Visit`: one per transport, registered by its pid, started by the first page of the transport, ending with the transport; restored at its start and written after each change through the host's persistence | to the page and regions, by edge |
+| `:session` | the visit's `Macaw.Live.Visit`: one per transport, registered by its pid, started by the first page of the transport, ending with the transport; restored at its start and written after each change through the host's persistence; and the visitor's overlay of each source a surface's actions change, `{:overlay, source}` ([01 §5.4](01-processes.md#live-proc-submit)) | to the page and regions, by edge |
 | `:viewer` | the page, restored at mount and written after each change through the host's persistence, which knows the viewer | — |
 | `:shared` | its `Macaw.Live.Shared` (§4) | to every viewer, by edge |
 

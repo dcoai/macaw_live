@@ -281,6 +281,10 @@ defmodule Macaw.Live.Page do
   def handle_event("mw-shortcut", params, socket),
     do: {:halt, Budget.admit(socket, &Events.shortcut(&1, params))}
 
+  # A form the page sent (spec/01 §5.4): an add form's row, through `Macaw.State.submit/4`.
+  def handle_event("mw-submit", params, socket),
+    do: {:halt, Budget.admit(socket, &Events.submit(&1, params))}
+
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
   @doc false

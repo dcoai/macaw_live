@@ -6,8 +6,8 @@ defmodule Macaw.Live.Page.Events do
   # path, the scopes the page holds applied and the rest forwarded to their owners (spec/04
   # §5), the change persisted and pulsed; a hook's request to a contained value and a
   # client's ask for segments; the client's measured sizes, pixel ratios and root font
-  # size (spec/03 §10); and the URL a visit arrived with restored into the surfaces
-  # persisted in it.
+  # size (spec/03 §10); the URL a visit arrived with restored into the surfaces
+  # persisted in it; and a form a page sent, `"mw-submit"` (spec/01 §5.4).
 
   alias Macaw.Live.{Page, Pulse}
   alias Macaw.Live.Page.{Contained, Edges, Legal, Mirrors, Scopes}
@@ -34,6 +34,80 @@ defmodule Macaw.Live.Page.Events do
     else
       _dropped -> socket
     end
+  end
+
+  @doc false
+  # `"mw-submit"` (spec/01 §5.4, macaw spec/13 §3.5): a form the page sent, read by
+  # `Macaw.State.submit/4` at the page's now, routed by the instance its payload names.
+  #
+  #   * **An add form's row** (`"mw-row"`) is judged by `submit/4` against the page's
+  #     state, the visit's last publication: refused, the state holds the cell's feedback
+  #     (the text entered and the faults by field) and the form cell alone renders again,
+  #     showing each fault at its field; taken, its feedback is cleared and its event, the
+  #     row read at this edge by the source's schema as its value, goes by §5's path from
+  #     step 3, so the visit applies the `add` to the overlay it holds, in arrival order,
+  #     and its publication renders exactly the cells the overlay moves.
+  #   * **The changes a page carries with no socket** (`"mw-changes"`) are left out: live,
+  #     the visit holds them, so a form can't replace them.
+  #   * **Any other payload** (a remove control's, a reset's) is `"mw-event"`'s.
+  #
+  # An instance this page doesn't hold and params `submit/4` can't read are dropped,
+  # changing nothing (the params are the viewer's).
+  @spec submit(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
+  def submit(socket, %{"mw-row" => _row} = params) do
+    page = Page.get(socket)
+    params = Map.delete(params, "mw-changes")
+
+    with {:ok, instance} <- Macaw.State.instance(params),
+         {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
+         held = Map.fetch!(page.surfaces, surface),
+         now = Macaw.Live.Clock.now(held.env[:clock]),
+         {:ok, event} <- Macaw.State.event(held.validated, Map.take(params, ["mw"]), now),
+         {:ok, legal, held} <- Legal.read(held, Legal.writes(held.state, event), now) do
+      case Macaw.State.submit(held.state, held.validated, params, now: now, legal: legal) do
+        {:ok, judged, _changed} ->
+          socket = fed(socket, surface, cell, held, judged.feedback, legal)
+          {:ok, row} = row(held, cell, event, params)
+
+          case apply_event(socket, surface, %{event | value: row}, now) do
+            {:ok, socket} -> socket
+            {:error, _faults} -> socket
+          end
+
+        {:refused, judged, _faults} ->
+          fed(socket, surface, cell, held, judged.feedback, legal)
+
+        {:error, _faults} ->
+          socket
+      end
+    else
+      _dropped -> socket
+    end
+  end
+
+  def submit(socket, params), do: event(socket, params)
+
+  # The cell's feedback as `submit/4` left it, its cell rendered again when it moved.
+  defp fed(socket, surface, cell, held, feedback, legal) do
+    page = Page.get(socket)
+    held = %{held | state: %{held.state | feedback: feedback}}
+    socket = Page.put(socket, %{page | surfaces: Map.put(page.surfaces, surface, held)})
+
+    if Map.get(page.surfaces[surface].state.feedback, cell) == Map.get(feedback, cell),
+      do: socket,
+      else: Page.rendered(socket, surface, [cell], %{}, legal)
+  end
+
+  # The row `submit/4` took, read again at this edge by the source the cell's event adds
+  # to (`Macaw.Overlay.read_row/2`), as `submit/4` read it.
+  defp row(held, cell, event, params) do
+    source =
+      Enum.find_value(held.validated.cells[cell].actions, fn
+        %{on: on, add: source} when on == event.name -> source
+        _other -> nil
+      end)
+
+    Macaw.Overlay.read_row(Map.fetch!(held.state.overlays, source), params["mw-row"])
   end
 
   @doc false

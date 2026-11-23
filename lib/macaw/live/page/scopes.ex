@@ -8,7 +8,10 @@ defmodule Macaw.Live.Page.Scopes do
   #     publication is landed in every surface holding a changed name, its names marks at
   #     rank 0 of a pulse run at once (spec/03 §3); an event is forwarded to the visit,
   #     which alone applies its :session writes. Before the socket connects, the values
-  #     are read from the host's carrier and nothing is started.
+  #     are read from the host's carrier and nothing is started. A surface whose actions
+  #     change a source's rows holds the visitor's overlay of it at :session too (macaw
+  #     spec/13 §3.3), so it joins the visit as one declaring :session state does, and its
+  #     `add`, `remove` and `reset: :all` writes are the visit's to apply.
   #   * :viewer is the page's: restored at mount and written after each change through the
   #     host's persistence (`viewer_persistence:`), the carrier its store answers kept for
   #     the next write.
@@ -81,7 +84,7 @@ defmodule Macaw.Live.Page.Scopes do
     {scopes, state} = viewer(scopes, surface, state, env)
 
     {scopes, state} =
-      case Macaw.State.values(state, :session) do
+      case Scopes.held(state, :session) do
         none when none == %{} -> {scopes, state}
         _names when connected? -> visited(scopes, surface, state, env, socket.transport_pid)
         _names -> {scopes, carried(state, env[:session_persistence])}
@@ -689,9 +692,14 @@ defmodule Macaw.Live.Page.Scopes do
       old = Map.fetch!(before, name)
       changed = for {k, v} <- Macaw.State.values(state), Map.get(old.values, k) != v, do: k
 
+      moved =
+        for {source, overlay} <- state.overlays,
+            Map.get(old.overlays, source) != overlay,
+            do: {:overlay, source}
+
       case changed do
-        [] -> socket
-        changed -> Pulse.event(socket, name, Enum.sort(changed), now)
+        [] when moved == [] -> socket
+        changed -> Pulse.event(socket, name, Enum.sort(moved) ++ Enum.sort(changed), now)
       end
     end)
   end

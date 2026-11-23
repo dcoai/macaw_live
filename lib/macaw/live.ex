@@ -65,13 +65,17 @@ defmodule Macaw.Live do
   carrier: carrier]`, the host's persistence of `:session` and `:viewer` state, spec/04
   §5), and `derived:`, a `Macaw.Data.Derived.Engine` whose sources, each by the
   name of its one-element path, the surface binds as any other source and the page runs in
-  its pulses (spec/03 §3 stage 4), and `event_budget:`, the visit's event budget
+  its pulses (spec/03 §3 stage 4), `event_budget:`, the visit's event budget
   (`[per_second: 20, burst: 40]` unless given, or `:unlimited`; spec/01 §5.1,
-  `Macaw.Live.Visit.Budget`).
+  `Macaw.Live.Visit.Budget`), and `overlays:`, the host's policy for each source the
+  surface's `add` and `remove` actions change (`Macaw.State.new/2`'s, macaw spec/13 §3.1;
+  `%{}` unless given): its row rules, whether this viewer may write, where the changes
+  are held (`:visit` or `:session`), its params' filters and its cap. The visit holds the
+  changes (spec/01 §5.4, spec/04 §5); a URL never carries them.
 
   What it does, in order: reads `env`; builds and validates the surface against the
-  registry and sources; builds the state (`state:`, else `Macaw.State.new/2` with `host:`
-  and `instances:`); puts its `:viewer` values from the host's carrier, its `:session`
+  registry and sources; builds the state (`state:`, else `Macaw.State.new/2` with `host:`,
+  `overlays:` and `instances:`); puts its `:viewer` values from the host's carrier, its `:session`
   values from its transport's `Macaw.Live.Visit` (or the carrier, before the socket
   connects) and, connected, its `:page` values the page's (spec/04 §5);
   fetches once with `Macaw.Surface.fetch/2` at the clock's now and builds each cell; attaches
@@ -813,6 +817,7 @@ defmodule Macaw.Live do
 
         Macaw.State.new(validated,
           host: env[:host],
+          overlays: env[:overlays],
           instances: Macaw.Live.Page.Scopes.instances(env, socket, region)
         )
 

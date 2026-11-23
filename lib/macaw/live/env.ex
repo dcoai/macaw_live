@@ -9,6 +9,7 @@ defmodule Macaw.Live.Env do
 
   @defaults [
     host: %{},
+    overlays: %{},
     persistence: nil,
     clock: {Macaw.Live.Clock.System, nil},
     debounce: 250,

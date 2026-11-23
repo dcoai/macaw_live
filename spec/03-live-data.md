@@ -124,6 +124,25 @@ readers asking one window at once finish it once, each answered the same deliver
 under the host's budget a manager evicts only uncovered chunks, never a covered or open one; a holder of evicted chunks is named, and once it ends none holds them; a manager that ends leaves the budget; a budget that is no positive integer is the supervisor's fault; a manager's share is the whole budget while the host fits it, and in proportion to what it holds once over
 ```
 
+### 2.5 Reading through a visitor's overlay {#live-data-overlay}
+
+**A reader of a source its visitor has changed reads the source's rows with that visitor's overlay applied** ([macaw 13 §3.4](https://github.com/dcoai/macaw/blob/main/spec/13-writes.md#writes-overlay-read), [01 §5.4](01-processes.md#live-proc-submit), #94), packed and columnar, so a table and a chart of the source see the visitor's rows alike. The manager and its table are every reader's; the overlay is the visitor's alone and never reaches them.
+
+- **The read turn reads it through the overlay** (`Macaw.Live.Manager.Reader.read/4`): the overlay its surface's state holds of the reader's source, with the policy's `filters:` and the slot's description; a source the visitor hasn't changed, or whose overlay is empty, is read by `read/3` as it always is.
+- **Asked for as many more rows as the visitor removed,** so a budget the window is cut to still holds as many once they are retracted. That window is finished once for every reader asking it (§2.3); the overlay is applied over it in the reader's own process.
+- **Packed, with no term per row:** macaw's `Macaw.Overlay.read/4` retracts each removed row by its identity's bytes in the column's buffers and cuts it out by slices, copying no chunk, and appends each added row the request's params select as a chunk of its own. The overlaid delivery is then finished again for the request by a description honoring nothing but its params, so the window, the order and the budget apply to the visitor's rows and the source's alike, as `fetch/2` finishes it ([macaw 06 §3.5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch)). With no socket, `fetch/2` applies the overlay itself.
+- **The read carries its overlay** (`Macaw.Live.Manager.Read`'s `overlay`), so what draws the cell resolves the same rows (`resolve/1`, §2.2), and a moved overlay is a moved read: change detection and the render memo compare it as they compare a signature.
+- **A moved overlay re-reads its source's readers.** A visitor's change moves no request and no subscription, so the pulse it marks names the source's readers among the cells `affected/2` fetches and reads them again (§3).
+- **Its faults draw the reader `invalid`:** a table whose columns aren't the overlay's, a delivery that didn't pack, or a finish that refuses it is the read's `{:invalid, faults}`.
+
+```test:live-data-overlay-rule
+a managed reader of a source its visitor changed reads its window through the overlay, the removed rows retracted and the added appended, ordered and cut to the budget with the source's, the window asked as many more rows as were removed; the read carries the overlay, so what draws its cell resolves the same rows; an unchanged source is read as it always is
+```
+
+```test:live-data-overlay-cost
+reading a 100,000-row managed window through an overlay costs over the plain read under a twentieth of decoding its identity column and under half a reduction a row; every chunk the read holds is the manager's or the overlay's
+```
+
 ## 3. Pulses {#live-data-pulses}
 
 

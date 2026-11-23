@@ -13,9 +13,13 @@ defmodule Macaw.Live.Manager.Reader do
   latest, order, budget and reducer) once for every reader asking it
   (`Macaw.Live.Manager.Finished`), or `{status, nil}` for a window not held, `status`
   then `:loading` unless the source is down.
+
+  `read/4` reads it through a visitor's overlay (macaw spec/13 §3.4): the source's rows
+  with that visitor's removed rows retracted and added rows appended, packed.
   """
 
-  alias Macaw.Data.Source.{Ranges, Request, Subscriptions}
+  alias Macaw.Data.{Delivery, Table}
+  alias Macaw.Data.Source.{Finish, Ranges, Request, Subscriptions}
   alias Macaw.Data.Source.Manager, as: Value
   alias Macaw.Data.Source.Manager.Index
   alias Macaw.Live.Manager
@@ -34,6 +38,68 @@ defmodule Macaw.Live.Manager.Reader do
     case Manager.lookup(live, key) do
       {:ok, _pid, table} -> read_table(table, request, @tries)
       :error -> {:loading, nil}
+    end
+  end
+
+  @typedoc """
+  A visitor's overlay of the source a reader reads (macaw spec/13 §3.4): the overlay, the
+  host's policy's `filters:` and the description the reader's slot reads the source by.
+  """
+  @type overlay :: %{
+          overlay: Macaw.Overlay.t(),
+          filters: map(),
+          description: Macaw.Data.Source.Description.t()
+        }
+
+  @doc """
+  The window `request` asks, read through a visitor's `overlay` (macaw spec/13 §3.4): as
+  `read/3` reads it with `nil`, else the visitor's view of it, packed and columnar.
+
+    * **Asked for as many more rows as the visitor removed,** so a budget the window is
+      cut to still holds as many once they are retracted; the window read is the one
+      every reader asking it shares (`Macaw.Live.Manager.Finished`), the overlay applied
+      over it in the caller's process alone, since it is this visitor's.
+    * **Overlaid by macaw** (`Macaw.Overlay.read/4`): each removed row retracted by its
+      identity's bytes in the column's buffers, never decoding the source's rows, and each
+      added row the request's params select appended as a chunk of its own.
+    * **Finished again as one:** the overlaid delivery is finished for the request by the
+      slot's description honoring nothing but its params, so the window, the order and
+      the budget apply to the visitor's rows and the source's alike, as `fetch/2` finishes
+      it (macaw spec/06 §3.5).
+
+  A window not held is `{status, nil}`, as `read/3` answers it; a table the overlay can't
+  take, a delivery that didn't pack, or a finish that refuses it is `{{:invalid, faults},
+  nil}`, the reader drawn `invalid`.
+  """
+  @spec read(atom(), Manager.key(), Request.t(), overlay() | nil) ::
+          {Manager.status() | {:invalid, list()}, Delivery.t() | nil}
+  def read(live, key, %Request{} = request, nil), do: read(live, key, request)
+
+  def read(live, key, %Request{} = request, %{overlay: overlay} = change) do
+    case read(live, key, asked(request, overlay)) do
+      {status, %Delivery{rows: %Table{} = table} = delivery} ->
+        case overlaid(delivery, table, request, change) do
+          {:ok, finished} -> {status, finished}
+          {:error, faults} -> {{:invalid, faults}, nil}
+        end
+
+      {_status, %Delivery{}} ->
+        {{:invalid, [{[:overlay], {:type, :table}}]}, nil}
+
+      {status, nil} ->
+        {status, nil}
+    end
+  end
+
+  defp asked(%Request{budget: budget} = request, overlay) when is_integer(budget),
+    do: %{request | budget: budget + map_size(overlay.removed)}
+
+  defp asked(request, _overlay), do: request
+
+  defp overlaid(delivery, table, request, %{overlay: o, filters: f, description: description}) do
+    with {:ok, table} <- Macaw.Overlay.read(o, table, f, request.params) do
+      delivery = %{delivery | rows: table, served: %{delivery.served | ordered: nil}}
+      Finish.finish(delivery, %{description | supports: []}, request)
     end
   end
 

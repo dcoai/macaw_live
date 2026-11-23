@@ -24,8 +24,16 @@ defmodule Macaw.Live.Visit do
       (`Macaw.Live.Scopes.restore/4`), and every change writes that surface's `:session`
       values into it (`Macaw.Live.Scopes.persist/4`). The carrier `store/3` answers is the
       one the next write takes, and `info/1` gives it.
-    * **Faults** of an event (a value its declaration refuses) change nothing and are
-      reported in `info/1`.
+    * **A visitor's changes to a source's rows are held here** (macaw spec/13 §3, #94):
+      each surface's overlay of each source its `add` and `remove` actions change, at
+      `:session` scope under `{:overlay, source}` (`Macaw.Live.Scopes.held/2`). An `add`,
+      a `remove` and a `reset: :all` are applied here as a `:session` write is, and the
+      overlay published to every joined page, which applies it to its reads; so a
+      visit's changes survive its live navigations and end with it. An overlay its host's
+      policy holds `held: :session` is written and restored through the host's
+      persistence too; one held `:visit`, the default, only lives here.
+    * **Faults** of an event (a value its declaration refuses, a row its policy refuses)
+      change nothing and are reported in `info/1`.
     * **A crashed visit** is restarted by `Owners` and restores from the carrier it was
       started with; its pages' mirrors rejoin and take its values whole.
   """
@@ -105,7 +113,8 @@ defmodule Macaw.Live.Visit do
     do: Scopes.leave(visit, :session, pid)
 
   @doc """
-  The visit's present state: its key, instance, sequence, `:session` values by name, the
+  The visit's present state: its key, instance, sequence, `:session` values by name (each
+  overlay it holds among them, under `{:overlay, source}`), the
   pages joined, the surfaces registered, the faults of the events it refused in arrival
   order and its persistence's carrier. `{:ok, info}`, or `{:error, reason}`.
   """

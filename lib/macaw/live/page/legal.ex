@@ -39,12 +39,15 @@ defmodule Macaw.Live.Page.Legal do
   # `{:ok, legal, held}`: `legal` by name, a set each, `%{}` when `writes` touch no
   # `values_from` state, and `held` with the written names `legal/3` answered no entry for
   # added to its `plain`; or `{:error, faults}`, a state whose values can't be read now,
-  # at `[:state, name, :values_from]`. A name already `plain` isn't asked again.
+  # at `[:state, name, :values_from]`. A name already `plain` isn't asked again, and a
+  # visitor's overlay a write changes (`{:overlay, source}`, macaw spec/13 §3.3) is no
+  # state and has no legal values to read.
   @spec read(map(), [{atom(), String.t() | nil, String.t()}], DateTime.t()) ::
           {:ok, %{String.t() => MapSet.t()}, map()} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def read(%{plain: plain} = held, writes, now) do
     case for(
            {_scope, _instance, name} <- writes,
+           is_binary(name),
            not MapSet.member?(plain, name),
            uniq: true,
            do: name
