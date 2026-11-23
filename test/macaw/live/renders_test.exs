@@ -136,10 +136,14 @@ defmodule Macaw.Live.RendersTest do
     end
   end
 
-  defp pick(view, instance, label) do
+  # An event picked and settled, and what its proof put taken by the memo: a put is a
+  # message to the memo's process, so a page looking its key up before then misses it
+  # (spec/01 §3.4, #108).
+  defp pick(context, view, instance, label) do
     mw = JSON.encode!(%{"instance" => instance, "name" => "pick", "value" => %{"label" => label}})
     render_hook(view, "mw-event", %{"mw" => mw})
     settle(view)
+    synced(context.live)
   end
 
   # live-proc-memo-rule
@@ -159,17 +163,19 @@ defmodule Macaw.Live.RendersTest do
     Reports.listen(bound)
     {:ok, one, _html} = visit(context, [{{:wide, s}, []}])
     settle(one)
+    synced(context.live)
     # The socketless render and the connected one, each in its mode.
     assert reported(bound) == 2
 
     {:ok, two, html} = visit(context, [{{:wide, s}, []}])
     settle(two)
+    synced(context.live)
     assert reported(bound) == 0
     assert html =~ ~s(id="#{bound}"><p>zero</p>)
 
-    pick(one, bound, "Shared")
+    pick(context, one, bound, "Shared")
     assert reported(bound) == 1
-    pick(two, bound, "Shared")
+    pick(context, two, bound, "Shared")
     assert reported(bound) == 0
     assert render(two) =~ ~s(id="#{bound}"><p>Shared</p>)
   end
@@ -184,6 +190,8 @@ defmodule Macaw.Live.RendersTest do
     for {viewer, renders} <- [{"a", 2}, {"a", 0}, {"b", 2}] do
       {:ok, view, _html} = visit(context, [{{:status, s}, [viewer_id: viewer]}])
       settle(view)
+      # What the visit's proofs put, taken by the memo before the next visit looks it up.
+      synced(context.live)
       assert reported(count) == renders, "viewer #{viewer}"
     end
   end
