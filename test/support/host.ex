@@ -265,14 +265,34 @@ defmodule Macaw.Live.Test.Host do
 
   # What the page waits on: each turn running, each contained cell's process with a batch
   # in flight, and each source manager it reads with a turn running or work waiting.
-  defp busy(page) do
-    cells =
-      for {_name, held} <- page.surfaces,
-          {_cell_name, cell} <- held.cells,
-          is_pid(cell.pid) and match?(%{run: %{inflight: seq}} when seq != nil, cell),
-          do: {:cell, cell.pid}
+  defp busy(page), do: turns(page) ++ cells(page)
 
-    turns(page) ++ cells
+  # Each contained cell's process with a batch in flight.
+  defp cells(page) do
+    for {_name, held} <- page.surfaces,
+        {_cell_name, cell} <- held.cells,
+        is_pid(cell.pid) and match?(%{run: %{inflight: seq}} when seq != nil, cell),
+        do: {:cell, cell.pid}
+  end
+
+  @doc false
+  # A LiveView that answers no ask (a region beside its page) settled as `settle/1` settles
+  # a page, its page value read from its process's state: its managers' work, its turns
+  # and each contained cell's batch in flight answered and taken (macaw_live#91). A cell
+  # answering its batch late, after the test moved on, is a message the view receives in
+  # the test's next window.
+  def settle_held(pid) do
+    page = Macaw.Live.Page.get(:sys.get_state(pid, :infinity).socket)
+    running = for {_key, turn} <- page.reading, do: {:turn, turn.pid}
+
+    case managers(page.sources) ++ running ++ cells(page) do
+      [] ->
+        :ok
+
+      busy ->
+        Enum.each(busy, &finished/1)
+        settle_held(pid)
+    end
   end
 
   # Each derived process the page joined that is busy, and its inputs' managers: its turn,

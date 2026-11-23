@@ -430,8 +430,11 @@ defmodule Macaw.Live.RegionTest do
 
     costs =
       for i <- 1..7 do
+        # Both settled, the region's contained cell's batch answered and taken among it: an
+        # answer landing late was a message the region received in the next window, its
+        # first batch's in the quiet one and a landing's in the next landing (#91).
         settle(p)
-        _ = :sys.get_state(r.pid)
+        settle_held(r.pid)
 
         # An internal event: the page's whole handling is its reply, and it sends the region
         # nothing: no message crosses, so the region does no work for it.
@@ -461,6 +464,42 @@ defmodule Macaw.Live.RegionTest do
     assert median.(:internal) <= @internal_event
     assert median.(:export) <= @export_event
     assert median.(:landing) <= @landing
+  end
+
+  test "a region's contained cell answering its batch after the region's own round trip is a message the region receives later, so its cost windows open only once settle_held/1 has the answer taken (the pinned-reductions test's quiet region, under load, #91)",
+       context do
+    {:ok, parent, _html} = regions(context, [{1, {:one, []}}])
+    {p, r} = shown(parent, 1)
+    joined(p, r)
+    settle(p)
+    settle_held(r.pid)
+    tally = held(r).surfaces["side"].cells["tally"].pid
+
+    # The cell held still: an export's landing sends it a batch, and the region's own round
+    # trip, the old wait, answers with the batch still in flight.
+    :ok = :sys.suspend(tally)
+    pick(p, "health", "filter", "late")
+    _ = :sys.get_state(r.pid)
+    assert held(r).surfaces["side"].cells["tally"].run.inflight != nil
+
+    # Its answer lands in whatever window the test opens next.
+    1 = :erlang.trace(r.pid, true, [:receive])
+    :ok = :sys.resume(tally)
+    await({:trace, _pid, :receive, {:macaw_live, :proved, "side-tally", _seq, _result}})
+    :erlang.trace(r.pid, false, [:receive])
+    _ = received(r.pid)
+
+    # settle_held/1 waits for it taken: the next window is quiet.
+    :ok = :sys.suspend(tally)
+    pick(p, "health", "filter", "settled")
+    :ok = :sys.resume(tally)
+    settle(p)
+    settle_held(r.pid)
+    assert held(r).surfaces["side"].cells["tally"].run.inflight == nil
+    1 = :erlang.trace(r.pid, true, [:receive])
+    pick(p, "health", "internal", "quiet")
+    :erlang.trace(r.pid, false, [:receive])
+    assert received(r.pid) == []
   end
 
   # The messages the traced process received, every trace message delivered first
