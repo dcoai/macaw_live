@@ -190,21 +190,27 @@ defmodule Macaw.Live.Supervisor do
   # the code path again at every start, 85 ms of the code server's for hex's 123, which
   # every module load of the node queued behind (macaw_live#126). Loaded modules are
   # skipped here, so a start once all is loaded sends the code server no load.
+  #
+  # Each module is loaded on its own (`:code.ensure_loaded/1`), never as one atomic batch:
+  # a batch is loaded whole by every start that finds it unloaded, and fails whole when
+  # one module does (left `not_purged` by a load beside it), so the next start pays for
+  # all again. Thirty-two supervisors starting cold at once batched 1,834 modules for 79 s
+  # (macaw_live#128); one module at a time, the code server loads each once and answers
+  # the others it already holds. A host starts one supervisor, and the test host loads
+  # once before its suite (test/test_helper.exs).
   @spec loaded() :: :ok
   def loaded do
-    loadable =
-      for {app, _description, _version} <- Application.loaded_applications(),
-          unloaded <- [
-            Enum.reject(Application.spec(app, :modules) || [], &:erlang.module_loaded/1)
-          ],
-          unloaded != [],
-          {:ok, ebin} <- [ebin(app)],
-          module <- unloaded,
-          File.regular?(Path.join(ebin, Atom.to_string(module) <> ".beam")),
-          do: module
+    for {app, _description, _version} <- Application.loaded_applications(),
+        unloaded <- [
+          Enum.reject(Application.spec(app, :modules) || [], &:erlang.module_loaded/1)
+        ],
+        unloaded != [],
+        {:ok, ebin} <- [ebin(app)],
+        module <- unloaded,
+        not :erlang.module_loaded(module),
+        File.regular?(Path.join(ebin, Atom.to_string(module) <> ".beam")),
+        do: _loaded = :code.ensure_loaded(module)
 
-    # An empty list is a call of the code server's too.
-    if loadable != [], do: _loaded = :code.ensure_modules_loaded(loadable)
     :ok
   end
 

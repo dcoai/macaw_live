@@ -1,3 +1,9 @@
+# The node's code loaded before any test runs, as a release in embedded mode boots: every
+# supervisor a test starts then finds it loaded and loads nothing (spec/01 §3.3), where
+# the suite's first async tests, starting theirs at once, would each load it cold
+# (macaw_live#128).
+:ok = Macaw.Live.Supervisor.loaded()
+
 # `:tls` is the default fetcher over a real TLS server on localhost, opt-in: a test of the
 # default suite opens no socket (macaw_live#49).
 ExUnit.start(formatters: [ExUnit.CLIFormatter, Surfex.ExUnitFormatter], exclude: [:bench, :tls])
