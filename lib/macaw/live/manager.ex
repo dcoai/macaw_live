@@ -17,7 +17,10 @@ defmodule Macaw.Live.Manager do
     `timeout:`, a failed one tried again after `tick:` doubled per failure up to 30 s. It
     buffers its source's pushes (`receive/2`) and drains them once per burst, polls a
     source that doesn't push every `tick:` (`poll/1`), and applies a change notice of its
-    source's name (spec/03 §7) as `notify/2`.
+    source's name (spec/03 §7) as `notify/2`, a read of exactly what it names.
+  - **A change detector** the supervisor's `detectors:` names for its source (spec/03
+    §7.1) is made once the source is described and run in a turn every `every:` over the
+    held slots, its notices applied as a writer's; a source it watches is never polled.
   - **It publishes** each change in its table (ETS, `read_concurrency`): the chunks put
     under `{id, write_seq}`, then one object of the index, the held slots and the status,
     then the versions superseded deleted. A reader reads with `read/3` from the table
@@ -40,7 +43,7 @@ defmodule Macaw.Live.Manager do
 
   alias Macaw.Data.{Delivery, Table}
   alias Macaw.Data.Source
-  alias Macaw.Data.Source.{Change, Description, Ranges, Request, Subscriptions}
+  alias Macaw.Data.Source.{Change, Description, Detector, Ranges, Request, Subscriptions}
   alias Macaw.Data.Source.Manager, as: Value
   alias Macaw.Live.{Clock, Edge, Notify, Owners}
 
@@ -218,7 +221,9 @@ defmodule Macaw.Live.Manager do
       calls: 0,
       rows: 0,
       last_ok: nil,
-      errors: []
+      errors: [],
+      detector: detector(live, name),
+      every: nil
     }
 
     {state, _nobody} = publish(state)
@@ -259,10 +264,10 @@ defmodule Macaw.Live.Manager do
     end
   end
 
-  # A writer's notice of the source's name (spec/03 §7): everything held read again, once.
-  def handle_info({:macaw_live, :changed, name}, %{name: name, value: %Value{}} = state) do
-    {:ok, value} = Value.notify(state.value, Change.all(name))
-    {:noreply, work(%{state | value: value})}
+  # A writer's notice of the source's name (spec/03 §7): what it names read again, once a
+  # burst.
+  def handle_info({:macaw_live, :changed, name, what}, %{name: name, value: %Value{}} = state) do
+    {:noreply, state |> noticed([%Change{source: name, what: what}]) |> work()}
   end
 
   def handle_info({:macaw_live, :timer, kind, token}, state) do
@@ -663,7 +668,8 @@ defmodule Macaw.Live.Manager do
     case Value.new(state.name, description, opts) do
       {:ok, value} ->
         state = %{state | value: value, description: description, ref: ref, failures: 0}
-        Enum.reduce(Map.keys(state.readers), state, &subscribed(&2, &1))
+        state = Enum.reduce(Map.keys(state.readers), state, &subscribed(&2, &1))
+        detecting(state)
 
       {:error, faults} ->
         if ref, do: Source.unsubscribe(elem(state.entry, 0), ref)
@@ -676,6 +682,22 @@ defmodule Macaw.Live.Manager do
 
   defp took(state, :describe, {:down, reason}),
     do: state |> failed(:describe) |> status(down(state, reason))
+
+  # A detector's poll: its notices applied, its state kept; a fault or a crash keeps the
+  # state it had, the fault among the manager's errors.
+  defp took(state, :detect, {:ok, {:ok, notices, %Detector{} = detector}, _spent}),
+    do: polled(noticed(%{state | detector: detector}, notices))
+
+  defp took(state, :detect, {:ok, {:error, reason, %Detector{} = detector}, _spent}),
+    do:
+      polled(%{
+        state
+        | detector: detector,
+          errors: Enum.take(state.errors ++ [{:detect, reason}], -20)
+      })
+
+  defp took(state, :detect, {:down, reason}),
+    do: polled(%{state | errors: Enum.take(state.errors ++ [{:detect, reason}], -20)})
 
   defp took(state, :snapshot, {:ok, {:ok, %Delivery{} = delivery}, _spent}) do
     message = {:macaw_source, state.ref, {:snapshot, delivery}}
@@ -748,6 +770,60 @@ defmodule Macaw.Live.Manager do
 
   defp unretry(state), do: disarm(state, :retry)
 
+  # -- change detectors and notices -------------------------------------------------------
+
+  # The detector the supervisor's `detectors:` names for the source (spec/03 §7.1), as
+  # given, made once the source is described.
+  defp detector(live, name) do
+    case Registry.meta(Macaw.Live.Supervisor.child(live, :registry), :detectors) do
+      {:ok, %{^name => given}} -> {:given, given}
+      _none -> nil
+    end
+  end
+
+  # The source described: its detector made with the source and its context, `name:` the
+  # source's and `axis: :holding` the holding's slots; one the behavior refuses is among
+  # the errors, and the source polled as without one.
+  defp detecting(%{detector: {:given, given}} = state) do
+    {module, opts, every} = given(given, state.tick)
+    {source, context} = state.entry
+
+    opts =
+      opts
+      |> Keyword.put_new(:name, state.name)
+      |> Enum.map(fn
+        {:axis, :holding} -> {:axis, Value.subscriptions(state.value)}
+        other -> other
+      end)
+
+    case Detector.new(module, source, context, opts) do
+      {:ok, %Detector{} = detector} ->
+        %{state | detector: detector, every: every}
+
+      {:error, reason} ->
+        %{state | detector: nil, errors: Enum.take(state.errors ++ [{:detector, reason}], -20)}
+    end
+  end
+
+  defp detecting(state), do: state
+
+  defp given({module, opts}, tick), do: {module, opts, tick}
+  defp given({module, opts, extra}, tick), do: {module, opts, Keyword.get(extra, :every, tick)}
+
+  defp detecting?(state), do: Enum.any?(state.flight, fn {_ref, turn} -> turn.what == :detect end)
+
+  # Notices applied to the value, each what it names due a read (macaw_data's
+  # `Source.Manager.notify/2`); the reads are planned at the next `work/1`, once.
+  defp noticed(state, notices) do
+    value =
+      Enum.reduce(notices, state.value, fn %Change{} = change, value ->
+        {:ok, value} = Value.notify(value, change)
+        value
+      end)
+
+    %{state | value: value}
+  end
+
   # -- timers ---------------------------------------------------------------------------------
 
   defp fired(%{retrying: :describe} = state, :retry), do: describe(state)
@@ -758,13 +834,27 @@ defmodule Macaw.Live.Manager do
     work(%{state | value: value})
   end
 
+  defp fired(%{value: %Value{}, detector: %Detector{} = detector} = state, :detect) do
+    held = Value.held(state.value)
+    turn(state, :detect, fn -> Detector.detect(detector, held) end)
+  end
+
   defp fired(state, :stale) do
     if state.status == :live, do: work(status(state, :stale)), else: state
   end
 
   defp fired(state, _kind), do: state
 
-  # A source that doesn't push is polled every `tick:` while a reader reads it.
+  # A source that doesn't push is polled every `tick:` while a reader reads it, unless a
+  # detector watches it, which is then run every `every:`.
+  defp polled(%{detector: %Detector{}} = state) do
+    cond do
+      state.readers == %{} -> disarm(state, :detect)
+      Map.has_key?(state.timers, :detect) or detecting?(state) -> state
+      true -> arm(state, :detect, state.every)
+    end
+  end
+
   defp polled(%{description: %Description{supports: supports}} = state) do
     cond do
       :push in supports or state.readers == %{} -> disarm(state, :poll)

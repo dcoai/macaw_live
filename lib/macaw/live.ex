@@ -670,25 +670,38 @@ defmodule Macaw.Live do
   @doc """
   Announces that a source's data changed (spec/03 §7), by the name the host maps it under
   in its `sources:`, the one name a writer and a page share: every source manager of the
-  supervisor `live` of that name reads it again, once for a burst, and tells the pages
-  reading it.
+  supervisor `live` of that name reads again what `what` names, once for a burst, and
+  tells the pages whose windows the read changes.
 
       :ok = Macaw.Live.notify(MyApp.Macaw, "services")
+      :ok = Macaw.Live.notify(MyApp.Macaw, "readings", {:range, from, to})
+      :ok = Macaw.Live.notify(MyApp.Macaw, "services", {:identities, [42]})
 
-  `:ok`, or `{:error, faults}`: `{[:live], {:not_running, live}}`, `{[:name], {:type,
-  :string}}`, or `{[:notify], {:broadcast, reason}}` for a transport that answered an error.
+  `what` is a change notice's (macaw_data's `Macaw.Data.Source.Change`): `{:range, from,
+  to}`, the window field's values from `from` up to but not including `to`, either `nil`
+  for open; `{:identities, ids}`, the rows of those identities wherever they lie; or
+  `:all`, everything held (the default).
+
+  `:ok`, or `{:error, faults}`, every fault at once: `{[:live], {:not_running, live}}`,
+  `{[:name], {:type, :string}}`, `Change.new/2`'s faults of `what` (`{[:what], ...}`), or
+  `{[:notify], {:broadcast, reason}}` for a transport that answered an error.
   """
-  @spec notify(atom(), String.t()) :: :ok | {:error, [Macaw.Layers.Fault.t(), ...]}
-  def notify(live, name) do
+  @spec notify(atom(), String.t(), Macaw.Data.Source.Change.what()) ::
+          :ok | {:error, [Macaw.Layers.Fault.t(), ...]}
+  def notify(live, name, what \\ :all) do
     faults =
       if(Macaw.Live.Supervisor.running?(live), do: [], else: [{[:live], {:not_running, live}}]) ++
-        if is_binary(name), do: [], else: [{[:name], {:type, :string}}]
+        if(is_binary(name), do: [], else: [{[:name], {:type, :string}}]) ++
+        case Macaw.Data.Source.Change.new(name, what) do
+          {:ok, _change} -> []
+          {:error, faults} -> faults
+        end
 
     case faults do
       [] ->
         topic = Macaw.Live.Notify.topic(live, :source, name)
 
-        case Macaw.Live.Notify.broadcast(live, topic, {:macaw_live, :changed, name}) do
+        case Macaw.Live.Notify.broadcast(live, topic, {:macaw_live, :changed, name, what}) do
           :ok -> :ok
           {:error, reason} -> {:error, [{[:notify], {:broadcast, reason}}]}
         end

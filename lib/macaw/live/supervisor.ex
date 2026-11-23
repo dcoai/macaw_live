@@ -49,7 +49,8 @@ defmodule Macaw.Live.Supervisor do
     owners: nil,
     assets: {Macaw.Live.Assets.Store.Memory, limit: 4_096},
     proxy_cache: {Macaw.Live.Proxy.Cache.Memory, entries: 10_000, bytes: 268_435_456},
-    renders: {Macaw.Live.Renders.Memory, entries: 10_000, bytes: 268_435_456}
+    renders: {Macaw.Live.Renders.Memory, entries: 10_000, bytes: 268_435_456},
+    detectors: %{}
   ]
 
   @doc """
@@ -58,10 +59,14 @@ defmodule Macaw.Live.Supervisor do
   name, every child's derived from it. `notify:`, `owners:`, `assets:`, `proxy_cache:` and
   `renders:` are each `{module, arg}` of a loaded module implementing its behavior (`owners:` the
   `:via` protocol's four functions, its default the supervisor's own `Registry`).
+  `detectors:` maps a source's name to its change detector (spec/03 §7.1): `{module, opts}`
+  or `{module, opts, every: ms}` of a module implementing macaw_data's
+  `Macaw.Data.Source.Detector`, `%{}` by default.
 
   Faults: `{[:name], :required}`, `{[:name], {:type, :atom}}`, `{[key], :unknown_key}`, and
   `{[key], {:type, behavior}}` for a `notify:`, `owners:`, `assets:`, `proxy_cache:` or `renders:` it
-  can't use. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
+  can't use, `{[:detectors], {:type, :map}}`, and `{[:detectors, name], {:type,
+  Macaw.Data.Source.Detector}}` for a detector it can't use. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
   """
   @spec start_link(term()) :: {:ok, pid()} | {:error, [Macaw.Layers.Fault.t(), ...] | term()}
   def start_link(opts) do
@@ -148,7 +153,8 @@ defmodule Macaw.Live.Supervisor do
            owners: Keyword.fetch!(opts, :owners),
            assets: store_arg(name, :assets, opts[:assets]),
            proxy_cache: store_arg(name, :proxy_cache, opts[:proxy_cache]),
-           renders: store_arg(name, :renders, opts[:renders])
+           renders: store_arg(name, :renders, opts[:renders]),
+           detectors: Keyword.fetch!(opts, :detectors)
          ]},
         {Registry, keys: :duplicate, name: child(name, :topics)},
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
@@ -207,13 +213,49 @@ defmodule Macaw.Live.Supervisor do
             not behavior?(key, value),
             do: {[key], {:type, elem(Map.fetch!(@behaviors, key), 0)}}
 
-      case Macaw.Layers.Fault.sort(name ++ unknown ++ behaviors) do
+      detectors =
+        case Keyword.fetch(opts, :detectors) do
+          {:ok, detectors} -> detectors(detectors)
+          :error -> []
+        end
+
+      case Macaw.Layers.Fault.sort(name ++ unknown ++ behaviors ++ detectors) do
         [] -> {:ok, Keyword.merge(@defaults, opts)}
         faults -> {:error, faults}
       end
     else
       {:error, [{[], {:type, :keyword}}]}
     end
+  end
+
+  # The change detectors by source name (spec/03 §7.1): each `{module, opts}` or `{module,
+  # opts, [every: ms]}` of a loaded module exporting the detector behavior's callbacks.
+  defp detectors(detectors) when is_map(detectors) do
+    for {name, given} <- detectors, not detector?(name, given) do
+      {[:detectors, name], {:type, Macaw.Data.Source.Detector}}
+    end
+  end
+
+  defp detectors(_detectors), do: [{[:detectors], {:type, :map}}]
+
+  defp detector?(name, {module, opts}) when is_binary(name),
+    do: detector_module?(module) and Keyword.keyword?(opts)
+
+  defp detector?(name, {module, opts, extra}) when is_binary(name) and is_list(extra) do
+    detector_module?(module) and Keyword.keyword?(opts) and Keyword.keyword?(extra) and
+      Enum.all?(extra, fn
+        {:every, ms} -> is_integer(ms) and ms > 0
+        _other -> false
+      end)
+  end
+
+  defp detector?(_name, _given), do: false
+
+  defp detector_module?(module) do
+    is_atom(module) and Code.ensure_loaded?(module) and
+      Enum.all?([init: 3, detect: 2, sees: 1], fn {fun, arity} ->
+        Macaw.Layers.Callback.exported?(module, fun, arity)
+      end)
   end
 
   # `{module, arg}` of a loaded module exporting its behavior's callbacks; the owners'

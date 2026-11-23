@@ -39,7 +39,7 @@ for every fixture surface, state and size, the readers' requests equal the reque
 
 - **One per source per host,** keyed (`Macaw.Live.Manager.key/4`) by the source's name, the digest of its entry in the host's `sources:`, the digest of what every read asks (the request's `params` and `as_of`) and the viewer's digest, none for a source that declares itself `viewer_independent` (§6). Everything else a request asks (its window, box, region, latest, order, budget and reducer) the reader finishes itself from what the manager holds, so readers of one source that differ only in those are one manager, one demand and one holding.
 - **Started on first subscription** under `<live>.Owners`, `:transient`, by the first reader that finds none (`Macaw.Live.Manager.ensure/3`; two racing take the one started first), with that reader's `clock:`, `tick:`, `timeout:` and `stale_after:`. It is registered in the supervisor's own `Registry` with its table, never through `owners:`: managers are per node, so a cluster reads per node, and a reader finds a manager and its table without calling it.
-- **A writer only.** It describes its source and subscribes to it where it pushes, in a turn (§2.1); plans its reads (`take_reads/1`) and runs each in a turn, its answer taken with what it cost in reductions (`answer/4`, `measured:`), a failed one tried again after `tick:` doubled per failure up to 30,000 ms; buffers its source's pushes and drains them once per burst (§4); polls a source that doesn't push every `tick:` while a reader reads it (`poll/1`: an ordered source's open chunk and later, an unordered one whole); and applies a change notice of its source's name (§7).
+- **A writer only.** It describes its source and subscribes to it where it pushes, in a turn (§2.1); plans its reads (`take_reads/1`) and runs each in a turn, its answer taken with what it cost in reductions (`answer/4`, `measured:`), a failed one tried again after `tick:` doubled per failure up to 30,000 ms; buffers its source's pushes and drains them once per burst (§4); polls a source that doesn't push every `tick:` while a reader reads it (`poll/1`: an ordered source's open chunk and later, an unordered one whole); and applies a change notice of its source's name, or its detector's (§7, §7.1), as a read of exactly what it names.
 - **It publishes** each change in its table, ETS with `read_concurrency`: the chunks put under `{id, write_seq}`, then one object of the published index, the held slots, the status and the served facts the chunks don't carry (a source's cap and its own reduction, macaw_data#412, and the params it answered), then the versions superseded deleted. A reader that finds a version its index names already superseded reads again from the index published since.
 - **A reader reads alone** (`Macaw.Live.Manager.Reader.read/3`): the manager's table looked up in the `Registry`, its window read with `Macaw.Data.Source.Manager.read/3` over a lookup of the table, finished for its request, once for every reader asking it (§2.3). It never calls the manager, so a manager busy with a write holds no reader. A window not held (the manager not started, nothing read yet, its slots not read) is `loading`, unless the source is down.
 - **The table outlives its manager by a grace:** its heir is the supervisor's `<live>.Tables`, which deletes it 60 s after the manager ends, so a reader that found it just before reads it whole and never a deleted table.
@@ -179,15 +179,20 @@ two pages reading one viewer-independent source subscribe to one manager, which 
 
 ## 7. Change notification {#live-data-notify}
 
-**"This source's data changed; re-read it"** ([macaw_data 01 §5](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-change)). A writer (an editing component after a commit, a host after an import) announces a change to a source **by the name the host maps it under**, and every manager of that name reads it again:
+**"This part of this source's data changed; re-read it"** ([macaw_data 01 §5](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-change)). A writer (an editing component after a commit, a host after an import) announces a change to a source **by the name the host maps it under**, saying what changed, and every manager of that name reads again what the notice names:
 
 ```elixir
 :ok = Macaw.Live.notify(MyApp.Macaw, "services")
+:ok = Macaw.Live.notify(MyApp.Macaw, "readings", {:range, from, to})
+:ok = Macaw.Live.notify(MyApp.Macaw, "services", {:identities, [42]})
 ```
 
+This is macaw_data 01 §5.2's delivery, which it leaves to the runtime: a notice reaches every manager of its source's name on the host, and every reader through them.
+
 - **Addressed per host, by source name** (macaw#108's second question): the name in a host's `sources:` map, which is the only name a writer and a page share. Each manager subscribes, when it starts, to the topic of its source's name; pages subscribe to none.
-- **What a notification does:** its manager applies it as `notify/2` of `Change.all/1`, every held slot due a read, and reads them once; the readers whose windows the answer changes are told (§2). A pushing source needs no notification, and one is harmless.
-- **Notifications coalesce:** a burst in the manager's mailbox is one read, and the readers told are read in their pages' next pulse.
+- **What it names** is a change notice's `what` (macaw_data's `Macaw.Data.Source.Change`): `{:range, from, to}`, the window field's values from `from` up to but not including `to`, either `nil` for open; `{:identities, ids}`, the rows of those identities wherever they lie; or `:all`, everything held, the default (`Macaw.Live.notify/2`). A `what` of no notice's shape is `Change.new/2`'s fault, `{[:what], ...}`, and nothing is sent.
+- **What a notification does:** each manager applies it as macaw_data's `Source.Manager.notify/2`, exactly the slots it names due a read (a range's slots, the chunks holding an identity, every held slot for `:all`), and reads them once; the readers whose windows the answer changes are told (§2), so a notice of one range re-reads that range, not the source. A pushing source needs no notification, and one is harmless.
+- **Notifications coalesce:** a burst in the manager's mailbox is one read of what the burst names, and the readers told are read in their pages' next pulse. A notice that arrives after a read of its slots has begun is read again once that read lands, since the read may predate the write it announces.
 
 **`Macaw.Live.Notify` is the transport,** a behavior over an argument ([macaw 00 goal 3](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals)):
 
@@ -200,10 +205,29 @@ two pages reading one viewer-independent source subscribe to one manager, which 
 - **`Macaw.Live.Notify.Local`**, the default, reaches this node only, through a `Registry` of duplicate keys the supervisor starts (`<live>.Topics`).
 - **`Macaw.Live.Notify.PubSub`** takes a `Phoenix.PubSub` name and reaches every node the host's PubSub does.
 - **Topics** are prefixed by the supervisor's name, so two hosts sharing a PubSub never hear each other: `"macaw:<live>:source:<name>"`, `"macaw:<live>:shared:<digest>"`.
-- **A broadcast that answers an error** is `Macaw.Live.notify/2`'s `{[:notify], {:broadcast, reason}}` and changes nothing else.
+- **A broadcast that answers an error** is `Macaw.Live.notify/3`'s `{[:notify], {:broadcast, reason}}` and changes nothing else.
+- **The message** on a source's topic is `{:macaw_live, :changed, name, what}`.
 
 ```test:live-data-notify-rule
 a notification by source name reaches every manager of that name, which reads it again once for a burst and tells every page reading it; a manager with no reader left is no reader of it; Local reaches this node and PubSub a second node; two supervisors sharing a PubSub never hear each other's topics
+```
+
+```test:live-data-notify-route-rule
+a notice naming a range reaches every manager of the source's name and reads that range alone, once for a burst; a notice of no change notice's shape is its fault
+```
+
+### 7.1 Change detectors {#live-data-detect}
+
+**A source with no change events of its own is watched by a detector** (dco-tek/macaw/macaw#108, [macaw_data 01 §4.5](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-detectors)): a value of macaw_data's `Macaw.Data.Source.Detector` behavior that polls something cheap (a watermark per slot, a file's mtime and size) and answers change notices for what moved, so its manager reads what changed instead of polling its open chunk every tick.
+
+- **The host names them,** by source name, with the supervisor's `detectors:` option: `%{"readings" => {module, opts}}`, or `{module, opts, every: ms}`. `opts` are the detector's own; the manager adds `name:` (the source's name) when it is absent, and an `axis: :holding` is replaced by the holding's slots, which macaw_data's `Detector.Watermark` needs. A module that doesn't export the behavior's `init/3`, `detect/2` and `sees/1` is the supervisor's fault, `{[:detectors, name], {:type, Macaw.Data.Source.Detector}}`, and a `detectors:` that is no map `{[:detectors], {:type, :map}}`.
+- **Made beside the manager** once its source is described: `Detector.new/4` with the source and its context from the host's `sources:`, held in the manager's state. One the behavior refuses is among the manager's errors, and the source is polled as without one.
+- **Run in the manager's turns** (§2.1), every `every:` (the manager's `tick:` by default) while a reader reads it: `detect/2` over the manager's held slots, in a process of its own bounded by `timeout:`, so a slow watermark query holds neither the manager nor a reader. Its notices are applied as §7's are, one read of what they name; its state is kept for the next run. A fault (`{:error, reason, state}`) keeps the state it answers and is among the manager's errors as `{:detect, reason}`; a crash or a timeout keeps the state it had. It runs again at the next `every:`.
+- **A source a detector watches is never polled:** the detector replaces the poll of its open chunk (§2), so a settled source reads nothing until its detector sees a change. A source's declared `sees` says how far a detector's refresh is trusted (macaw_data 01 §2.1).
+- **A watcher where the source or the OS has one** (a database's change capture, inotify) is a push source (§4): it needs no detector.
+
+```test:live-data-detect-rule
+a source a detector watches is never polled: the detector runs every every: over the held slots in a turn, and its range notice reads that range alone; its fault is the manager's error and it runs again; a detector the supervisor can't use is refused by name, and the detectors option must be a map
 ```
 
 ## 8. Drawn states while data moves {#live-data-drawn}
@@ -265,6 +289,8 @@ a cell measured wider asks a larger budget, read from the window its manager hol
 - **A manager reads the clock for its reads' `now`.** It serves every page of the host at once, so no one page's now is its; each page still reads the clock once per pulse for its own requests and contexts ([01 §7](01-processes.md#live-proc-time)).
 - **A cell whose slots move renders once, when they answer.** It never shows its new settings over its old rows. A cell whose slots don't move renders at once.
 - **Change notification is addressed by the host's source name** (macaw#108): it is the only name a writer and a page share; per-page addressing would make a writer know which pages read it.
+- **A notice says what changed, and a manager reads only that** (macaw_live#77): a range, identities or everything, as macaw_data's notice carries them, so a write to one hour of a year-long series re-reads that hour.
+- **Detectors are named by the host on the supervisor, not by the source** (macaw_live#77): what to watch and how often is the host's knowledge of its backend (a cheap watermark query, a directory), and a detector polls on the host's interval. It runs in the manager's turns rather than a process of its own, since its state is the manager's to keep and a turn already bounds and isolates a poll; a process per detector would add a mailbox and a monitor and buy nothing.
 - **A manager lingers 5,000 ms** after its last reader leaves, so live navigation between pages reading it, and a socketless render's connected mount, keep one holding.
 - **The liveness bound and the loading state** (macaw#108): `timeout:` (5,000 ms) bounds every read and turn; a socketless render draws `loading` after it, a connected one after `first_wait:` (1,000 ms).
 - **Bridges, until macaw_data's manager carries them:** a source's served cap, its own reduction and its params, carried by the manager process beside its index (macaw_data#412), and a pushing source's gap closed by a snapshot the process fetches and hands in (macaw_data#413).
