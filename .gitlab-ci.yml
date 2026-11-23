@@ -93,6 +93,15 @@ spec-links:
     - elixir ci/spec_links.exs --self-test
     - elixir ci/spec_links.exs
 
+# No editing script's text in spec/ or lib/'s docs (ci/residue.exs, #101): this project's
+# own check, where a script's heredoc once spliced its own lines into spec/01 §3.4.
+residue:
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - elixir ci/residue.exs --self-test
+    - elixir ci/residue.exs
+
 # Errors are values (spec/00 §3): no raise, throw or exit in lib/ outside the bang twins of
 # ci/raises_allowlist.exs (ci/raises.exs, dco-tek/macaw/macaw#243).
 raises:
