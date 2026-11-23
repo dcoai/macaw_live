@@ -15,7 +15,11 @@ defmodule Macaw.Live.FlakesTest do
   setup :start_live
 
   # A clock that tells `owner` the tasks running under `tasks` when a timer is armed, the
-  # manual clock beneath it.
+  # manual clock beneath it. The tasks are read before the timer is armed, and the owner
+  # told only once the manual clock holds it: told first, a test advancing the clock at
+  # once could reach the clock before the arming process's call, two senders' messages
+  # being unordered (macaw_live#40), and the timer it was told of would never fire
+  # (macaw_live#118).
   defmodule Arming do
     @moduledoc false
     @behaviour Macaw.Live.Clock
@@ -28,8 +32,10 @@ defmodule Macaw.Live.FlakesTest do
 
     @impl true
     def send_after({clock, owner, tasks}, pid, message, ms) do
-      send(owner, {:arming, message, Task.Supervisor.children(tasks)})
-      Manual.send_after(clock, pid, message, ms)
+      children = Task.Supervisor.children(tasks)
+      ref = Manual.send_after(clock, pid, message, ms)
+      send(owner, {:arming, message, children})
+      ref
     end
 
     @impl true
@@ -204,8 +210,11 @@ defmodule Macaw.Live.FlakesTest do
         debounce: 0
       )
 
-    # Its input held: a step armed, then run, its bound armed before its turn's task.
-    await({:arming, {:macaw_live, :timer, :step, _token}, _children})
+    # Its input held: a step armed, then run, its bound armed before its turn's task. The
+    # step's notice comes once the manual clock holds its timer, which nothing but this
+    # test's advance fires, so the advance after it fires the step (macaw_live#118).
+    await({:arming, {:macaw_live, :timer, :step, _token} = step, _children})
+    assert {derived, step} in for({_due, pid, m} <- Manual.pending(context.clock), do: {pid, m})
     Manual.advance(context.clock, 0)
     await({:arming, {:macaw_live, :turn_timeout, _token}, children})
     # No task the derived process started ran when its bound was armed.
