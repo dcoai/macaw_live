@@ -34,6 +34,13 @@ defmodule Macaw.Live do
       # config/config.exs
       config :my_app, MyAppWeb.Endpoint, live_view: [hibernate_after: 5_000]
 
+  **A live table's scroll is its state** (spec/05 §10): the surface's hook moves a live
+  table's range with the table's own `range` event, which sets its `<cell>.first` state as
+  its sort sets `sort`. A host persisting that state persists the scroll position with it:
+  persisted in the URL (`Macaw.State.Persistence.Url`), the address carries the first row
+  shown, so a reload or a shared link opens the table where it was. That is the host's
+  choice, made with its persistence's names.
+
   This module also carries the host's calls on a mounted surface (spec/01 §6). Each takes
   a socket the runtime mounted; one it didn't is a wrong call.
   """

@@ -313,13 +313,15 @@ defmodule Macaw.Live.PerfTest do
 
   defp client(context) do
     # Pointer motion stays on the client: the live module listens for none and pushes only
-    # sizes and the stream's ask for segments again (spec/05 §9.4), and the bus it provides
-    # is the client module's, which pushes nothing.
+    # sizes, the stream's ask for segments again (spec/05 §9.4) and a live table's range
+    # when its rows leave the drawn ones (§10), and the bus it provides is the client
+    # module's, which pushes nothing.
     live = Macaw.Live.Test.JsText.code(Macaw.Live.Test.JsText.live())
     refute live =~ ~r/pointermove|mousemove|pointerover|mouseover/
 
     assert Regex.scan(~r/pushEvent\(([^,]+),/, live) |> Enum.map(&Enum.at(&1, 1)) == [
              "names.request",
+             "names.event",
              "names.size"
            ]
 

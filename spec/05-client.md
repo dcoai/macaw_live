@@ -145,9 +145,9 @@ mw-size from the surface hook sets each cell's measured size, recomputes its bud
 
 ## 8. What the client never does {#live-client-never}
 
-- **No hover, pointer motion or bus value reaches the server.** Only intent that changes what is asked does: an event, a size, a shortcut preference, a hook's request.
+- **No hover, pointer motion or bus value reaches the server.** Only intent that changes what is asked does: an event, a size, a shortcut preference, a hook's request, a live table's range moving (§10).
 - **No script evaluation:** nothing is evaluated from markup or data, ever ([macaw 10 §1](https://github.com/dcoai/macaw/blob/main/spec/10-web.md#web-csp)).
-- **No inline style:** values set after the first paint are set through the CSSOM by trusted code (the announcer's hidden regions, a hook's live resize), never as a `style` attribute.
+- **No inline style:** values set after the first paint are set through the CSSOM by trusted code (the announcer's hidden regions, a hook's live resize, a live table's gaps), never as a `style` attribute.
 - **Nothing from another origin:** the live module, the hooks module and every hook are served from `'self'` ([06](06-assets.md)).
 
 ```test:live-client-never-rule
@@ -234,6 +234,19 @@ a connected page renders its topic and token on each wrapper and its socketless 
 a move's frames and its markup delivered in either order draw the same bytes, equal to the value's segments and to a page with no channel; a drawing superseded before its bytes arrive is never drawn; a dropped frame is asked for by key and recovered, by a frame with the channel and by base64 without it; mw:segments for a token not current re-sends nothing and malformed asks are dropped; the live module reads frames from an ArrayBuffer, draws only complete tokens and asks through mw-request
 ```
 
+## 10. A live table's range {#live-client-range}
+
+**In `:live`, macaw's table draws a range of its rows** ([macaw 05 §6.1](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-table)): the rows its height shows and an overscan each side, from its `first` setting. The rows not drawn are counted by two empty `<tbody class="mw-gap" data-mw-gap="N" aria-hidden="true">`, before and after the rows' `<tbody>`, with no inline style, which a strict policy would refuse ([06 §4](06-assets.md#live-assets-csp)). `MacawSurface` moves the range; the server needs nothing of its own, since the range is the table's declared state, moved by its declared `range` event as its sort is.
+- **The gaps are sized through the CSSOM**, on mount and in every patch's own frame: each to `N` times the row height (the first drawn row's `offsetHeight`, else 2rem), as a block, since a row group with no rows has no height of its own. So the scrollbar spans every row, and a moved range keeps the rows on screen where they were: the gap above grows by the rows that left.
+- **A scroll is read once a frame and once more when it settles**, 100 ms after the last: every scroll on the page, captured and passive, for the tables of the surface. The first visible row is the rows above the viewport (the table's nearest scrolling ancestor, else the page's) over the row height.
+- **The range moves when the visible rows leave the inner half of the rows drawn** toward rows not drawn: the hook pushes the table's event on the event wire, `"mw-event"` with `{"instance": <cell>, "name": "range", "value": {"first": n}}`, once for each first it asks. macaw clamps the first and keeps the window whole at the end. With keyed placement ([01 §3.2](01-processes.md#live-proc-cells)) the move sends the gaps and the rows entering, never the head.
+- **The scroll position is the table's state:** a host persisting the table's state persists it, so a host persisting in the URL carries the first row shown in the address (documented in `Macaw.Live`). Print, neutral and socketless draw every row, so the hook acts only in `:live`.
+- **Gap:** the browser is untested until the example app's browser CI (§1); the tests read the live module as text and drive the range event the hook pushes.
+
+```test:live-client-range-rule
+a live table's gaps count the rows not drawn with no inline style, and the hook's range event moves the range; the surface hook sizes the gaps through the CSSOM, reads a scroll once a frame and once settled, and pushes range once a first when the rows leave the inner half
+```
+
 ## Decisions made in this file {#live-client-decisions}
 
 - **The bus and the announcer are provided by calling the client module at load,** not by a second implementation: the live module is the first caller, so it creates them and owns the one queue, and the client module's rules are the only rules.
@@ -246,4 +259,5 @@ a move's frames and its markup delivered in either order draw the same bytes, eq
 - **Live drawing segments travel as binary frames on a channel of the runtime's own, base64 only in markup** (macaw_live#20): LiveView diffs only text, and a third more bytes, an encode and a decode on every live update are waste once a socket is there. Markup keeps each segment's key and token, so the drawing's order and completeness stay LiveView's, and the frames carry only bytes.
 - **The client orders frames against diffs by the drawing token, never the server:** the two travel apart, so the hook draws a token only when its markup and every segment's bytes have arrived, drops a superseded one, and asks for a lost frame by key. The server keeps no state about the client beyond the drawing it last carried.
 - **The runtime, not the component, decides a segment's carrier:** a value hands raw segments (`segments/1`), so the component neither knows whether a socket is there nor encodes anything a frame would carry; the first drawing after a mount is always base64, so a reconnect needs no acknowledgement.
+- **A live table's range is moved by the surface's hook, not a hook of the table's own:** the table is a pure built-in with no hook of its own, its range is its declared state, and the surface's hook already sees every cell's size; a scroll reaches the server only as the range it changes, once for each first.
 - **A frame's sequence is per instance and survives a restart,** so the later of two frames of one key is known without comparing tokens, which are opaque.

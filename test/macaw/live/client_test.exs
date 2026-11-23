@@ -552,12 +552,13 @@ defmodule Macaw.Live.ClientTest do
     client = JsText.code(JsText.client())
     {:ok, hooks} = Hooks.module(Fixtures.registry())
 
-    # What the client sends: the live module pushes mw-size and the stream's ask for
-    # segments again (mw-request, spec/05 §9.4), the client module's emit and request push
-    # mw-event and mw-request, and the dialog's forms send mw-shortcut. No
-    # pointer motion and no bus value is ever pushed.
+    # What the client sends: the live module pushes mw-size, the stream's ask for segments
+    # again (mw-request, spec/05 §9.4) and a live table's range event (mw-event, §10), the
+    # client module's emit and request push mw-event and mw-request, and the dialog's forms
+    # send mw-shortcut. No pointer motion and no bus value is ever pushed.
     assert Regex.scan(~r/pushEvent\(([^,]+),/, live) |> Enum.map(&Enum.at(&1, 1)) == [
              "names.request",
+             "names.event",
              "names.size"
            ]
 
@@ -596,5 +597,89 @@ defmodule Macaw.Live.ClientTest do
 
     for url <- Regex.scan(~r/(?:src|href)="([^"]+)"/, html) |> Enum.map(&Enum.at(&1, 1)),
         do: refute(url =~ ~r{^(?:[a-z]+:)?//}i, url)
+  end
+
+  # live-client-range-rule
+  @tag verifies: ["spec/05-client.md#live-client-range-rule"]
+  test "a live table's gaps count the rows not drawn with no inline style, and the hook's range event moves the range; the surface hook sizes the gaps through the CSSOM, reads a scroll once a frame and once settled, and pushes range once a first when the rows leave the inner half",
+       context do
+    range(context)
+  end
+
+  # The rows each of a render's gaps counts, in order.
+  defp gaps(html) do
+    for [_, n] <-
+          Regex.scan(
+            ~r/<tbody class="mw-gap" data-mw-gap="(\d+)" aria-hidden="true"><\/tbody>/,
+            html
+          ),
+        do: String.to_integer(n)
+  end
+
+  defp range(context) do
+    s = "scroll#{System.unique_integer([:positive])}"
+    mounts = [{{:big_table, s}, [ceiling: 5_000, row_height: 640, debounce: 0]}]
+    {:ok, view, _html} = visit(context, mounts)
+    settle(view)
+    instance = "#{s}-table"
+    held = fn -> page(view).surfaces[s].cells["table"].placed.range end
+
+    # The markup the hook reads: two gaps counting the rows before and after the range,
+    # sized by nothing in markup.
+    {from, count, total} = held.()
+    html = render(view)
+    assert gaps(html) == [from, total - from - count]
+    refute html =~ ~r/\sstyle=/
+
+    # The hook's push as it builds it, past the rows drawn: the range moves to hold the
+    # first row asked, and the gaps count the rest.
+    first = from + count
+
+    mw =
+      JSON.encode!(%{"instance" => instance, "name" => "range", "value" => %{"first" => first}})
+
+    render_hook(view, "mw-event", %{"mw" => mw})
+    settle(view)
+    {moved, drawn, ^total} = held.()
+    assert moved > from and moved <= first and first < moved + drawn
+    assert gaps(render(view)) == [moved, total - moved - drawn]
+
+    # The hook (spec/05 §10), read as text where no browser runs (§1's gap).
+    live = JsText.code(JsText.live())
+    assert live =~ ~s|const GAP = "tbody.mw-gap[data-mw-gap]";|
+    assert live =~ ~s|const RANGE = "range";|
+    assert live =~ "const SETTLE_MS = 100;"
+    # Sized through the CSSOM, never a style attribute, at the first drawn row's height.
+    assert live =~ "const px = `${gapRows(gap) * height}px`;"
+    assert live =~ ~r/gap\.style\.display = "block";\s*gap\.style\.height = px;/
+    assert live =~ "const h = tr === null ? 0 : tr.offsetHeight;"
+    assert live =~ "return h > 0 ? h : 2 * (rootFont() || 16);"
+    # Every scroll, read once a frame and once settled.
+    assert live =~
+             ~s|document.addEventListener("scroll", this.onScroll, { capture: true, passive: true });|
+
+    assert live =~
+             ~r/this\.frame = requestAnimationFrame\(\(\) => \{\s*this\.frame = null;\s*this\.ranged\(\);/
+
+    assert live =~
+             ~r/this\.settle = setTimeout\(\(\) => \{\s*this\.settle = null;\s*this\.ranged\(\);\s*\}, SETTLE_MS\);/
+
+    # The first visible row from the rows above the viewport, and the inner half.
+    assert live =~ "Math.floor(offset / height)"
+    assert live =~ "const quarter = Math.floor(count / 4);"
+
+    assert live =~
+             "(from > 0 && first < from + quarter) || (from + count < total && first + visible > from + count - quarter)"
+
+    # The table's own event, once a first, from its cell's instance.
+    assert live =~ ~s|const cell = table.closest(".mw-cell[id]");|
+    assert live =~ "this.asked.get(live.instance) === first"
+    assert live =~ "JSON.stringify({ instance: live.instance, name: RANGE, value: { first } })"
+    assert live =~ "this.pushEvent(names.event, { mw });"
+    # Sized again in every patch's frame; let go of on destroy.
+    assert live =~ ~r/updated\(\) \{\s*this\.observe\(\);\s*this\.ranged\(\);/
+    assert live =~ ~s|document.removeEventListener("scroll", this.onScroll, { capture: true });|
+    assert live =~ "if (this.frame !== null) cancelAnimationFrame(this.frame);"
+    assert live =~ "if (this.settle !== null) clearTimeout(this.settle);"
   end
 end

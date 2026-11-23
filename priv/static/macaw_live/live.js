@@ -106,6 +106,74 @@ function moved(last, entry) {
   return Math.abs(last[0] - entry[0]) >= 1 || Math.abs(last[1] - entry[1]) >= 1 || last[2] !== entry[2];
 }
 
+// A live table's range (spec/05 §10): macaw's table draws a range of its rows in :live,
+// the rows not drawn counted by an empty <tbody class="mw-gap" data-mw-gap="N"> before
+// and after them, with no inline style. The surface sizes each gap to N rows through the
+// CSSOM, so the scrollbar spans every row, and moves the range with the table's own range
+// event once the visible rows leave the inner half of the rows drawn.
+const GAP = "tbody.mw-gap[data-mw-gap]";
+const RANGE = "range";
+const SETTLE_MS = 100;
+
+// The rows a gap stands for.
+function gapRows(gap) {
+  const n = parseInt(gap.getAttribute("data-mw-gap"), 10);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+// The live tables of a surface: each table with its two gaps, the rows' <tbody> between
+// them, and its cell's instance.
+function liveTables(root) {
+  const found = [];
+  for (const table of root.querySelectorAll("table")) {
+    const gaps = table.querySelectorAll(GAP);
+    const cell = table.closest(".mw-cell[id]");
+    if (gaps.length !== 2 || cell === null) continue;
+    found.push({ before: gaps[0], rows: gaps[0].nextElementSibling, after: gaps[1], instance: cell.id });
+  }
+  return found;
+}
+
+// A row's height: the first drawn row's, else 2rem.
+function rowHeight(live) {
+  const tr = live.rows === null ? null : live.rows.querySelector("tr");
+  const h = tr === null ? 0 : tr.offsetHeight;
+  return h > 0 ? h : 2 * (rootFont() || 16);
+}
+
+// Each gap sized to its rows. A row group of no rows has no height of its own, so the gap
+// is a block, which the table wraps in an anonymous row of its own.
+function sizeGaps(live, height) {
+  for (const gap of [live.before, live.after]) {
+    const px = `${gapRows(gap) * height}px`;
+    if (gap.style.height === px) continue;
+    gap.style.display = "block";
+    gap.style.height = px;
+  }
+}
+
+// The first row at the top of the viewport, `offset` the pixels of rows above it.
+function firstVisible(offset, height, total) {
+  return Math.min(Math.max(0, Math.floor(offset / height)), Math.max(0, total - 1));
+}
+
+// Whether the visible rows have left the inner half of the rows drawn, toward rows not drawn.
+function leftInner(first, visible, from, count, total) {
+  const quarter = Math.floor(count / 4);
+  return (from > 0 && first < from + quarter) || (from + count < total && first + visible > from + count - quarter);
+}
+
+// The viewport a table scrolls in: its nearest ancestor that scrolls, else the page's.
+function viewport(el) {
+  for (let p = el.parentElement; p !== null; p = p.parentElement) {
+    const y = window.getComputedStyle(p).overflowY;
+    if ((y === "auto" || y === "scroll") && p.scrollHeight > p.clientHeight) {
+      return { top: p.getBoundingClientRect().top, height: p.clientHeight };
+    }
+  }
+  return { top: 0, height: window.innerHeight };
+}
+
 // The binary stream (spec/05 §9): a contained value's drawing segments, their bytes carried
 // by binary frames on the page's channel or as base64 in markup, and their keys and tokens
 // always in markup. A drawing is handed to its component's hook, as macaw:stream on the
@@ -331,11 +399,55 @@ const MacawSurface = {
     this.onSize = (event) => this.report(event);
     this.el.addEventListener(SIZE_EVENT, this.onSize);
     this.observe();
+
+    // A live table's range (spec/05 §10): every scroll on the page, read once a frame and
+    // once more when it settles.
+    this.asked = new Map();
+    this.frame = null;
+    this.settle = null;
+    this.onScroll = () => this.scrolled();
+    document.addEventListener("scroll", this.onScroll, { capture: true, passive: true });
+    this.ranged();
   },
 
-  // A patch may add cells: each new one is observed.
+  // A patch may add cells: each new one is observed. A moved range is sized again in the
+  // patch's own frame, so the rows on screen stay put.
   updated() {
     this.observe();
+    this.ranged();
+  },
+
+  scrolled() {
+    if (this.frame === null) {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = null;
+        this.ranged();
+      });
+    }
+    if (this.settle !== null) clearTimeout(this.settle);
+    this.settle = setTimeout(() => {
+      this.settle = null;
+      this.ranged();
+    }, SETTLE_MS);
+  },
+
+  // Each live table's gaps sized, and its range moved where the visible rows have left the
+  // drawn rows' inner half: the table's range event, value {first}, once per first asked.
+  ranged() {
+    for (const live of liveTables(this.el)) {
+      const height = rowHeight(live);
+      sizeGaps(live, height);
+      const from = gapRows(live.before);
+      const count = live.rows === null ? 0 : live.rows.children.length;
+      const total = from + count + gapRows(live.after);
+      const view = viewport(live.before);
+      const first = firstVisible(view.top - live.before.getBoundingClientRect().top, height, total);
+      const visible = Math.ceil(view.height / height);
+      if (!leftInner(first, visible, from, count, total) || this.asked.get(live.instance) === first) continue;
+      this.asked.set(live.instance, first);
+      const mw = JSON.stringify({ instance: live.instance, name: RANGE, value: { first } });
+      this.pushEvent(names.event, { mw });
+    }
   },
 
   observe() {
@@ -408,6 +520,9 @@ const MacawSurface = {
     this.el.removeEventListener(SIZE_EVENT, this.onSize);
     if (this.observer !== null) this.observer.disconnect();
     if (this.timer !== null) clearTimeout(this.timer);
+    document.removeEventListener("scroll", this.onScroll, { capture: true });
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    if (this.settle !== null) clearTimeout(this.settle);
     if (this.streams !== null) this.streams.disconnect();
     leaveStream(this);
   }
