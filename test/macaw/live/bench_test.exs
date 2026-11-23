@@ -32,13 +32,44 @@ defmodule Macaw.Live.BenchTest do
     harness()
   end
 
+  # Each scenario run and reported in a test of its own, below, so ExUnit runs them at
+  # once and each bears its own scenario's work alone. One test running all twelve, one
+  # after another, was a serial chain of 7.5 s and 250,000,000 reductions alone (the §5
+  # boundary's 50,000-item grid 4.6 s of it), which a loaded host stretched past ExUnit's
+  # 60 s in 46 of 54 stressed runs (macaw_live#109). The claim's test above shows each
+  # scenario has its test here; these carry no tag of their own, since a generated name is
+  # one id to the spec's scan.
+  for scenario <- Bench.scenarios() do
+    @scenario scenario
+    test "the bench task runs #{scenario.name()} and reports reductions, milliseconds, bytes and flat sizes for it" do
+      reported(@scenario)
+    end
+  end
+
+  # One scenario run by the harness and its report read.
+  defp reported(scenario) do
+    [result] = Bench.run([scenario], runs: 1)
+    assert result.name == scenario.name()
+    assert Enum.sort(Map.keys(result.ms)) == [:max, :median, :min]
+    assert result.reductions != %{} or result.flat != %{}
+
+    if result.name =~ ~r/§2|§6/,
+      do: assert(Map.has_key?(result.reductions, :page) and result.bytes.max > 0)
+
+    if result.name =~ ~r/§(1|4) / do
+      assert Map.keys(result.reductions) |> Enum.sort() == [:cell, :manager, :page, :turn]
+      assert result.bytes.max > 0 and Map.has_key?(result.flat, :value)
+    end
+
+    assert Bench.format([result]) =~ result.name
+  end
+
   defp harness do
     # The scenarios of spec/07 §1, §2, §4, §5, §6, §7, §10, §11 and §12, each reporting what its section
-    # bounds.
+    # bounds, each run by a test of its own (`reported/1`).
     scenarios = Bench.scenarios()
     assert length(scenarios) == 12
-    results = Bench.run(scenarios, runs: 1)
-    names = Enum.map(results, & &1.name)
+    names = Enum.map(scenarios, & &1.name())
 
     for section <- [
           "07 §1",
@@ -53,25 +84,10 @@ defmodule Macaw.Live.BenchTest do
         ],
         do: assert(Enum.any?(names, &(&1 =~ section)))
 
-    for result <- results do
-      assert Enum.sort(Map.keys(result.ms)) == [:max, :median, :min]
-      assert result.reductions != %{} or result.flat != %{}
-    end
+    tests = for {name, _arity} <- __MODULE__.__info__(:functions), do: Atom.to_string(name)
 
-    moves = Enum.filter(results, &(&1.name =~ ~r/§(1|4) /))
-
-    for result <- results,
-        result.name =~ ~r/§2|§6/,
-        do: assert(Map.has_key?(result.reductions, :page) and result.bytes.max > 0)
-
-    assert Enum.all?(
-             moves,
-             &(Map.keys(&1.reductions) |> Enum.sort() == [:cell, :manager, :page, :turn])
-           )
-
-    assert Enum.all?(moves, &(&1.bytes.max > 0 and Map.has_key?(&1.flat, :value)))
-    report = Bench.format(results)
-    for name <- names, do: assert(report =~ name)
+    for name <- names,
+        do: assert(Enum.any?(tests, &(&1 =~ "the bench task runs #{name} and reports")))
 
     # The bounds are pinned in reductions, bytes and words: no test of spec/07 reads a
     # millisecond.
