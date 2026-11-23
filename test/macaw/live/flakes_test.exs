@@ -260,6 +260,20 @@ defmodule Macaw.Live.FlakesTest do
     :ok = :sys.resume(partition, :infinity)
   end
 
+  # The proof's liveness bound of spec/01 §3.3: it times a render blocked, never its code
+  # loading (the render test's keyed fixture drawn hung, under load, macaw_live#116).
+  # live-proc-proof-loaded
+  @tag verifies: ["spec/01-processes.md#live-proc-proof-loaded"]
+  test "a supervisor loads its node's application code before it starts, so no proof's first call of a module waits on the code server past its liveness bound" do
+    module = Macaw.Live.Test.Unloaded
+    true = :code.delete(module)
+    _purged = :code.purge(module)
+    refute :erlang.module_loaded(module)
+
+    start_live_with([])
+    assert :erlang.module_loaded(module)
+  end
+
   # The process rule of spec/02 §1: the first batch is the page's to send.
   @tag verifies: ["spec/02-contained-cells.md#live-cells-process"]
   test "a started cell does nothing until its page sends its first batch, so its page monitors it before any work that could stop it (the stream test's malformed segments, under load)",

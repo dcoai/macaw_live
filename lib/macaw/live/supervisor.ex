@@ -32,6 +32,12 @@ defmodule Macaw.Live.Supervisor do
       `<name>.ProxyCache` (spec/06 §1.5);
     * the render memo's process, when the memo needs one, the same way, as
       `<name>.Renders` (spec/01 §3.4).
+
+  **It loads the node's application code before it starts them** (spec/01 §3.3), as a
+  release in embedded mode has it loaded: a proof's liveness bound times a render blocked,
+  and a render's first call of a module not yet loaded waits on the node's one code server,
+  which a loaded host can keep past `render_timeout:`, the cell then drawn crashed `:hung`
+  (macaw_live#116). For a release this checks each module and loads none.
   """
 
   use Supervisor
@@ -144,6 +150,7 @@ defmodule Macaw.Live.Supervisor do
   @impl true
   def init(opts) do
     name = Keyword.fetch!(opts, :name)
+    :ok = loaded()
 
     children =
       [
@@ -173,6 +180,19 @@ defmodule Macaw.Live.Supervisor do
         store(name, :proxy_cache, opts[:proxy_cache]) ++ store(name, :renders, opts[:renders])
 
     Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  # Every module of the node's loaded applications loaded, before anything is proved
+  # (spec/01 §3.3). A module that can't load is left as it is: its first call fails as it
+  # would have, and nothing waits on it.
+  defp loaded do
+    modules =
+      for {app, _description, _version} <- Application.loaded_applications(),
+          module <- Application.spec(app, :modules) || [],
+          do: module
+
+    _loaded = :code.ensure_modules_loaded(modules)
+    :ok
   end
 
   # The asset store's, the proxy cache's or the render memo's process, when its module has one to start,

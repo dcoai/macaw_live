@@ -186,6 +186,7 @@ a keyed render is placed by key: one changed row of the 1,000-row table sends th
 - **A pure cell** is proved by `Macaw.Live.Proof.pure/4`: `Macaw.Data.Bounded.run/2` of `render/3`, under `render_timeout:` and `render_reductions:`, the process's heap limited as a contained cell's is ([02 §6](02-contained-cells.md#live-cells-heap)). Several affected pure cells are proved concurrently. Its answer is what it rendered, never the assigns, which the page holds. The page's assigns hand each slot its read ([03 §2.2](03-live-data.md#live-data-hold)): the proof resolves them from their managers' tables in its own process (`Macaw.Live.Proof.resolved/1`), so the rows it renders end with it; a slot whose window is no longer held is left out and the cell drawn `loading`.
 - **A contained cell** is proved in its own process after each batch ([02 §4](02-contained-cells.md#live-cells-proof)), and its component renders the proved value with change tracking (§3.2). Before the socket connects, where no cell process exists, `Macaw.Live.Proof.contained/4` runs the value's whole path (`init/2`, every delivery in slot order, every bound value in name order, then `size/2`, as `render/3` builds it) and the proof in one bounded process, and answers the value with what it rendered, which the page places.
 - **What a failed proof answers:** `{:crashed, reason}`, `reason` one of `{:raised, module}` (the exception's module, never its message, which may hold data), `:killed` (its heap limit), `:hung` and `{:reductions, spent}`. The cell is drawn `crashed` (§3.2) and the reason is in `info/1` (§6).
+- **The liveness bound times a render blocked, never its code loading.** A render's first call of a module not yet loaded waits on the node's one code server, which a loaded host can keep past `render_timeout:`, and the cell would be drawn crashed `:hung`, a crash its same assigns keep. So the supervisor loads the node's application code before it starts its children (§1), as a release in embedded mode has it loaded.
 - **A pure cell is tried again on its next change**, never on a timer: its render is a function of its assigns, so the same assigns would fail the same way. A contained cell is restarted with its backoff ([02 §5](02-contained-cells.md#live-cells-restart)).
 
 ```elixir
@@ -198,6 +199,10 @@ a keyed render is placed by key: one changed row of the 1,000-row table sends th
 
 ```test:live-proc-proof-rule
 a pure component raising in render, looping and growing its heap is drawn crashed with its reason, the page process alive and every other cell drawn; the reason names the exception's module and no message; the same assigns are not tried again, and the next change of the cell's inputs is; a component that renders is drawn from exactly the proved assigns
+```
+
+```test:live-proc-proof-loaded
+a supervisor loads its node's application code before it starts, so no proof's first call of a module waits on the code server past its liveness bound
 ```
 
 ```test:live-proc-proof-placed
