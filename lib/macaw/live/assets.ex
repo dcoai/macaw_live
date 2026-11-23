@@ -310,15 +310,16 @@ defmodule Macaw.Live.Assets do
 
   @doc false
   # Every stylesheet a validated surface's page needs registered, before its first render
-  # (spec/06 §2.1, §2.3): its layout's (`Macaw.Surface.stylesheet/1`), its theme's
-  # (`Macaw.Layers.Theme.Sheet.rule/1`) and, per cell in reading order, its component's
-  # static sheet (a module's `stylesheet/0`, as macaw's built-ins ship theirs) and its
-  # declared generated sheets: `{:ok, sheets}`, or the store's or the theme's faults.
-  @spec register(atom(), Macaw.Surface.Validated.t(), keyword()) ::
+  # (spec/06 §2.1, §2.3): its layout's (`Macaw.Surface.stylesheet/1`), its theme's, the one
+  # `state` applies (`Macaw.Surface.theme/2`: the viewer's `theme` preference, else the
+  # env's `theme:`, else the default, spec/06 §2.4), and, per cell in reading order, its
+  # component's static sheet (a module's `stylesheet/0`, as macaw's built-ins ship theirs)
+  # and its declared generated sheets: `{:ok, sheets}`, or the store's or the theme's
+  # faults.
+  @spec register(atom(), Macaw.Surface.Validated.t(), keyword(), Macaw.State.t()) ::
           {:ok, sheets()} | {:error, [Fault.t(), ...]}
-  def register(live, validated, env) do
+  def register(live, validated, env, state) do
     {_path, layout} = Macaw.Surface.stylesheet(validated)
-    theme = env[:theme] || Macaw.Layers.Theme.default()
 
     cells =
       for name <- validated.order,
@@ -334,7 +335,8 @@ defmodule Macaw.Live.Assets do
           uniq: true,
           do: {module.__component__().name, route}
 
-    with {:ok, theme} <- theme_sheet(theme),
+    with {:ok, %{stylesheet: {_path, theme}}} <-
+           Macaw.Surface.theme(validated, Keyword.take(env, [:theme]) ++ [state: state]),
          {:ok, [layout, theme | cells]} <- put_all(live, [layout, theme | cells]),
          :ok <- put_routes(live, routes) do
       {:ok, %{layout: layout, theme: theme, cells: Enum.uniq(cells)}}
@@ -348,13 +350,6 @@ defmodule Macaw.Live.Assets do
         {:error, faults} -> {:halt, {:error, faults}}
       end
     end)
-  end
-
-  defp theme_sheet(theme) do
-    case Macaw.Layers.Theme.Sheet.rule(theme) do
-      {:ok, css} -> {:ok, css}
-      {:error, faults} -> {:error, for({path, reason} <- faults, do: {[:theme | path], reason})}
-    end
   end
 
   defp static(module) do

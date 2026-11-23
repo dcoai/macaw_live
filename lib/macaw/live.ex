@@ -138,7 +138,7 @@ defmodule Macaw.Live do
   defp built(socket, page, %{name: name, validated: validated, env: env} = held, opts) do
     %{state: state, shared: shared} = held
 
-    with {:ok, sheets} <- Macaw.Live.Assets.register(env[:live], validated, env),
+    with {:ok, sheets} <- Macaw.Live.Assets.register(env[:live], validated, env, state),
          {:ok, shortcuts} <-
            shortcuts(
              page.shortcuts,
@@ -718,6 +718,7 @@ defmodule Macaw.Live do
   @doc """
   The runtime's present state (spec/01 §6): per surface its state values, whether it is
   shown (a closed pane isn't, spec/01 §8), its last navigation step's faults (spec/01 §9),
+  its last theme relink's faults (`theme`, spec/06 §2.4),
   and per cell its drawn state, crash reason, process, restarts and last sequence; the
   readers' statuses by source and reader (`sources`); the turns' state; the edges'
   sequences, and the values a mirror dropped (spec/04 §1); `budget`, the visit's event

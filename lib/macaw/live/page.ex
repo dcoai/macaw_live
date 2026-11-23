@@ -32,6 +32,7 @@ defmodule Macaw.Live.Page do
   | `shortcuts` | the shortcuts each mounted instance declares, the page's registry built from them and the viewer's `shortcuts` preference (spec/05 §6) |
   | `stream` | a connected page's binary stream: its topic and token, and the joined channel's pid and monitor, or nil before it connects (spec/05 §9) |
   | `navigation` | by surface, the faults of the last navigation step of one of its cells that its behavior or `Macaw.Page.steps/2` refused, gone once one succeeds (spec/01 §9) |
+  | `themes` | by surface, the faults of the last relink of its theme sheet after its `theme` changed, gone once one succeeds (spec/06 §2.4) |
   | `budget` | its visit's event budget, a `Macaw.Live.Visit.Budget` built from its `event_budget:` at its first client event; `nil` before it or for `:unlimited` (spec/01 §5.1) |
 
   **It holds no copy of a value another place holds:** a state's values are its
@@ -73,6 +74,7 @@ defmodule Macaw.Live.Page do
             shortcuts: %{declared: %{}, registry: nil, preference: %{}},
             stream: nil,
             navigation: %{},
+            themes: %{},
             budget: nil
 
   @typedoc """
@@ -160,6 +162,7 @@ defmodule Macaw.Live.Page do
             }
             | nil,
           navigation: %{String.t() => [Macaw.Layers.Fault.t(), ...]},
+          themes: %{String.t() => [Macaw.Layers.Fault.t(), ...]},
           budget: Macaw.Live.Visit.Budget.t() | nil
         }
 
@@ -643,6 +646,7 @@ defmodule Macaw.Live.Page do
              state: Macaw.State.values(surface.state),
              shown: not Map.get(surface, :closed, false),
              navigation: Map.get(page.navigation, name, []),
+             theme: Map.get(page.themes, name, []),
              cells:
                Map.new(surface.cells, fn {cell, held} ->
                  {cell,

@@ -72,6 +72,39 @@ defmodule Macaw.Live.Test.Paned do
     )
   end
 
+  # A theme switch beside tabs over the overview and logs panes (spec/06 §2.4): the
+  # viewer's theme reaches the panes the container shows, at the `:themed` page.
+  def themed_home do
+    Surface.build!("themed_home",
+      cells: [
+        {"macaw.theme_switch",
+         name: "theme",
+         kind: :control,
+         actions: [%{on: "theme", set: "theme", value: {:event, :value}}]},
+        {"macaw.tabs",
+         name: "views",
+         settings: %{"label" => "Views"},
+         panes: [
+           %{name: "overview", label: "Overview", surface: "overview_pane"},
+           %{name: "logs", label: "Logs", surface: "logs_pane"}
+         ]}
+      ]
+    )
+  end
+
+  # The pages' registry with the theme `house_blend` of its own (macaw spec/12 §1.1).
+  def themed_registry,
+    do:
+      Macaw.Registry.new!(
+        [
+          Macaw.Builtin,
+          Macaw.Live.Test.Package,
+          Macaw.Live.Test.ContainedPackage,
+          Macaw.Live.Test.SitePackage
+        ],
+        themes: [Macaw.Layers.Theme.new!(name: :house_blend)]
+      )
+
   def side_note,
     do:
       Surface.build!("side_note",
@@ -157,6 +190,8 @@ defmodule Macaw.Live.Test.Paned do
         "service" => %{type: :text}
       })
 
+  def page(:themed), do: page("themed", "/themed", ["themed_home"], %{})
+
   def page({:sharing, n}),
     do: page("sharing", "/sharing", Enum.map(1..n, &"share_#{&1}"), %{})
 
@@ -206,6 +241,9 @@ defmodule Macaw.Live.Test.Paned do
         {:sharing, n} ->
           Map.merge(surfaces(scope), Map.new(sharing(n), &{&1.name, &1}))
 
+        :themed ->
+          Map.put(surfaces(scope), "themed_home", themed_home())
+
         _key ->
           Map.merge(surfaces(scope), Map.new(extra, &{&1.name, &1}))
       end
@@ -214,7 +252,8 @@ defmodule Macaw.Live.Test.Paned do
       [
         live: live,
         sources: Macaw.Live.Test.Fixtures.sources(),
-        registry: Macaw.Live.Test.Regions.registry(),
+        registry:
+          if(key == :themed, do: themed_registry(), else: Macaw.Live.Test.Regions.registry()),
         ceiling: 1_000,
         surfaces: surfaces,
         pages: pages(targets, extra, scope)

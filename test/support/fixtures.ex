@@ -12,16 +12,21 @@ defmodule Macaw.Live.Test.Fixtures do
 
   def now, do: @now
 
-  def registry,
-    do:
-      Macaw.Registry.new!([
-        Macaw.Builtin,
-        Macaw.Live.Test.Package,
-        Macaw.Live.Test.ContainedPackage,
-        Macaw.Live.Test.GridPackage,
-        Macaw.Live.Test.HookedPackage,
-        Macaw.Live.Test.AssetsPackage
-      ])
+  @packages [
+    Macaw.Builtin,
+    Macaw.Live.Test.Package,
+    Macaw.Live.Test.ContainedPackage,
+    Macaw.Live.Test.GridPackage,
+    Macaw.Live.Test.HookedPackage,
+    Macaw.Live.Test.AssetsPackage
+  ]
+
+  def registry, do: Macaw.Registry.new!(@packages)
+
+  # The registry with a theme of its own, `house_blend`, which a viewer's `theme`
+  # preference names (macaw spec/03 §1.7.3).
+  def themed_registry,
+    do: Macaw.Registry.new!(@packages, themes: [Macaw.Layers.Theme.new!(name: :house_blend)])
 
   # The fixtures' sources with the reference grid's board of `n` items (spec/07 §1).
   def board_sources(n, changes \\ %{}, opts \\ []),
@@ -293,6 +298,25 @@ defmodule Macaw.Live.Test.Fixtures do
 
   # `:legal` without the four states no picker writes.
   def surface(:legal_alone, name), do: legal(name, false)
+
+  # A theme switch (macaw spec/05 §6.7) writing the viewer's `theme` preference, beside a
+  # label whose `pick` writes `mood`, a state no cell reads, mounted with `themed: true`,
+  # on `themed_registry/0`.
+  def surface(:themed, name) do
+    Surface.build!(name,
+      state: %{"mood" => %{type: :text}},
+      cells: [
+        {"macaw.theme_switch",
+         name: "theme",
+         kind: :control,
+         actions: [%{on: "theme", set: "theme", value: {:event, :value}}]},
+        {"test.label",
+         name: "note",
+         settings: %{"label" => "themed"},
+         actions: [%{on: "pick", set: "mood", value: {:event, [:value, "v"]}}]}
+      ]
+    )
+  end
 
   # The declared view controls (macaw spec/05 §6.7) offering states from the data: a
   # filter of `host`, from the services' hosts (a fetch), one of `kind`, from the hosts
@@ -573,6 +597,12 @@ defmodule Macaw.Live.Test.Fixtures do
         Keyword.drop(overrides, [:board, :answers, :rows, :window | @source_options])
       )
       |> persistence()
+
+    # The themed registry is built here: a session's cookie can't carry a registry.
+    env =
+      if env[:themed],
+        do: env |> Keyword.delete(:themed) |> Keyword.put(:registry, themed_registry()),
+        else: env
 
     # An engine is built here: a session carries the overrides as data.
     env = if env[:derived] == :engine, do: Keyword.put(env, :derived, engine()), else: env

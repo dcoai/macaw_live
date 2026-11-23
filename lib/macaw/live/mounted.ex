@@ -7,7 +7,8 @@ defmodule Macaw.Live.Mounted do
   chrome (`Macaw.Surface.chrome/2`) and its cells in reading order, each
   `%{instance:, classes:, init:}`, `init` the cell's first proved render (its module, kind,
   assigns, sequence and drawn outcome). It changes only when a surface is mounted,
-  remounted or unmounted; every later change reaches a cell's component directly
+  remounted or unmounted, and a surface's chrome when the viewer's theme changes its
+  `mw-theme-<name>` class (spec/06 §2.4); every later change reaches a cell's component directly
   (`Phoenix.LiveView.send_update/3`), so an event never re-renders the surface's chrome or
   touches a cell it doesn't affect.
 
@@ -18,7 +19,8 @@ defmodule Macaw.Live.Mounted do
 
   `sheets` is each mounted surface's registered stylesheets in mount order,
   `{name, %{layout:, theme:, cells:}}`, each a path, which `Macaw.Live.stylesheets/1` links
-  (spec/06 §2.3). It changes only when a surface is mounted or unmounted.
+  (spec/06 §2.3). It changes only when a surface is mounted or unmounted, and a surface's
+  `theme` path when the viewer's theme changes (spec/06 §2.4).
 
   `stream` is a connected page's binary stream as each surface's wrapper names it,
   `%{topic:, token:}` (`Macaw.Live.Stream`, spec/05 §9.3), or nil before the socket

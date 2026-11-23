@@ -121,6 +121,13 @@ defmodule Macaw.Live.Pulse do
     socket = socket |> Page.put(page) |> Macaw.Live.Page.Panes.reconcile(surface, affected.render)
     fetching = affected.fetch |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
 
+    # The viewer's theme changed: its sheet relinked and the surface's chrome at its class
+    # (spec/06 §2.4), beside the cells its context renders again.
+    socket =
+      if "theme" in changed,
+        do: Macaw.Live.Page.Theme.changed(socket, surface, now),
+        else: socket
+
     socket
     |> Page.rendered(surface, affected.render -- fetching, %{}, legal)
     |> ask(surface, fetching)

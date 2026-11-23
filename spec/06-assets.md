@@ -133,10 +133,32 @@ a mounted cell's generated stylesheet is registered before its render and served
 
 ### 2.3 Linking {#live-assets-links}
 
-`<Macaw.Live.stylesheets macaw={@macaw} />`, which the host places once in its layout, renders one `<link rel="stylesheet" href="…">` per stylesheet the page needs, each once, in this order: `macaw_component`'s drawn-state notices (`Drawn.stylesheet_url/0`), each mounted surface's layout stylesheet (`Macaw.Surface.stylesheet/1`, registered as a generated sheet), the theme's, then every generated stylesheet of every mounted cell in reading order. It changes only when a surface is mounted or unmounted, since declarations are fixed at validation ([macaw_component 01 §1.1](https://github.com/dcoai/macaw_component/blob/main/spec/01-contract.md#components-parameters)). Outside the surfaces' markup, it leaves their first render equal to `render/3`'s ([00 §2](00-overview.md#live-overview-socketless)).
+`<Macaw.Live.stylesheets macaw={@macaw} />`, which the host places once in its layout, renders one `<link rel="stylesheet" href="…">` per stylesheet the page needs, each once, in this order: `macaw_component`'s drawn-state notices (`Drawn.stylesheet_url/0`), each mounted surface's layout stylesheet (`Macaw.Surface.stylesheet/1`, registered as a generated sheet), the theme's, then every generated stylesheet of every mounted cell in reading order. It changes only when a surface is mounted or unmounted, since declarations are fixed at validation, and when the viewer's theme changes (§2.4) ([macaw_component 01 §1.1](https://github.com/dcoai/macaw_component/blob/main/spec/01-contract.md#components-parameters)). Outside the surfaces' markup, it leaves their first render equal to `render/3`'s ([00 §2](00-overview.md#live-overview-socketless)).
 
 ```test:live-assets-links-rule
 the stylesheets component links the drawn-state sheet, each surface's layout sheet, the theme's and each cell's generated sheets once each in the stated order, and is unchanged by events
+```
+
+### 2.4 The viewer's theme {#live-assets-theme}
+
+**The theme's sheet follows the viewer's theme, live, with no reload** (macaw#446 need 3, macaw#450). macaw applies the viewer's `theme` preference in render ([macaw 03 §1.7.3](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-preferences)): every cell's context carries the chosen theme, the surface's `div` carries its class, `mw-theme-<name>`, and `Macaw.Surface.theme/2` answers the theme's sheet at its content address. So the page links the sheet of the theme a render applies:
+
+- **At mount,** the theme the surface's state applies (`Macaw.Surface.theme/2` with its state), so a theme already chosen, as a URL restores it, is linked by the first render. With no theme chosen it is the env's `theme:`, else `Macaw.Layers.Theme.default/0`: the sheet a mount always linked.
+- **On a change of `theme`,** at the pulse it runs ([01 §5](01-processes.md#live-proc-events) step 6, [03 §3](03-live-data.md#live-data-pulses)), whatever wrote it, an event, a restore or an edge: the new theme's sheet is registered in the asset store (§2.1), the surface's theme path in `@macaw`'s `sheets` replaced by it in place, and its chrome (`Macaw.Surface.chrome/2`) put in `@macaw`'s `surfaces` at its class, so `<Macaw.Live.stylesheets>` and the surface's `div` follow it. The cells render again in its context, as a preference reaches every cell (macaw 03 §1.7.3). `@macaw` is assigned again only when the sheet or the chrome moved.
+- **A pane follows it too** ([01 §8](01-processes.md#live-proc-page)). The theme is a preference, held at `:viewer` or `:session` scope, so a change reaches every surface of the page on one edge ([04 §5](04-cross-process.md#live-edges-scopes)), which puts each surface's new state before it runs any surface's pulse. The container's cell renders again in the new theme's context, and its update carries each pane it shows as an entry whose chrome (`Macaw.Surface.chrome/2`) is built at the pane's new state, so the pane's `div` takes the class in the same turn. A pane opened later is built at the state it holds. Each pane's theme sheet is relinked like a mounted surface's.
+- **Unset, the markup is byte-identical:** an event that writes no theme assigns nothing, and the links and the surface's markup are what the mount rendered.
+- **A theme the registry doesn't hold** is macaw's fault, `{[:state, "theme"], {:unknown_theme, name}}`, and its fallback: the default sheet and no class. The page links the fallback and reports the fault in `Macaw.Live.info/1`'s surface entry, `theme`, as it reports a refused relink (a sheet the store refuses, which leaves the links as they were); `[]` once a theme is applied whole.
+
+```test:live-assets-theme-rule
+a live theme write links the chosen theme's sheet in place of the default's and puts its class on the surface, with no reload, the sheet served from 'self'; unset, the links and the surface's markup are byte-identical across an event and @macaw is not assigned again
+```
+
+```test:live-assets-theme-panes
+on a page, a live theme write puts its class on the surface that wrote it and on the pane its container shows, in the same turn; a pane shown after it opens at the theme
+```
+
+```test:live-assets-theme-unknown
+a theme the registry doesn't hold keeps the default sheet and no class, macaw's unknown_theme fault reported in info/1; choosing a theme it holds then clears it
 ```
 
 ## 3. Static files {#live-assets-static}
