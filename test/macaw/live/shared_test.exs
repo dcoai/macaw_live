@@ -66,10 +66,10 @@ defmodule Macaw.Live.SharedTest do
 
     # No viewer applies a :shared write itself: with the owner held, the writer's own
     # state is unchanged; its other write is its own at once.
-    :sys.suspend(pid)
+    :sys.suspend(pid, :infinity)
     pick(a, s, "x", "from a")
     assert values(a, s)["pick"] == "none" and values(a, s)["note"] == "from a"
-    :sys.resume(pid)
+    :sys.resume(pid, :infinity)
     until(fn -> values(a, s)["pick"] == "x" and values(b, s)["pick"] == "x" end)
 
     # Events from both, applied in the owner's arrival order; after each publication every

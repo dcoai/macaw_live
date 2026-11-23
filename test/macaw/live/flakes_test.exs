@@ -242,13 +242,13 @@ defmodule Macaw.Live.FlakesTest do
     # The registry's process the holder is linked to by registering, its only link, held
     # so it can't drop the ended holder's entry, as on a loaded host it hasn't yet.
     {:links, [partition]} = Process.info(holder, :links)
-    :ok = :sys.suspend(partition)
-    on_exit(fn -> :sys.resume(partition) end)
+    :ok = :sys.suspend(partition, :infinity)
+    on_exit(fn -> :sys.resume(partition, :infinity) end)
     send(holder, :stop)
     assert :normal = receive(do: ({:DOWN, ^ref, :process, ^holder, reason} -> reason))
     assert [{^holder, _}] = Registry.lookup(Reports.registry(), instance)
     assert Reports.wait(instance, :delivery) == :ok
-    :ok = :sys.resume(partition)
+    :ok = :sys.resume(partition, :infinity)
   end
 
   # The process rule of spec/02 §1: the first batch is the page's to send.
@@ -287,7 +287,7 @@ defmodule Macaw.Live.FlakesTest do
 
     # Idle, not in the component's init: the old cell ran its first batch at once and sat at
     # the init gate, where this system message waited behind it.
-    assert %{built: false} = :sys.get_state(pid)
+    assert %{built: false} = :sys.get_state(pid, :infinity)
     ref = Process.monitor(pid)
     send(pid, {:macaw_live, :batch, 1, Macaw.Live.Page.Contained.first(inputs)})
     receive do: ({:waiting, _instance, ^pid} -> :ok)
@@ -395,14 +395,14 @@ defmodule Macaw.Live.FlakesTest do
 
     # The old order, held still: the page ends while its managers can't take its leaving,
     # and the clock moves past the linger before they do.
-    Enum.each(managers, &:sys.suspend/1)
+    Enum.each(managers, &:sys.suspend(&1, :infinity))
     Process.flag(:trap_exit, true)
     page = view.pid
     ended = Process.monitor(page)
     Process.exit(page, :kill)
     await({:DOWN, ^ended, :process, ^page, :killed})
     Manual.advance(context.clock, 5_000)
-    Enum.each(managers, &:sys.resume/1)
+    Enum.each(managers, &:sys.resume(&1, :infinity))
 
     # Each took the leaving after the clock moved, so its linger is armed 5 s on, and it
     # runs still: a mount now would read it warm.

@@ -38,11 +38,11 @@ defmodule Macaw.Live.ChangesTest do
   end
 
   # The visit's publication of a change the page forwarded landed: the page's own state,
-  # read by `:sys.get_state/1` (no call of the runtime's), holds an overlay of `size`
+  # read by `:sys.get_state/2` (no call of the runtime's), holds an overlay of `size`
   # changes, since the visit's message and the test's are two senders' and not ordered
   # (macaw_live#40); then the page settled, its readers read again through it.
   defp synced(view, s, size) do
-    %{socket: socket} = :sys.get_state(view.pid)
+    %{socket: socket} = :sys.get_state(view.pid, :infinity)
     overlay = Macaw.Live.Page.get(socket).surfaces[s].state.overlays["services"]
 
     if Overlay.size(overlay) == size do

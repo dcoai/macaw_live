@@ -122,10 +122,12 @@ defmodule Macaw.Live.Test.Host do
         # Its updates to components are in its mailbox ahead of this round trip, and what
         # it pushed in the test client's ahead of the next: that client forwards a pushed
         # event to the test (`assert_push_event`) as it takes it, which a loaded suite had
-        # put past assert_push_event's 100 ms (macaw_live#37).
-        _ = :sys.get_state(view.pid)
+        # put past assert_push_event's 100 ms (macaw_live#37). Each waits with no clock:
+        # `:sys.get_state/1`'s default 5 s exited a loaded bench (macaw_live#109), and a
+        # process that never answers is the test's timeout's to report.
+        _ = :sys.get_state(view.pid, :infinity)
         {_ref, _topic, client} = view.proxy
-        _ = :sys.get_state(client)
+        _ = :sys.get_state(client, :infinity)
         :ok
 
       busy ->
@@ -254,7 +256,7 @@ defmodule Macaw.Live.Test.Host do
 
     case busy do
       [] ->
-        _ = :sys.get_state(view.pid)
+        _ = :sys.get_state(view.pid, :infinity)
         :ok
 
       busy ->
@@ -467,7 +469,7 @@ defmodule Macaw.Live.Test.Host do
       {:ok, _info} = Macaw.Live.Manager.info(pid, :infinity)
     end
 
-    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(view.pid, :infinity)
     :ok
   end
 

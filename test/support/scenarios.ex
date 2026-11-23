@@ -270,7 +270,7 @@ defmodule Macaw.Live.Test.Scenarios do
   defp poll(clock, _views, _managers, false), do: Manual.advance(clock, 1_000)
 
   defp poll(clock, views, managers, true) do
-    Enum.each(views, &:sys.suspend(&1.pid))
+    Enum.each(views, &:sys.suspend(&1.pid, :infinity))
     calls = calls(managers)
     Manual.advance(clock, 1_000)
 
@@ -286,7 +286,7 @@ defmodule Macaw.Live.Test.Scenarios do
         end)
     end)
 
-    Enum.each(views, &:sys.resume(&1.pid))
+    Enum.each(views, &:sys.resume(&1.pid, :infinity))
   end
 
   defp calls(managers) do

@@ -202,7 +202,7 @@ defmodule Macaw.Live.RendersTest do
     start_supervised!({Renders.Memory, name: name, entries: 2, bytes: 100}, id: name)
     arg = [name: name]
     put = fn key, html -> Renders.Memory.put(arg, key, {:safe, html}) end
-    held = fn key -> (_ = :sys.get_state(name)) && Renders.Memory.get(arg, key) end
+    held = fn key -> (_ = :sys.get_state(name, :infinity)) && Renders.Memory.get(arg, key) end
 
     put.(:a, "aaaa")
     put.(:b, "bbbb")
@@ -235,7 +235,7 @@ defmodule Macaw.Live.RendersTest do
 
   defp rows_put(counts), do: elem(CountedRenders.counted(counts), 0)
 
-  defp synced(live), do: :sys.get_state(Macaw.Live.Supervisor.child(live, :renders))
+  defp synced(live), do: :sys.get_state(Macaw.Live.Supervisor.child(live, :renders), :infinity)
 
   # Ten proofs of the 1,000-row table whose cell keys differ (each its own size), after one
   # row changed alone in a chunk of its own: the row is written once, and every proof's

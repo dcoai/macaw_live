@@ -387,11 +387,11 @@ defmodule Macaw.Live.Test.Moves do
     cells = for i <- 1..readers, do: Host.cell_pid(view, "#{s}-r#{i}")
     page = Host.ask(view, &:erts_debug.size(Macaw.Live.Page.get(&1)))
 
-    held = Enum.map(cells, &Map.fetch!(:sys.get_state(&1).held.deliveries, "cells"))
+    held = Enum.map(cells, &Map.fetch!(:sys.get_state(&1, :infinity).held.deliveries, "cells"))
 
     %{
       page: page,
-      cells: Enum.map(cells, &:erts_debug.flat_size(:sys.get_state(&1))),
+      cells: Enum.map(cells, &:erts_debug.flat_size(:sys.get_state(&1, :infinity))),
       binaries: %{page: binaries(view.pid), cells: Enum.map(cells, &binaries/1)},
       held: held,
       chunks: chunk_binaries(hd(held))

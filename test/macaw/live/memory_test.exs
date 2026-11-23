@@ -60,7 +60,7 @@ defmodule Macaw.Live.MemoryTest do
         match?({:ok, %Delivery{}}, Macaw.Live.Reader.window(reader, "series", old))
       end)
 
-    assert Task.await(read, 60_000)
+    assert Task.await(read, :infinity)
     key = Manager.key("series", sources["series"], old, true)
     {:ok, manager, _table} = Manager.lookup(context.live, key)
 

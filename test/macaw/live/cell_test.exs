@@ -227,7 +227,7 @@ defmodule Macaw.Live.CellTest do
     }
   end
 
-  defp last_value(pid), do: :sys.get_state(pid).value
+  defp last_value(pid), do: :sys.get_state(pid, :infinity).value
 
   # The component's transitions folded in the stated order over the same inputs, an input
   # equal to the one held skipped.
@@ -358,7 +358,7 @@ defmodule Macaw.Live.CellTest do
 
   defp event_now(view, payload) do
     render_hook(view, "mw-event", payload)
-    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(view.pid, :infinity)
     render(view)
   end
 

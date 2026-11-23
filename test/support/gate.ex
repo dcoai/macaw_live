@@ -8,8 +8,8 @@ defmodule Macaw.Live.Test.Gate do
   use GenServer
 
   def start_link(owner, opts \\ []), do: GenServer.start_link(__MODULE__, {owner, opts})
-  def hold(gate), do: GenServer.call(gate, :hold)
-  def release(gate), do: GenServer.call(gate, :release)
+  def hold(gate), do: GenServer.call(gate, :hold, :infinity)
+  def release(gate), do: GenServer.call(gate, :release, :infinity)
 
   @impl true
   def init({owner, opts}),

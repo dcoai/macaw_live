@@ -150,7 +150,7 @@ defmodule Macaw.Live.ManagersTest do
       )
 
     # Suspended, as a manager is while it drains a large write.
-    :ok = :sys.suspend(manager)
+    :ok = :sys.suspend(manager, :infinity)
     assert {:live, %Delivery{} = delivery} = Read.read(context.live, key, request)
     assert length(Delivery.rows!(delivery)) == 601
 
@@ -169,7 +169,7 @@ defmodule Macaw.Live.ManagersTest do
 
     assert MapSet.size(ids) == 20_001
     assert flush(:series) == []
-    :ok = :sys.resume(manager)
+    :ok = :sys.resume(manager, :infinity)
   end
 
   @tag verifies: ["spec/03-live-data.md#live-data-managers-readers"]
@@ -303,7 +303,7 @@ defmodule Macaw.Live.ManagersTest do
     waiter = Task.async(fn -> Finished.once(table, key, fn -> {:ok, :mine} end) end)
     until(fn -> Process.info(claimer, :message_queue_len) == {:message_queue_len, 1} end)
     Process.exit(claimer, :kill)
-    assert Task.await(waiter) == {:ok, :mine}
+    assert Task.await(waiter, :infinity) == {:ok, :mine}
     assert Finished.counted(table).count == 1
     assert Finished.once(table, key, fn -> flunk("finished again") end) == {:ok, :mine}
 
@@ -318,7 +318,7 @@ defmodule Macaw.Live.ManagersTest do
 
     until(fn -> Process.info(claimer, :message_queue_len) == {:message_queue_len, 3} end)
     send(claimer, :go)
-    assert Enum.map(waiters, &Task.await/1) == List.duplicate({:ok, :shared}, 3)
+    assert Enum.map(waiters, &Task.await(&1, :infinity)) == List.duplicate({:ok, :shared}, 3)
     assert Finished.counted(table).count == 2
   end
 

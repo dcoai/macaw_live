@@ -7,9 +7,9 @@ defmodule Macaw.Live.Test.Store do
   def start_link(opts), do: Agent.start_link(fn -> %{} end, name: Keyword.fetch!(opts, :name))
 
   def put(arg, key, value),
-    do: Agent.update(Keyword.fetch!(arg, :name), &Map.put_new(&1, key, value))
+    do: Agent.update(Keyword.fetch!(arg, :name), &Map.put_new(&1, key, value), :infinity)
 
-  def fetch(arg, key), do: Agent.get(Keyword.fetch!(arg, :name), &Map.fetch(&1, key))
+  def fetch(arg, key), do: Agent.get(Keyword.fetch!(arg, :name), &Map.fetch(&1, key), :infinity)
 end
 
 defmodule Macaw.Live.Test.Unstarted do

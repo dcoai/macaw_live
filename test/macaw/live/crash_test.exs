@@ -206,11 +206,11 @@ defmodule Macaw.Live.CrashTest do
     end
 
     rebudget.(500)
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, :infinity)
     assert limit.(pid) == 1_000_000 + 4_096 * 500
 
     rebudget.(5)
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, :infinity)
     assert limit.(pid) == 1_000_000 + 4_096 * 500
 
     capture_log(fn ->

@@ -71,13 +71,13 @@ defmodule Macaw.Live.DrawnTest do
     {:ok, view, _html} = visit(context, mounts)
     settle(view)
     assert drawn(view, s, "count_metrics") == :live
-    Agent.update(switch, fn _ -> :error end)
+    Agent.update(switch, fn _ -> :error end, :infinity)
     Manual.advance(clock, 1_000)
     settle(view)
     cell = page(view).surfaces[s].cells["count_metrics"]
     assert cell.assigns.drawn == :down
     assert length(Delivery.rows!(delivered(cell.assigns.deliveries["rows"]))) == 4
-    Agent.update(switch, fn _ -> nil end)
+    Agent.update(switch, fn _ -> nil end, :infinity)
     Manual.advance(clock, 2_000)
     settle(view)
     assert drawn(view, s, "count_metrics") == :live
@@ -198,7 +198,7 @@ defmodule Macaw.Live.DrawnTest do
     assert drawn(view, s, "count_metrics") == :loading
     [{pid, %{turns: [_read]}}] = managers(view, "metrics")
     Manual.advance(clock, 50)
-    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(pid)) end)
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(pid, :infinity)) end)
     settle(view)
     assert drawn(view, s, "count_metrics") == :loading
   end

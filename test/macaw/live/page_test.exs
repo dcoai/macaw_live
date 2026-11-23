@@ -34,7 +34,7 @@ defmodule Macaw.Live.PageTest do
     find_live_child(view, "mw-region-sidebar")
   end
 
-  defp region_page(region), do: Macaw.Live.Page.get(:sys.get_state(region.pid).socket)
+  defp region_page(region), do: Macaw.Live.Page.get(:sys.get_state(region.pid, :infinity).socket)
 
   # Measured 2026-11-18 and pinned, counted (`Macaw.Live.Test.Work.gate/1`) on the handler's
   # path: opening the logs pane (three cells, one contained) costs the runtime 15,100

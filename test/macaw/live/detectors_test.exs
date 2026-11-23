@@ -135,14 +135,14 @@ defmodule Macaw.Live.DetectorsTest do
     # A burst: three notices in each manager's mailbox at once (a notice after a read has
     # begun is read again, since the read may predate its write).
     {from, to} = slot(40)
-    :ok = :sys.suspend(m1)
-    :ok = :sys.suspend(m2)
+    :ok = :sys.suspend(m1, :infinity)
+    :ok = :sys.suspend(m2, :infinity)
 
     for _notice <- 1..3,
         do: assert(Macaw.Live.notify(context.live, "series", {:range, from, to}) == :ok)
 
-    :ok = :sys.resume(m1)
-    :ok = :sys.resume(m2)
+    :ok = :sys.resume(m1, :infinity)
+    :ok = :sys.resume(m2, :infinity)
 
     {:ok, _info} = Manager.info(m1, :infinity)
     {:ok, _info} = Manager.info(m2, :infinity)

@@ -179,7 +179,7 @@ defmodule Macaw.Live.ThemeTest do
     # turn settles and the theme is still unset, so a wait on the page alone races the
     # edge (the stress run's failure); released, the edge brings it.
     %{pid: visit} = page(view).scopes.visit
-    :ok = :sys.suspend(visit)
+    :ok = :sys.suspend(visit, :infinity)
 
     params = %{
       "mw" => JSON.encode!(%{"instance" => "#{s}-theme", "name" => "theme", "value" => "nope"})
@@ -188,7 +188,7 @@ defmodule Macaw.Live.ThemeTest do
     render_hook(view, "mw-event", params)
     settle(view)
     assert page(view).surfaces[s].state.values["theme"] == nil
-    :ok = :sys.resume(visit)
+    :ok = :sys.resume(visit, :infinity)
     themed(view, [s], "nope")
     assert page(view).surfaces[s].state.values["theme"] == "nope"
     live = render(view)

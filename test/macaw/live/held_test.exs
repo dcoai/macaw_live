@@ -72,7 +72,7 @@ defmodule Macaw.Live.HeldTest do
 
     _a = Renders.written(context.live, nil, parts)
     _b = Renders.written(context.live, {:viewer, nil, "b"}, %Parts{parts | rows: [hd(rows)]})
-    :sys.get_state(Macaw.Live.Supervisor.child(context.live, :renders))
+    :sys.get_state(Macaw.Live.Supervisor.child(context.live, :renders), :infinity)
 
     assert Renders.held(context.live, scope, nil) ==
              Map.new(rows, fn {_key, version, html} -> {{scope, version}, html} end)
@@ -86,13 +86,13 @@ defmodule Macaw.Live.HeldTest do
     # A memo that keeps entries alone drops a row's index entry with the row.
     %{live: small} = start_live_with(renders: {Renders.Memory, entries: 2, bytes: 1_000_000})
     _c = Renders.written(small, nil, parts)
-    :sys.get_state(Macaw.Live.Supervisor.child(small, :renders))
+    :sys.get_state(Macaw.Live.Supervisor.child(small, :renders), :infinity)
     assert map_size(Renders.held(small, scope, nil)) == 2
 
     # A memo without rows/3 answers none.
     %{live: counted} = start_live_with(renders: {CountedRenders, counts: :counters.new(2, [])})
     _d = Renders.written(counted, nil, parts)
-    :sys.get_state(Macaw.Live.Supervisor.child(counted, :renders))
+    :sys.get_state(Macaw.Live.Supervisor.child(counted, :renders), :infinity)
     assert Renders.held(counted, scope, nil) == %{}
   end
 

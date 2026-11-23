@@ -77,7 +77,7 @@ defmodule Macaw.Live.HoldTest do
       Manual.advance(context.clock, restart_in(context, tally))
       until(fn -> is_pid(cell(view, tally).pid) end)
       settle(view)
-      value = :sys.get_state(cell_pid(view, tally)).value
+      value = :sys.get_state(cell_pid(view, tally), :infinity).value
       assert length(value.rows) == 4
     end)
 

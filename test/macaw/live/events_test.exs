@@ -32,7 +32,7 @@ defmodule Macaw.Live.EventsTest do
   # An event sent with the view left as it is: a turn it starts may still run.
   defp hook(view, payload) do
     render_hook(view, "mw-event", payload)
-    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(view.pid, :infinity)
     :ok
   end
 

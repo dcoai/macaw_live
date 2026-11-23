@@ -12,6 +12,10 @@ defmodule Macaw.Live.Clock.Manual do
   `advance/2` moves both by `ms` and fires every timer due by then, in due order (two due
   at once in the order they were armed), each sent before `advance/2` answers. `set/2`
   moves the wall time alone; the monotonic time never goes back.
+
+  Every call waits for the clock with no timeout of its own: a clock certain to answer is
+  never a wall-clock budget, which a loaded suite outlasts (macaw_live#109), and a clock
+  that never answers is the test's timeout's to report.
   """
 
   @behaviour Macaw.Live.Clock
@@ -34,32 +38,33 @@ defmodule Macaw.Live.Clock.Manual do
   @doc "Moves the clock `ms` ahead, firing every timer due by then in due order: `:ok`."
   @spec advance(pid(), non_neg_integer()) :: :ok
   def advance(clock, ms) when is_integer(ms) and ms >= 0,
-    do: GenServer.call(clock, {:advance, ms})
+    do: GenServer.call(clock, {:advance, ms}, :infinity)
 
   @doc "Moves the wall time to `datetime`: `:ok`. Timers are on the monotonic time and stay."
   @spec set(pid(), DateTime.t()) :: :ok
-  def set(clock, %DateTime{} = datetime), do: GenServer.call(clock, {:set, datetime})
+  def set(clock, %DateTime{} = datetime),
+    do: GenServer.call(clock, {:set, datetime}, :infinity)
 
   @doc "The timers armed and not fired or canceled, as `[{due_ms, pid, message}]` in due order."
   @spec pending(pid()) :: [{integer(), pid(), term()}]
-  def pending(clock), do: GenServer.call(clock, :pending)
+  def pending(clock), do: GenServer.call(clock, :pending, :infinity)
 
   @doc "How many times the wall time has been read, so a test shows a pulse reads it once."
   @spec reads(pid()) :: non_neg_integer()
-  def reads(clock), do: GenServer.call(clock, :reads)
+  def reads(clock), do: GenServer.call(clock, :reads, :infinity)
 
   @impl Macaw.Live.Clock
-  def now(clock), do: GenServer.call(clock, :now)
+  def now(clock), do: GenServer.call(clock, :now, :infinity)
 
   @impl Macaw.Live.Clock
-  def monotonic_ms(clock), do: GenServer.call(clock, :monotonic_ms)
+  def monotonic_ms(clock), do: GenServer.call(clock, :monotonic_ms, :infinity)
 
   @impl Macaw.Live.Clock
   def send_after(clock, pid, message, ms) when is_integer(ms) and ms >= 0,
-    do: GenServer.call(clock, {:send_after, pid, message, ms})
+    do: GenServer.call(clock, {:send_after, pid, message, ms}, :infinity)
 
   @impl Macaw.Live.Clock
-  def cancel(clock, ref), do: GenServer.call(clock, {:cancel, ref})
+  def cancel(clock, ref), do: GenServer.call(clock, {:cancel, ref}, :infinity)
 
   @impl GenServer
   def init(at), do: {:ok, %{now: at, ms: 0, armed: 0, timers: %{}, reads: 0}}

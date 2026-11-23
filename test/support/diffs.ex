@@ -12,7 +12,7 @@ defmodule Macaw.Live.Test.Diffs do
     :erlang.trace(pid, true, [:send])
     result = fun.()
     # A round trip after the action: every send it caused is traced before this answers.
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, :infinity)
     :erlang.trace(pid, false, [:send])
     {collect(pid, []), result}
   end

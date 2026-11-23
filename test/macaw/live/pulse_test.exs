@@ -27,7 +27,7 @@ defmodule Macaw.Live.PulseTest do
 
   defp event(view, instance, name, value) do
     render_hook(view, "mw-event", mw(instance, name, value))
-    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(view.pid, :infinity)
     :ok
   end
 
@@ -146,7 +146,7 @@ defmodule Macaw.Live.PulseTest do
     {:ok, description} = Macaw.Data.Source.describe(%Macaw.Live.Test.Rows{}, nil)
     send(manager, Push.schema_message(ref, description.schema))
     {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, :infinity)
     Manual.advance(clock, 250)
     settle(view)
     assert renders("#{s}-services") == 0

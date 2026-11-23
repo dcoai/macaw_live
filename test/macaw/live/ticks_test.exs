@@ -109,7 +109,7 @@ defmodule Macaw.Live.TicksTest do
     await({:waiting, ^ticker, cell})
 
     for _interval <- 1..5, do: Manual.advance(context.clock, 50)
-    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(view.pid, :infinity)
     held = cell(view, ticker)
     assert held.run.inflight == 2
     assert held.pending.tick == due
@@ -207,7 +207,7 @@ defmodule Macaw.Live.TicksTest do
     refute cell_pid == view.pid
 
     render_hook(view, "mw-event", mw("#{s}-picker", "pick", %{"label" => "Answered"}))
-    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(view.pid, :infinity)
     assert render(view) =~ "<p>Answered</p>"
 
     {:reductions, before} = Process.info(cell_pid, :reductions)

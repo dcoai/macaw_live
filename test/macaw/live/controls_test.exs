@@ -137,7 +137,13 @@ defmodule Macaw.Live.ControlsTest do
     before = page(view).surfaces[s].cells
 
     # The services gain a host and say so; their manager reads them and delivers.
-    :ok = Agent.update(rows, &(&1 ++ [%{"t" => Fixtures.now(), "v" => 4.0, "host" => "d"}]))
+    :ok =
+      Agent.update(
+        rows,
+        &(&1 ++ [%{"t" => Fixtures.now(), "v" => 4.0, "host" => "d"}]),
+        :infinity
+      )
+
     assert Macaw.Live.notify(context.live, "services") == :ok
     # Its manager's read answered, the page's data pulse is due after the debounce.
     settle(view)

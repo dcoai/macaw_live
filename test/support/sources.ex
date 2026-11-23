@@ -72,7 +72,7 @@ defmodule Macaw.Live.Test.Rows do
     end
 
     # A switch (an Agent) a test flips makes the source fail and recover.
-    fail = if source.switch, do: Agent.get(source.switch, & &1), else: source.fail
+    fail = if source.switch, do: Agent.get(source.switch, & &1, :infinity), else: source.fail
 
     case fail do
       :raise -> raise ArgumentError, "a fetch that crashes"
@@ -82,7 +82,7 @@ defmodule Macaw.Live.Test.Rows do
   end
 
   defp delivered(source, request) do
-    held = if source.held, do: Agent.get(source.held, & &1), else: source.rows
+    held = if source.held, do: Agent.get(source.held, & &1, :infinity), else: source.rows
 
     rows =
       if request.budget && source.budget,

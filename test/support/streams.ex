@@ -43,7 +43,7 @@ defmodule Macaw.Live.Test.Streams do
   def pushed(%Phoenix.Socket{channel_pid: channel}), do: pushed(channel)
 
   def pushed(channel) do
-    if is_pid(channel) and Process.alive?(channel), do: _ = :sys.get_state(channel)
+    if is_pid(channel) and Process.alive?(channel), do: _ = :sys.get_state(channel, :infinity)
     collect([])
   end
 

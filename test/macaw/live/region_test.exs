@@ -34,7 +34,7 @@ defmodule Macaw.Live.RegionTest do
   end
 
   # The region's page value, read from its process's state (the region answers no ask).
-  defp held(view), do: Macaw.Live.Page.get(:sys.get_state(view.pid).socket)
+  defp held(view), do: Macaw.Live.Page.get(:sys.get_state(view.pid, :infinity).socket)
 
   defp values(view, s, :region), do: held(view).surfaces[s].state.values
   defp values(view, s, :page), do: page(view).surfaces[s].state.values
@@ -412,7 +412,7 @@ defmodule Macaw.Live.RegionTest do
   # changing the export the region mirrors, 6,600, the in-process mirror's put and pulse
   # (echo) and the one publication among them; and the region's landing of it, its
   # mirror's put, its pulse, its labels' updates and its contained cell's batch, 8,750,
-  # one `:sys.get_state/1` round trip included. Measured again 2026-11-23 over #74's
+  # one `:sys.get_state/2` round trip included. Measured again 2026-11-23 over #74's
   # managers and macaw 1cc6d83: the internal event 1,991. Its state declares no
   # `values_from`, so after the first event the page asks `Macaw.Surface.legal/3` nothing
   # for it (spec/01 §5.2); asking it every event cost about 300 more (2,282), which this
@@ -446,14 +446,14 @@ defmodule Macaw.Live.RegionTest do
         quiet = received(r.pid)
 
         # An export's event: the region held over the reply, so its landing is counted apart,
-        # with the one `:sys.get_state/1` that says it has landed.
-        :ok = :sys.suspend(r.pid)
+        # with the one `:sys.get_state/2` that says it has landed.
+        :ok = :sys.suspend(r.pid, :infinity)
         p1 = reductions.(p.pid)
         pick(p, "health", "filter", "f#{i}")
         export = reductions.(p.pid) - p1
         r1 = reductions.(r.pid)
-        :ok = :sys.resume(r.pid)
-        _ = :sys.get_state(r.pid)
+        :ok = :sys.resume(r.pid, :infinity)
+        _ = :sys.get_state(r.pid, :infinity)
         landing = reductions.(r.pid) - r1
         assert values(r, "side", :region)["service"] == "f#{i}"
         %{internal: internal, quiet: quiet, export: export, landing: landing}
@@ -477,22 +477,22 @@ defmodule Macaw.Live.RegionTest do
 
     # The cell held still: an export's landing sends it a batch, and the region's own round
     # trip, the old wait, answers with the batch still in flight.
-    :ok = :sys.suspend(tally)
+    :ok = :sys.suspend(tally, :infinity)
     pick(p, "health", "filter", "late")
-    _ = :sys.get_state(r.pid)
+    _ = :sys.get_state(r.pid, :infinity)
     assert held(r).surfaces["side"].cells["tally"].run.inflight != nil
 
     # Its answer lands in whatever window the test opens next.
     1 = :erlang.trace(r.pid, true, [:receive])
-    :ok = :sys.resume(tally)
+    :ok = :sys.resume(tally, :infinity)
     await({:trace, _pid, :receive, {:macaw_live, :proved, "side-tally", _seq, _result}})
     :erlang.trace(r.pid, false, [:receive])
     _ = received(r.pid)
 
     # settle_held/1 waits for it taken: the next window is quiet.
-    :ok = :sys.suspend(tally)
+    :ok = :sys.suspend(tally, :infinity)
     pick(p, "health", "filter", "settled")
-    :ok = :sys.resume(tally)
+    :ok = :sys.resume(tally, :infinity)
     settle(p)
     settle_held(r.pid)
     assert held(r).surfaces["side"].cells["tally"].run.inflight == nil

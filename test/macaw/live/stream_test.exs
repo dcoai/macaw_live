@@ -25,7 +25,7 @@ defmodule Macaw.Live.StreamTest do
   # The canvas's drawing as its value holds it: each segment's bytes in drawing order,
   # concatenated, read from the cell's process.
   defp drawing(board) do
-    value = :sys.get_state(cell_pid(board.view, board.instance)).value
+    value = :sys.get_state(cell_pid(board.view, board.instance), :infinity).value
     {token, segments} = Canvas.segments(value)
     {token, for({_k, _t, bytes} <- segments, into: <<>>, do: bytes)}
   end
@@ -82,7 +82,7 @@ defmodule Macaw.Live.StreamTest do
 
     # A frame's bytes are the segment's, raw.
     {_token, segments} =
-      Canvas.segments(:sys.get_state(cell_pid(board.view, board.instance)).value)
+      Canvas.segments(:sys.get_state(cell_pid(board.view, board.instance), :infinity).value)
 
     raw = Map.new(segments, fn {k, _t, b} -> {k, b} end)
     for f <- frames, do: assert(f.frame.bytes == raw[f.frame.key])
@@ -476,11 +476,13 @@ defmodule Macaw.Live.StreamTest do
     # In reductions: the page's carry of this move on the stream against the same carry in
     # base64, beside the encode of the move's three segments it saves.
     {_token, segments} =
-      Canvas.segments(:sys.get_state(cell_pid(board.view, board.instance)).value)
+      Canvas.segments(:sys.get_state(cell_pid(board.view, board.instance), :infinity).value)
 
     drawing =
-      {elem(Canvas.segments(:sys.get_state(cell_pid(board.view, board.instance)).value), 0),
-       segments}
+      {elem(
+         Canvas.segments(:sys.get_state(cell_pid(board.view, board.instance), :infinity).value),
+         0
+       ), segments}
 
     {on_stream, _} =
       Work.reductions(fn -> Carrier.carry(held, drawing, self(), board.instance) end)
@@ -516,7 +518,7 @@ defmodule Macaw.Live.StreamTest do
     :erlang.trace_pattern({Base, :encode64, :_}, true, [:local])
     :erlang.trace(pid, true, [:call])
     result = fun.()
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, :infinity)
     :erlang.trace(pid, false, [:call])
     {result, count_calls(pid, 0)}
   end

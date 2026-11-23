@@ -88,10 +88,10 @@ defmodule Macaw.Live.VisitTest do
 
     # A session write is the visit's to apply: with it held, the page's own state is
     # unchanged; the visit's publication brings it back.
-    :sys.suspend(visit)
+    :sys.suspend(visit, :infinity)
     pick(a, one, "menu", "open")
     assert values(a, one)["menu"] == "closed"
-    :sys.resume(visit)
+    :sys.resume(visit, :infinity)
     until(fn -> values(a, one)["menu"] == "open" end)
     {:ok, info} = Visit.info(visit)
     assert info.values == %{"menu" => "open"}
@@ -241,7 +241,7 @@ defmodule Macaw.Live.VisitTest do
     1 = :erlang.trace(visit, true, [:receive])
 
     # B's "open" is held at the visit; A, still holding "closed", writes "closed".
-    :ok = :sys.suspend(visit)
+    :ok = :sys.suspend(visit, :infinity)
     pick(b, two, "menu", "open")
     pick(a, one, "menu", "closed")
     assert values(a, one)["menu"] == "closed" and values(b, two)["menu"] == "closed"
@@ -251,7 +251,7 @@ defmodule Macaw.Live.VisitTest do
     await({:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^two, _event, %{}}})
     await({:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^one, _event, %{}}})
     :erlang.trace(visit, false, [:receive])
-    :ok = :sys.resume(visit)
+    :ok = :sys.resume(visit, :infinity)
     {:ok, info} = Visit.info(visit)
     assert info.values["menu"] == "closed"
     until(fn -> values(a, one)["menu"] == "closed" and values(b, two)["menu"] == "closed" end)
@@ -265,9 +265,9 @@ defmodule Macaw.Live.VisitTest do
   # visit's 0; of one writing session state 1,360, the page applying its own scopes
   # (nothing changes there), the check of its cell's actions and the cast; the page's
   # landing of the visit's publication, its pulse and the label's update, 3,650 (its
-  # `:sys.get_state/1` round trips included, one when unloaded); and the visit's apply,
+  # `:sys.get_state/2` round trips included, one when unloaded); and the visit's apply,
   # put, publication and write through `Session` persistence 750 (its `info/1` answer
-  # and `:sys.resume/1` included). The visit is held over the session event's reply, so
+  # and `:sys.resume/2` included). The visit is held over the session event's reply, so
   # that count is the reply's.
   @surface_event 6_000
   @session_event 2_500
@@ -298,17 +298,17 @@ defmodule Macaw.Live.VisitTest do
         quiet = reductions.(visit) - v0
 
         # A session event: the reply, then the visit's publication taken. The visit sends
-        # it before it answers `info/1`; the page's own state, read by `:sys.get_state/1`
+        # it before it answers `info/1`; the page's own state, read by `:sys.get_state/2`
         # (no page call of the runtime's), says when it has landed, since two senders'
         # messages are not ordered (macaw_live#40).
         # The visit is held over the reply, so its publication can't land inside it.
         menu = if rem(i, 2) == 1, do: "open", else: "closed"
-        :ok = :sys.suspend(visit)
+        :ok = :sys.suspend(visit, :infinity)
         p1 = reductions.(a.pid)
         v1 = reductions.(visit)
         pick(a, s, "menu", menu)
         p2 = reductions.(a.pid)
-        :ok = :sys.resume(visit)
+        :ok = :sys.resume(visit, :infinity)
         {:ok, _info} = Visit.info(visit)
         v2 = reductions.(visit)
         :ok = landed(a.pid, s, menu)
@@ -351,7 +351,7 @@ defmodule Macaw.Live.VisitTest do
   # The page's state holding `menu`, read from its process's state, asked again after a
   # yield until it does: never a sleep.
   defp landed(pid, s, menu) do
-    %{socket: socket} = :sys.get_state(pid)
+    %{socket: socket} = :sys.get_state(pid, :infinity)
 
     if Macaw.Live.Page.get(socket).surfaces[s].state.values["menu"] == menu do
       :ok

@@ -121,9 +121,9 @@ defmodule Macaw.Live.NotifyTest do
 
     # The burst in its mailbox at once: a notice after its read has begun is read again
     # (spec/03 §7), since the read may predate its write.
-    :ok = :sys.suspend(manager)
+    :ok = :sys.suspend(manager, :infinity)
     for _write <- 1..3, do: assert(Macaw.Live.notify(context.live, "services") == :ok)
-    :ok = :sys.resume(manager)
+    :ok = :sys.resume(manager, :infinity)
     {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
     settle(one)
     settle(two)
