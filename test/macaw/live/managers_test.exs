@@ -327,16 +327,19 @@ defmodule Macaw.Live.ManagersTest do
   @tag timeout: 300_000
   test "a polled 1,000,000-row time series read by 10 pages in 3 overlapping sliding windows costs one manager's reads a poll, its open chunk and later, not a read a window a page",
        context do
-    m = Macaw.Live.Test.Scenarios.managed_series(context, pages: 10, polls: 3)
+    # Each poll's order held still: the poll's answer published before any page moves its
+    # sliding windows, which the clock's one tick fires beside it (#93).
+    m = Macaw.Live.Test.Scenarios.managed_series(context, pages: 10, polls: 3, answer_first: true)
     # Per poll: the one manager's reads, the open chunk and the second since.
     for poll <- m.polls do
       assert poll.calls <= 2, inspect(poll)
-      # Each window's ask finished once for its ten pages and their proofs (§2.3): once a
-      # publication. A poll's tick is read at two publications (the pages moving their
-      # sliding windows before the poll's answer is published, and again after), more
-      # under load (measured 3 to 4); thirty readers and thirty proofs finished sixty. What
-      # finishing costs is bounded under the pools' whole poll (6.3 M reductions).
-      assert poll.finishes <= 3 * 3, inspect(poll)
+      # Each window's ask finished once for its ten pages and their proofs (§2.3): the
+      # three windows' asks over the poll's publication, where thirty readers and thirty
+      # proofs finished sixty. A count of events the test drives, not of scheduling: left
+      # to the scheduler, a page moving its windows before the poll's answer finishes them
+      # at the publication before too, 3 to 12 a poll by load (#93). What finishing costs
+      # is bounded under the pools' whole poll (6.3 M reductions).
+      assert poll.finishes == 3, inspect(poll)
       assert poll.finishing <= 5_000_000, inspect(poll)
       assert poll.rows <= 2 * (10 * 60 + 2), inspect(poll)
     end

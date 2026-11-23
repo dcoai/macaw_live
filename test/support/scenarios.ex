@@ -195,6 +195,7 @@ defmodule Macaw.Live.Test.Scenarios do
   # `polls:` polls of the clock's `tick:`, each measured: the source's reads (`calls`) and
   # the rows they answered, the reductions of the pages, the managers and the whole node,
   # and after the last each page's process memory and the binary bytes it references.
+  # `answer_first: true` holds each poll's order still (`poll/4`).
   def managed_series(context, opts \\ []) do
     pages = Keyword.get(opts, :pages, 10)
     polls = Keyword.get(opts, :polls, 3)
@@ -226,7 +227,7 @@ defmodule Macaw.Live.Test.Scenarios do
         before = Map.new(pids, &{&1, reductions(&1)})
         finished0 = finished(managers)
         {node0, _} = :erlang.statistics(:reductions)
-        Manual.advance(context.clock, 1_000)
+        poll(context.clock, views, managers, opts[:answer_first] == true)
         Enum.each(views, &Macaw.Live.Test.Host.settle/1)
         {node1, _} = :erlang.statistics(:reductions)
         reads = series_reads()
@@ -255,6 +256,46 @@ defmodule Macaw.Live.Test.Scenarios do
       end
 
     %{polls: measured, memory: memory, managers: length(managers(views))}
+  end
+
+  # One poll: the clock moved a tick, which fires the manager's poll and every page's
+  # sliding-window tick at one instant. In which order each page takes its tick and the
+  # poll's publication is the scheduler's: a page moving its windows first finishes them
+  # at the publication before and again at the poll's, one taking the publication first
+  # finishes them once, so the windows finished a poll ran 3 to 12 (#93). With
+  # `answer_first`, the order is held still: the pages suspended while the manager reads
+  # and publishes the poll's answer, so each page then moves its windows over it and each
+  # window is finished once. Without it, the order is left to the scheduler, as a host's
+  # is (the bench).
+  defp poll(clock, _views, _managers, false), do: Manual.advance(clock, 1_000)
+
+  defp poll(clock, views, managers, true) do
+    Enum.each(views, &:sys.suspend(&1.pid))
+    calls = calls(managers)
+    Manual.advance(clock, 1_000)
+
+    # The poll's read made, its turn answered and its work published: a message to the
+    # manager each, no clock.
+    Macaw.Live.Test.Host.until(fn ->
+      calls(managers) > calls and
+        Enum.all?(managers, fn pid ->
+          match?(
+            {:ok, %{turns: [], work: false}},
+            Macaw.Live.Manager.info(pid, :infinity)
+          )
+        end)
+    end)
+
+    Enum.each(views, &:sys.resume(&1.pid))
+  end
+
+  defp calls(managers) do
+    Enum.sum(
+      for pid <- managers do
+        {:ok, %{calls: calls}} = Macaw.Live.Manager.info(pid, :infinity)
+        calls
+      end
+    )
   end
 
   # The source managers the pages read, each once; none before managers ran pages' reads.

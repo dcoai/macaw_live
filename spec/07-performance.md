@@ -15,6 +15,7 @@
 - **The milliseconds beside each bound** are what the reductions took when measured: visualize measured a 2,500-cell move at 3.6 to 4.2 M reductions for 70 to 90 ms of work (D-206), so 100 ms is taken as 5 M reductions, 25 ms as 1.25 M.
 - **Wire bytes** are the LiveView diff of the change, JSON-encoded as the socket carries it, and the binary stream's frames of the change, each as the socket's serializer writes it ([05 §9.2](05-client.md#live-client-stream-frame)), counted together, **uncompressed**: socket compression is a host's option and counts for nothing here (D-202).
 - **Flat size** (`:erts_debug.flat_size/1`) counts the words a send copies; a binary of more than 64 bytes counts its reference, not its bytes.
+- **A count is of the events the test drives, never of scheduling** (#93). Where one move sends several processes messages at once (one tick of the clock firing a manager's poll and every page's sliding window), the order they are taken in is the scheduler's, and work that depends on that order varies with load. The measurement holds the order still (the processes that must wait suspended until the others have answered), so a bound states the work of that order, and an operation count is asserted exactly. A bound that only holds by its headroom over the order is a bound over scheduling.
 
 ## 1. An interactive move {#live-perf-move}
 
@@ -139,14 +140,14 @@ the test host encodes with Elixir's JSON, which info/1 reports; a change of ever
 
 ## 11. A source read by many pages {#live-perf-managed}
 
-**A source is read once a change for every page that reads it** (dco-tek/macaw/macaw#108, [03 §2](03-live-data.md#live-data-monitor)). The reference is `Macaw.Live.Test.Series`: a polled time series of 1,000,000 rows, one a second, in ten-minute chunks, viewer-independent; ten pages each mount it in three overlapping sliding windows (the last hour, an hour and a half and two hours), each a surface of its own. One poll is measured: the clock's `tick:`, every page settled.
+**A source is read once a change for every page that reads it** (dco-tek/macaw/macaw#108, [03 §2](03-live-data.md#live-data-monitor)). The reference is `Macaw.Live.Test.Series`: a polled time series of 1,000,000 rows, one a second, in ten-minute chunks, viewer-independent; ten pages each mount it in three overlapping sliding windows (the last hour, an hour and a half and two hours), each a surface of its own. One poll is measured: the clock's `tick:`, the poll's answer published before any page moves its sliding windows (the pages suspended meanwhile, §0), every page settled.
 
 | Bound | One poll |
 |---|---|
 | the source's reads | **at most 2**, its one manager's: the open chunk and later |
 | the rows they answer | **at most two chunks' rows** (1,204) |
 | managers | **one**, for every page and window |
-| windows finished | **at most one a window a publication** (03 §2.3): at most 9, against thirty readers' and thirty proofs' sixty |
+| windows finished | **one a window a publication** (03 §2.3): exactly 3, against thirty readers' and thirty proofs' sixty; left to the scheduler, a page moving its windows before the poll's answer finishes them at the publication before too, 3 to 12 by load (#93) |
 
 Measured 2026-11-19, against the cross-page pools before it (one pool per request, three requests): reads **3 → 1** a poll, rows read **16,203 → 2 to 4**, the managers' (the pools') reductions **91,447–123,678 → 37,063–41,664**, the pages' **113,488–119,715 → 196,224–210,719**, and the node's whole **6.3–6.6 M → 19.7–30.4 M**. The node's grew: every reader whose window covers the changed open chunk reads its window again in its page's read turn and finishes it to its budget, thirty finishes of up to two hours of rows where the three pools finished once each. Finishing an ask once for every reader asking it is #76's. A page's process memory is unchanged at it (231,192 → 230,856 bytes, 53,192 → 52,705 binary bytes referenced).
 
