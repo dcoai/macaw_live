@@ -33,14 +33,24 @@ defmodule Macaw.Live.BenchTest do
   end
 
   defp harness do
-    # The scenarios of spec/07 §1, §2, §4, §5, §6, §7, §10 and §11, each reporting what its section
+    # The scenarios of spec/07 §1, §2, §4, §5, §6, §7, §10, §11 and §12, each reporting what its section
     # bounds.
     scenarios = Bench.scenarios()
-    assert length(scenarios) == 11
+    assert length(scenarios) == 12
     results = Bench.run(scenarios, runs: 1)
     names = Enum.map(results, & &1.name)
 
-    for section <- ["07 §1", "07 §2", "07 §4", "07 §5", "07 §6", "07 §7", "07 §10", "07 §11"],
+    for section <- [
+          "07 §1",
+          "07 §2",
+          "07 §4",
+          "07 §5",
+          "07 §6",
+          "07 §7",
+          "07 §10",
+          "07 §11",
+          "07 §12"
+        ],
         do: assert(Enum.any?(names, &(&1 =~ section)))
 
     for result <- results do

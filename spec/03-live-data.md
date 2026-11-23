@@ -12,7 +12,8 @@ How a mounted surface's slots get their data while the page runs: the readers it
 | `Macaw.Live.Manager.Tables` | the heir of every manager's table, which keeps it a grace past its manager's end (§2) | new |
 | `Macaw.Live.Reader` | macaw's `Macaw.Surface.Reader` over the managers: the socketless render's and the request-time checks' reads (§9) | new |
 | `Macaw.Live.Page.Reads` | a page's read turns: its readers' windows read and finished off the page's process (§2.1) | new |
-| `Macaw.Live.Turn` | the derived sources' pulse, run beside the page with its edits replayed (§2.1) | `Visualize.Board.Server.Turn` |
+| `Macaw.Live.Derived` | a surface's derived sources run once per host, over its inputs' managers, its pulse in turns (§3.1) | `Visualize.Board.Server.Turn` (its turns) |
+| `Macaw.Live.Derived.Source` | a derived source's output as a source, read through a manager of its own (§3.1) | new |
 | `Macaw.Live.Pulse` | the marks, the debounce and the rank order of one pulse (§3) | `Visualize.Board.Server` (its pulse timer) |
 | `Macaw.Live.Notify`, `.Local`, `.PubSub` | the notification behavior, over the supervisor's registry or the host's PubSub (§7) | new |
 
@@ -24,7 +25,7 @@ How a mounted surface's slots get their data while the page runs: the readers it
 |---|---|
 | `{:source, name, ask}` | a host source by name, `ask` its request: params with bound values resolved, window, order resolved through the slot's binding, budget at the cell's size clamped to the ceiling, viewer |
 | `{:state, name}` | a declared state source, delivered from the state, never fetched ([macaw 03 §1.4](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-bindings)) |
-| `{:derived, path, ask}` | a derived source's output, reduced to the reader's budget ([macaw_data 02 §8.5](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-as-source)) |
+| `{:derived, path, ask}` | a derived source's output a host mapped itself (`Macaw.Data.Derived.Output`, [macaw_data 02 §8.5](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-as-source)), read through its manager as a source is; an output of a surface's own derived sources is a `{:source, ...}` reader of its `Macaw.Live.Derived.Source` (§3.1) |
 | `{:invalid, faults}` | a reader `fetch/2` would draw `invalid` (a bad budget, an order no binding resolves, a bound value the source refuses, a source gone) |
 
 Because `fetch/2` is defined over `readers/2`, **a live page asks exactly what a socketless one fetches**. The runtime names each reader `"<instance>/<slot>"`, and subscribes it by that name to its source's manager (§2).
@@ -45,7 +46,7 @@ for every fixture surface, state and size, the readers' requests equal the reque
 - **The table outlives its manager by a grace:** its heir is the supervisor's `<live>.Tables`, which deletes it 60 s after the manager ends, so a reader that found it just before reads it whole and never a deleted table.
 - **It tells only the readers a change concerns.** After each burst, each page of a reader whose window covers a chunk put or dropped, of a reader whose window has become held (or that its source can't answer: refused, down, or a read failed with nothing held), and of every reader when its status moved, is sent `{:macaw_live, :source, key, %{reader => status}}`, once per page. Its status is a monitor reader's ([macaw_data 01 §6.3](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-monitor)): `:loading` until a read answers, `:live`, `{:down, reason}` (the last data kept), `:stale` once live and unanswered past `stale_after:`; a window the value refuses is that reader's `{:down, {:request, faults}}`.
 - **Lifetime:** while a reader is subscribed, and `linger:` (5,000 ms) after the last leaves, then it stops and unsubscribes its source, so a navigation from one page to the next, or a socketless render to its connected mount (§9), finds it warm. It watches each page holding a reader, whose readers leave at its `:DOWN`. A crashed manager is restarted by `Owners`; its pages see its `:DOWN`, subscribe again, and keep what their cells hold meanwhile.
-- **The page subscribes** each reader of a source (and each derived source's output the surface's engine doesn't run) at mount, moves its window when its request's window or reads move, and unsubscribes it at unmount, a manager left with none of its readers unwatched. A reader whose request moves only in what it finishes moves nothing in its manager, and is read again at once.
+- **The page subscribes** each reader of a source (a derived source's output among them, §3.1) at mount, moves its window when its request's window or reads move, and unsubscribes it at unmount, a manager left with none of its readers unwatched. A reader whose request moves only in what it finishes moves nothing in its manager, and is read again at once.
 - **A page with sliding readers** moves their windows every `tick:` to the pulse's now; a page with none arms no timer.
 
 ```test:live-data-monitor-rule
@@ -69,7 +70,7 @@ a reader reads published chunks without calling the manager: a manager suspended
 **No read, finish or derived pulse runs in the page's process** (visualize D-283), **nor a read in the manager's.** A source's read grows with its rows, and finishing a window (reducing 50,000 rows to a budget) is seconds of work. So each runs in a **turn**, a process of its own under `<live>.Tasks`, monitored by the process that started it, which goes on answering events and messages meanwhile:
 - **A manager's reads** (and its describe and subscribe) are its turns: the manager drains, publishes and plans while they run, and takes each answer when it comes, so its readers' moves and its pushes meanwhile are applied when the answer lands, by position (§4). A read asked while one runs for the same slots is planned once.
 - **A page's read turns** (`Macaw.Live.Page.Reads`) read its readers' windows from their managers' tables and finish each for its request: one turn per manager at a time, of every reader of it the page named; a reader named while one runs is read once after it.
-- **The derived sources' pulse is a turn too** (`Macaw.Live.Turn`): `Engine.run/2` runs beside the page, given a copy of the engine, with `Engine.push/4` made meanwhile replayed onto the engine it answers.
+- **The derived sources' pulse is the derived process's turn** (`Macaw.Live.Derived`, §3.1): its inputs read, `Engine.push/4` and `Engine.run/2` run beside it, given a copy of the engine, the engine answered; a step asked meanwhile runs once after. No page runs a derived pulse.
 - **The liveness bound:** a turn that hasn't answered within the env's `timeout:` (5,000 ms, the first render's bound, [macaw 06 §3.5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-surface-fetch)) is killed, its bound armed on the clock before its work begins. A killed read leaves its manager's status as it was, so a source that never answered stays `loading`, as `fetch/2` draws a hung fetch, and it is read again after the backoff; a killed read turn of a page leaves its readers what they held.
 - **A turn that crashes** is a bug, never a source's answer: a source's fault is a value in its status. A crashed read is taken as a killed one, and the manager and the page run on.
 - **The process ending ends its turns:** each turn watches the process that started it and stops at its `:DOWN`, within one message.
@@ -85,7 +86,7 @@ while a manager reads a 50,000-row source in a turn the page answers an event an
 - **A page holds reads, not deliveries.** Its read turn (§2.1) reads each reader's window from its manager's table and answers its **read** (`Macaw.Live.Manager.Read`): the manager and request it was read with, whether the ceiling clamped it (§10), the status it was read at, the slot's drawn state (`Macaw.Surface.drawn/2`, from the status and the delivery, §8), and its **chunk signature**, the chunks' ids, versions and runs with the window's row count and served facts. The delivery ends with the turn. A cell's entry hands each slot its read, so an unchanged window is an equal read, and change detection and the render memo compare reads, never rows.
 - **What draws a cell reads its window again,** from the table alone (`Macaw.Live.Manager.Read.resolve/1`), as the finished window its read turn left there (§2.3), never finishing it again: a pure cell's proof resolves its slots' reads in its own process before it renders ([01 §3.3](01-processes.md#live-proc-proof)), and a contained cell's process resolves its batch's before it folds them, then collects its heap, so it keeps only what its component's value keeps ([02 §5](02-contained-cells.md#live-cells-restart)). A window its manager no longer holds (restarted, its slots evicted) is drawn `loading` by a proof, and left for the next batch by a contained cell.
 - **Restart from current versions:** a contained cell restarted is handed its slots' reads, so it reads the windows its managers hold now, never a delivery from before its crash.
-- **A surface's derived engine** reads its inputs in the page, so its readers' turns answer their deliveries until derived sources are managed sources.
+- **A derived source's output is read as any source's** (§3.1): its readers' turns answer reads of its manager's table, and no page holds an engine, its inputs or its outputs.
 - **Idle pages hibernate:** a LiveView's process is hibernated after `hibernate_after` ms without a message, the endpoint's `live_view: [hibernate_after: ms]` (15,000 by default), so an idle page's heap is compacted to what it holds.
 
 ```test:live-data-hold-rule
@@ -135,7 +136,8 @@ under the host's budget a manager evicts only uncovered chunks, never a covered 
 |---|---|
 | a visitor's or the host's event that changed state ([01 §5](01-processes.md#live-proc-events)) | at once |
 | a mirror's change from another process ([04 §1](04-cross-process.md#live-edges-protocol)) | at once, as the event it carries |
-| a push, a notification, a turn's answer, a pool's delivery, a due derived pulse, a sliding window's tick | `debounce:` milliseconds after the first such mark, `0` at once |
+| a push, a notification, a turn's answer, a pool's delivery, a sliding window's tick | `debounce:` milliseconds after the first such mark, `0` at once |
+| a derived source's output its manager published (§3.1) | at once: its owner debounced the pulse that made it |
 
 A pulse takes every mark waiting when it runs, whatever made it due, so marks within a debounce, from any number of sources, are one pulse.
 
@@ -143,7 +145,7 @@ A pulse takes every mark waiting when it runs, whatever made it due, so marks wi
 1. **State** (rank 0): the changed names of every surface, from events and mirrors. `Macaw.State.affected/2` names the readers to ask and the cells whose bound settings changed.
 2. **Requests:** each reader whose request moved is asked of its monitor (`ask/2`), and each source with something due is ticked in a turn (§2.1).
 3. **Deliveries:** when a turn or a pool answers, each reader's delivery is compared with the one its cell holds. **A delivery equal to the held one marks nothing** (the table's identity, else `===`, [macaw_data 02 §8.2](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-engine-pulse)).
-4. **Derived sources:** `Macaw.Data.Derived.Engine` is shown the changed deliveries (`Engine.push/4`) and its due pulse runs in a turn; **an unchanged answer marks no reader**, and a failing source keeps its last good output ([macaw_data 02 §8.3](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-engine-faults)).
+4. **Derived sources** run once per host in their own process (§3.1), shown each changed input and running their due pulse in its turns; their outputs reach the page as stage 3 delivers any source's. **An unchanged answer marks no reader**, and a failing source keeps its last good output ([macaw_data 02 §8.3](https://github.com/dcoai/macaw_data/blob/main/spec/02-derived.md#derived-engine-faults)).
 5. **Publish:** each node another process reads, and that changed, is published on its edge ([04](04-cross-process.md)).
 6. **Cells** (last): every cell with a changed setting or a changed delivery, **once**, with all of them: a pure cell proved and updated, a contained cell sent one batch ([02 §3](02-contained-cells.md#live-cells-batches)). **A cell whose proved assigns equal its component's sends nothing.**
 
@@ -157,6 +159,20 @@ pushes from three sources within the debounce run one pulse; an event runs its p
 
 ```test:live-data-pulse-ranks
 a derived source reading two sources that change in one pulse runs once with both; a cell reading the derived source renders once after it; a failing derived source keeps its last output and marks no reader
+```
+
+### 3.1 Derived sources are managed sources {#live-data-derived}
+
+**A surface's derived sources run once per host, not once per page** (dco-tek/macaw/macaw#108, macaw_live#78). The engine a mount's `derived:` names (`Macaw.Data.Derived.Engine`) runs in a process of the host's, `Macaw.Live.Derived`, for every page that mounts a surface with the same derived sources over the same inputs, and its outputs are sources with managers of their own:
+
+- **Keyed by what it computes:** the digest of the engine's definitions (its derived sources, the sources they may read, its host functions, debounce and bounds; never what it holds or compiled) and the key of each input's source manager (§2), so a viewer-dependent input makes the engine its viewer's, as that input's manager is. Started under `<live>.Owners` by the first page that finds none, registered in the supervisor's `Registry` with its table, and lingering 5,000 ms after its last page leaves, then unsubscribing its inputs; a page joins it at mount, is watched by it, and joins the one restarted should it end.
+- **Its inputs are managed sources:** each source the engine reads is subscribed whole to that source's manager as a reader of the process's, and read from the manager's table (`Manager.Reader.read/3`), so an input read by pages and by the engine is one holding and one finish (§2.3). The process holds the engine, which keeps its inputs' last deliveries as its own state; it is the one long holder of them beside their managers.
+- **Its pulse is debounced and run in turns:** a manager's message that an input changed arms a step the engine's `debounce` later, so changes within it are one pulse; the step reads the changed inputs, shows them to the engine (`push/4`) and runs the pulse they made due (`run/2`), once with all of them, in a turn under `<live>.Tasks` bounded by `timeout:` (§2.1). A pulse due later is armed for when it is due.
+- **Its outputs are sources:** each output's last good delivery and status is put in the process's table, and each output the surface binds is, in the surface's `sources:`, a `Macaw.Live.Derived.Source` naming the process's key and the output's path, so its entry's digest, and its manager, are the same for every page and every answer. Its manager reads it as any source (`fetch/2` answers the output, the derived source's own fault while it is down, or `loading` before its first), is never polled, and is told on its name's topic (§7) when it moved. **An output whose delivery and status are as they were is announced to no manager**, so it marks no reader.
+- **On the page** a derived source's output is a reader of its manager like any other (§2), its read a read of the manager's table (§2.2), drawn `stale` while the derived source is down with a last good output, as `fetch/2` draws it. A manager's message about it is read at once (§3), since the process debounced the pulse that made it. Before the socket connects, no derived process runs: the outputs are the `Macaw.Data.Derived.Output`s the env made, with no output yet, read as before; the connected mount reads them from the process.
+
+```test:live-data-derived-rule
+a derived source's output is computed once for every page reading it, by one process over its inputs' managers, and read through one manager of its own; no page process holds a chunk of an input's or an output's table; the derived process lingers after its last page leaves, then ends and leaves its inputs; a key names the engine's definitions and its inputs' managers, never what the engine holds
 ```
 
 ## 4. Push sources {#live-data-push}
@@ -304,6 +320,7 @@ a cell measured wider asks a larger budget, read from the window its manager hol
 - **A manager reads the clock for its reads' `now`.** It serves every page of the host at once, so no one page's now is its; each page still reads the clock once per pulse for its own requests and contexts ([01 §7](01-processes.md#live-proc-time)).
 - **A cell whose slots move renders once, when they answer.** It never shows its new settings over its old rows. A cell whose slots don't move renders at once.
 - **Change notification is addressed by the host's source name** (macaw#108): it is the only name a writer and a page share; per-page addressing would make a writer know which pages read it.
+- **Derived sources run once per host, their outputs managed sources** (macaw_live#78): a page's own engine computed the same outputs once a page and held the inputs and outputs in the page's process. A derived process per definition and inputs computes them once for every page, and its outputs, read through managers keyed by a stable entry, are held, finished and drawn as any source's. It runs its pulse in its own turns rather than the managers', since its state is the engine, not chunks.
 - **A host's memory budget is shared among its managers in proportion to what each holds** (macaw_live#79): no manager is starved for being first, eviction stays each manager's (its value decides what is uncovered and cheap to read again), and no coordinating process is needed; the budget table is a public ETS table the managers write their own rows of.
 - **A notice says what changed, and a manager reads only that** (macaw_live#77): a range, identities or everything, as macaw_data's notice carries them, so a write to one hour of a year-long series re-reads that hour.
 - **Detectors are named by the host on the supervisor, not by the source** (macaw_live#77): what to watch and how often is the host's knowledge of its backend (a cheap watermark query, a directory), and a detector polls on the host's interval. It runs in the manager's turns rather than a process of its own, since its state is the manager's to keep and a turn already bounds and isolates a poll; a process per detector would add a mailbox and a monitor and buy nothing.

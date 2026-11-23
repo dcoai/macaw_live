@@ -16,11 +16,10 @@ defmodule Macaw.Live.Page do
   | `digests` | each surface's sources' entries digested once, by surface and name, for their managers' keys |
   | `reads` | each managed reader's last read of its window, its status and delivery (spec/03 §2.1) |
   | `reading` | the read turns running, by manager key (Page.Reads, spec/03 §2.1) |
-  | `derived` | by surface, its `Macaw.Data.Derived.Engine`, when it declares derived sources (spec/03 §3) |
+  | `derived` | by surface, the process running its derived sources (`Macaw.Live.Derived`), its key and monitor, when it declares them (spec/03 §3.1) |
   | `mirrors` | the values of other processes' nodes this page reads, each with its sequence (spec/04 §1) |
   | `scopes` | the scopes past `:surface` and `:shared` (spec/04 §5): the visit joined for `:session`, the page's `:page` owner and its readers, and each surface's `:viewer` carrier |
   | `place` | for a page `Macaw.Live.mount_page/3` mounted or a persistent region, its place in the page DAG across processes: its holder, the graph, its exports edge and its readers, and the exports edges it reads (spec/04 §2, §3, §6) |
-  | `turn` | the running derived pulses by surface, each a `Macaw.Live.Turn` (spec/03 §2.1) |
   | `pulse` | the marks waiting for the next pulse and its timer, a `Macaw.Live.Pulse` (spec/03 §3) |
   | `waiting` | the cells whose slots were asked or changed, rendered once none of their readers waits for its manager (spec/03 §3) |
   | `due` | the page's next slide of its sliding readers, its monotonic ms and timer (spec/03 §2) |
@@ -59,7 +58,6 @@ defmodule Macaw.Live.Page do
             mirrors: %{},
             scopes: Macaw.Live.Page.Scopes.new(),
             place: nil,
-            turn: %{},
             pulse: nil,
             waiting: %{},
             due: %{},
@@ -111,7 +109,6 @@ defmodule Macaw.Live.Page do
           order: [String.t()],
           cells: %{String.t() => cell()},
           positions: %{String.t() => non_neg_integer()},
-          derived: MapSet.t(),
           sizes: %{String.t() => {number(), number()}},
           ratios: %{String.t() => number()},
           font: number() | nil,
@@ -136,7 +133,6 @@ defmodule Macaw.Live.Page do
           mirrors: map(),
           scopes: map(),
           place: map() | nil,
-          turn: %{term() => Macaw.Live.Turn.t()},
           pulse: term(),
           waiting: %{{String.t(), String.t()} => true},
           due: %{term() => {integer(), reference(), reference()}},
@@ -212,7 +208,7 @@ defmodule Macaw.Live.Page do
     Enum.each(held.cells, fn {_name, cell} -> Contained.stop(cell, held) end)
     page = page |> Mirrors.leave(name) |> Scopes.leave(name)
     page = page |> Data.leave(name, held, held.order) |> Data.leave_engine(name, held)
-    page = Pulse.slides(%{page | derived: Map.delete(page.derived, name)})
+    page = Pulse.slides(page)
     digests = for {{s, _source}, _d} = kept <- page.digests, s != name, into: %{}, do: kept
     page = %{page | digests: digests}
     waiting = for {{s, _c} = at, true} <- page.waiting, s != name, into: %{}, do: {at, true}
@@ -299,11 +295,6 @@ defmodule Macaw.Live.Page do
     end
   end
 
-  # A derived pulse's liveness bound passed: it is killed, the page keeps the engine it had
-  # with the edits replayed (spec/03 §2.1).
-  def handle_info({:macaw_live, :turn_timeout, key, token}, socket),
-    do: {:halt, Pulse.timed_out(socket, key, token)}
-
   # A read turn's liveness bound passed: killed, its readers keeping what they held
   # (spec/03 §2.1).
   def handle_info({:macaw_live, :read_timeout, key, token}, socket),
@@ -324,10 +315,6 @@ defmodule Macaw.Live.Page do
   # The pulse's debounce passed: it runs with every mark waiting (spec/03 §3).
   def handle_info({:macaw_live, :pulse, token}, socket), do: {:halt, Pulse.fired(socket, token)}
 
-  # A surface's derived pulse came due (spec/03 §3 stage 4).
-  def handle_info({:macaw_live, :derived, surface, token}, socket),
-    do: {:halt, Pulse.derived_due(socket, surface, token)}
-
   # The first wait's bound, passed after the mount stopped waiting.
   def handle_info({:macaw_live, :first_wait, _token}, socket), do: {:halt, socket}
 
@@ -335,7 +322,7 @@ defmodule Macaw.Live.Page do
     page = get(socket)
 
     case page && Pulse.down(socket, ref) do
-      # A derived pulse that crashed: the page and its engine as they were (spec/03 §2.1).
+      # A read turn that ended without answering: its readers keep what they held.
       {:ok, socket} ->
         {:halt, socket}
 
@@ -684,24 +671,17 @@ defmodule Macaw.Live.Page do
   defp reason({:crashed, reason}), do: reason
   defp reason(_drawn), do: nil
 
-  # The derived pulses running, each with whether another waits after it, and the cells
-  # waiting on their readers or pulses.
-  defp turn(%{turn: turns, reading: reading, waiting: waiting})
-       when turns == %{} and reading == %{} and waiting == %{},
-       do: :idle
+  # The read turns running, each with whether another waits after it, and the cells
+  # waiting on their readers.
+  defp turn(%{reading: reading, waiting: waiting}) when reading == %{} and waiting == %{},
+    do: :idle
 
-  defp turn(%{turn: turns, reading: reading, waiting: waiting}) do
+  defp turn(%{reading: reading, waiting: waiting}) do
     %{
       running:
-        turns
-        |> Map.new(fn {{:derived, surface}, turn} ->
-          {{:derived, surface}, %{again: turn.again}}
-        end)
-        |> Map.merge(
-          Map.new(reading, fn {{source, _, _, _}, turn} ->
-            {{:read, source}, %{again: MapSet.size(turn.again) > 0}}
-          end)
-        ),
+        Map.new(reading, fn {{source, _, _, _}, turn} ->
+          {{:read, source}, %{again: MapSet.size(turn.again) > 0}}
+        end),
       waiting: waiting |> Map.keys() |> Enum.sort()
     }
   end

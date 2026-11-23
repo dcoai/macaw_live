@@ -99,11 +99,12 @@ defmodule Macaw.Live.Test.Host do
     # Its managers first, then the page: whatever an idle manager sent is in the page's
     # mailbox ahead of the page's answer.
     sources = ask(view, &Macaw.Live.Page.get(&1).sources)
+    derived = ask(view, &Macaw.Live.Page.get(&1).derived)
 
     busy =
-      case managers(sources) do
+      case derived(derived) ++ managers(sources) do
         [] -> ask(view, &busy(Macaw.Live.Page.get(&1)))
-        managers -> managers
+        busy -> busy
       end
 
     case busy do
@@ -142,11 +143,12 @@ defmodule Macaw.Live.Test.Host do
   # The view's turns answered, with its contained cells left as they are.
   def settle_turns(view) do
     sources = ask(view, &Macaw.Live.Page.get(&1).sources)
+    derived = ask(view, &Macaw.Live.Page.get(&1).derived)
 
     busy =
-      case managers(sources) do
+      case derived(derived) ++ managers(sources) do
         [] -> ask(view, &turns(Macaw.Live.Page.get(&1)))
-        managers -> managers
+        busy -> busy
       end
 
     case busy do
@@ -172,6 +174,18 @@ defmodule Macaw.Live.Test.Host do
     turns(page) ++ cells
   end
 
+  # Each derived process the page joined that is busy, and its inputs' managers: its turn,
+  # its inputs' turns and work, or itself while a change it was told of waits for its
+  # step. A step armed on the clock waits for the test's advance, so it is not busy.
+  defp derived(derived) do
+    for {_surface, %{pid: pid}} <- derived,
+        {:ok, info} <- [Macaw.Live.Derived.info(pid, :infinity)],
+        busy <-
+          Enum.map(info.turns, &{:turn, &1}) ++
+            managers(for {_source, input} <- info.inputs, do: {nil, %{pid: input}}),
+        do: busy
+  end
+
   # Each manager the page reads that is busy: its turns, or itself while work waits.
   defp managers(sources) do
     for {_key, %{pid: pid}} <- sources,
@@ -189,9 +203,7 @@ defmodule Macaw.Live.Test.Host do
   # page reductions once the test has moved on (the perf test's idle page, macaw_live#37).
   # Asked in the page's process, so `self()` is the page.
   defp turns(page) do
-    running =
-      for({_key, turn} <- page.turn, do: {:turn, turn.pid}) ++
-        for {_key, turn} <- page.reading, do: {:turn, turn.pid}
+    running = for {_key, turn} <- page.reading, do: {:turn, turn.pid}
 
     ending =
       case Keyword.fetch(page.config, :live) do
@@ -304,7 +316,16 @@ defmodule Macaw.Live.Test.Host do
   @doc false
   # The source managers the view's page reads of `source`, each `{pid, info}`.
   def managers(view, source) do
-    for {{^source, _entry, _reads, _viewer}, %{pid: pid}} <- page(view).sources,
+    page = page(view)
+
+    inputs =
+      for {_surface, %{pid: derived}} <- page.derived,
+          {:ok, %{inputs: inputs}} <- [Macaw.Live.Derived.info(derived, :infinity)],
+          {^source, pid} <- inputs,
+          do: pid
+
+    for pid <-
+          Enum.uniq(for({{^source, _, _, _}, %{pid: pid}} <- page.sources, do: pid) ++ inputs),
         {:ok, info} <- [Macaw.Live.Manager.info(pid, :infinity)],
         do: {pid, info}
   end

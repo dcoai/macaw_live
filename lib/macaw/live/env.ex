@@ -92,22 +92,6 @@ defmodule Macaw.Live.Env do
 
   defp with_derived(faults), do: faults
 
-  @doc false
-  # The names of the derived sources a surface's engine runs, those it put in its sources.
-  @spec derived(keyword()) :: MapSet.t()
-  def derived(env) do
-    case env[:derived] do
-      nil ->
-        MapSet.new()
-
-      engine ->
-        for {[name], _schema} <- Macaw.Data.Derived.Engine.schemas(engine),
-            match?({%Macaw.Data.Derived.Output{}, _}, Map.get(env[:sources], name)),
-            into: MapSet.new(),
-            do: name
-    end
-  end
-
   # The keys mount/3 shares with show/2, worded as show/2 words them.
   defp shown(env) do
     sources =

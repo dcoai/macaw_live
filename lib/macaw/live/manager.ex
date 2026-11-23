@@ -295,6 +295,9 @@ defmodule Macaw.Live.Manager do
   # A writer's notice of the source's name (spec/03 §7): what it names read again, once a
   # burst.
   def handle_info({:macaw_live, :changed, name, what}, %{name: name, value: %Value{}} = state) do
+    # A derived output's owner tells its manager when it has an output to read: a read it
+    # answered `loading` waits for this, not for its backoff.
+    state = if Macaw.Live.Derived.Source.told?(state.entry), do: unretry(state), else: state
     {:noreply, state |> noticed([%Change{source: name, what: what}]) |> work()}
   end
 
@@ -769,6 +772,13 @@ defmodule Macaw.Live.Manager do
         state = %{state | served: served(delivery, state.served)}
         state |> unretry() |> staling() |> status(:live)
 
+      # A derived output not yet published: its readers drawn `loading`, read again when
+      # its owner tells (or, should that never come, after the backoff).
+      {:error, :loading} ->
+        if Macaw.Live.Derived.Source.told?(state.entry),
+          do: failed(state, :read),
+          else: state |> failed(:read) |> status({:down, :loading})
+
       {:error, reason} ->
         state |> failed(:read) |> status({:down, reason})
     end
@@ -946,6 +956,7 @@ defmodule Macaw.Live.Manager do
   defp polled(%{description: %Description{supports: supports}} = state) do
     cond do
       :push in supports or state.readers == %{} -> disarm(state, :poll)
+      Macaw.Live.Derived.Source.told?(state.entry) -> disarm(state, :poll)
       Map.has_key?(state.timers, :poll) -> state
       true -> arm(state, :poll, state.tick)
     end

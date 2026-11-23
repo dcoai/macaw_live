@@ -11,7 +11,6 @@ defmodule Macaw.Live.FlakesTest do
 
   alias Macaw.Live.Clock.Manual
   alias Macaw.Live.Test.{Fixtures, Gate, Reports, Streams}
-  alias Macaw.Live.Turn
 
   setup :start_live
 
@@ -190,32 +189,32 @@ defmodule Macaw.Live.FlakesTest do
        context do
     tasks = Macaw.Live.Supervisor.child(context.live, :tasks)
     clock = {Arming, {context.clock, self(), tasks}}
-    page = %Macaw.Live.Page{derived: %{"s" => %{engine: :value}}, config: [clock: clock]}
-    key = {:derived, "s"}
-    opts = [live: context.live, clock: clock, timeout: 100]
-    me = self()
+    entry = Map.fetch!(Fixtures.sources([]), "services")
+    request = Macaw.Data.Source.Request.new!(now: Fixtures.now())
+    manager = Macaw.Live.Manager.key("services", entry, request, false)
+    inputs = [{"services", {manager, [entry: entry, clock: {Manual, context.clock}]}}]
+    key = Macaw.Live.Derived.key(Fixtures.engine(), [{"services", manager}])
 
-    work = fn value ->
-      # The work moves the clock first, as a gated source's fetch does.
-      Manual.advance(context.clock, 50)
-      send(me, :worked)
-      value
-    end
+    {:ok, derived} =
+      Macaw.Live.Derived.ensure(context.live, key,
+        engine: Fixtures.engine(),
+        inputs: inputs,
+        clock: clock,
+        timeout: 100,
+        debounce: 0
+      )
 
-    page = Turn.ask(page, key, work, opts)
-    %{^key => %Turn{token: token, started: started}} = page.turn
+    # Its input held: a step armed, then run, its bound armed before its turn's task.
+    assert_receive {:arming, {:macaw_live, :timer, :step, _token}, _children}, 5_000
+    Manual.advance(context.clock, 0)
+    assert_receive {:arming, {:macaw_live, :turn_timeout, _token}, children}, 5_000
+    # No task the derived process started ran when its bound was armed.
+    callers =
+      for child <- children,
+          {:dictionary, dictionary} <- [Process.info(child, :dictionary)],
+          do: dictionary |> Keyword.get(:"$callers", []) |> List.first()
 
-    # No work running yet when the bound was armed: it is `timeout:` from the start.
-    assert_received {:arming, {:macaw_live, :turn_timeout, ^key, ^token}, []}
-    receive do: (:worked -> :ok)
-    assert started == 0
-
-    assert [{100, me, {:macaw_live, :turn_timeout, key, token}}] ==
-             Manual.pending(context.clock)
-
-    # 100 ms after the start, 50 of them the work's: the bound fires.
-    Manual.advance(context.clock, 50)
-    assert_received {:macaw_live, :turn_timeout, ^key, ^token}
+    refute derived in callers
   end
 
   test "a gatekeeper stopped leaves its gate open at once: no transition waits on a keeper that has gone (the cell test's batches, under load)" do

@@ -290,6 +290,109 @@ defmodule Macaw.Live.Test.Scenarios do
     end
   end
 
+  @doc false
+  # spec/07 §12: `pages` pages each mounting the `:derived` fixture (two derived sources
+  # over services and metrics, metrics of `metrics:` rows), one change a step pushed to
+  # metrics: per step the node's, the pages' and the derived process's reductions, the
+  # derived sources' runs, and the pages' memory after.
+  def managed_derived(context, opts \\ []) do
+    pages = Keyword.get(opts, :pages, 10)
+    steps = Keyword.get(opts, :steps, 3)
+    rows = Keyword.get(opts, :metrics, 500)
+    run = System.unique_integer([:positive])
+    mount = [derived: :engine, debounce: 0, metrics: rows]
+
+    views =
+      for p <- 1..pages do
+        {:ok, view, _html} =
+          Macaw.Live.Test.Host.visit(context, [{{:derived, "md#{run}p#{p}"}, mount}])
+
+        Macaw.Live.Test.Host.settle(view)
+        view
+      end
+
+    Manual.advance(context.clock, 0)
+    Enum.each(views, &Macaw.Live.Test.Host.settle/1)
+    derived = derived(views)
+
+    measured =
+      for step <- 1..steps do
+        pids = Enum.map(views, & &1.pid)
+        before = Map.new(pids ++ derived, &{&1, reductions(&1)})
+        runs = runs(derived)
+        {node0, _} = :erlang.statistics(:reductions)
+
+        {:ok, change} =
+          Macaw.Data.Delivery.new(
+            [%{"t" => Fixtures.now(), "v" => 1.0, "host" => "m#{run}s#{step}"}],
+            types: %{"t" => :time, "v" => :number, "host" => :category}
+          )
+
+        Macaw.Live.Test.Host.push(hd(views), "metrics", change)
+        Enum.each(views, &Macaw.Live.Test.Host.settle/1)
+        Manual.advance(context.clock, 0)
+        Enum.each(views, &Macaw.Live.Test.Host.settle/1)
+        {node1, _} = :erlang.statistics(:reductions)
+        spent = fn group -> group |> Enum.map(&(reductions(&1) - before[&1])) |> Enum.sum() end
+
+        %{
+          runs: runs(derived) - runs,
+          reductions: %{node: node1 - node0, pages: spent.(pids), derived: spent.(derived)}
+        }
+      end
+
+    memory =
+      for view <- views do
+        :erlang.garbage_collect(view.pid)
+        {:memory, bytes} = Process.info(view.pid, :memory)
+        {:binary, binaries} = Process.info(view.pid, :binary)
+        %{memory: bytes, binary: binaries |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
+      end
+
+    %{steps: measured, memory: memory, derived: length(derived), views: views}
+  end
+
+  # The derived processes the pages joined, each once.
+  defp derived(views) do
+    views
+    |> Enum.flat_map(fn view ->
+      for {_surface, %{pid: pid}} <- Macaw.Live.Test.Host.page(view).derived, do: pid
+    end)
+    |> Enum.uniq()
+  end
+
+  # The derived sources' runs, summed over the processes.
+  defp runs(derived) do
+    for pid <- derived,
+        {:ok, info} <- [Macaw.Live.Derived.info(pid, :infinity)],
+        {_path, n} <- Macaw.Data.Derived.Engine.runs(info.engine),
+        reduce: 0,
+        do: (sum -> sum + n)
+  end
+
+  defmodule ManagedDerived do
+    @moduledoc false
+    @behaviour Macaw.Live.Bench
+    alias Macaw.Live.Test.Scenarios
+
+    @impl true
+    def name, do: "07 §12 a derived source over a 500-row input, 10 pages, a change"
+    @impl true
+    def setup, do: Scenarios.context()
+
+    @impl true
+    def measure(context) do
+      m = Scenarios.managed_derived(context, pages: 10, steps: 1)
+      [step] = m.steps
+      page = Enum.max_by(m.memory, & &1.memory)
+
+      %{
+        reductions: Map.put(step.reductions, :runs, step.runs),
+        flat: %{page_memory_bytes: page.memory, page_binary_bytes: page.binary}
+      }
+    end
+  end
+
   defmodule ManagedSeries do
     @moduledoc false
     @behaviour Macaw.Live.Bench

@@ -29,6 +29,7 @@ defmodule Macaw.Live.Data do
   alias Macaw.Component.Drawn
   alias Macaw.Data.{Delivery, Table}
   alias Macaw.Data.Derived.Engine
+  alias Macaw.Live.Derived
   alias Macaw.Data.Source.{Finish, Request}
   alias Macaw.Live.{Manager, Owners}
   alias Macaw.Live.Manager.Read
@@ -56,23 +57,10 @@ defmodule Macaw.Live.Data do
   def fetched?(_reader), do: false
 
   @doc false
-  # Whether a reader reads through a manager: a host source's, or a derived source's output
-  # the surface's engine doesn't run (a host's own `Macaw.Data.Derived.Output`, read as any
-  # source). One the engine runs is delivered from its outputs (spec/03 §3 stage 4).
+  # Whether a reader reads through a manager: every source's, a derived source's output
+  # among them (spec/03 §3.1).
   @spec managed?(map(), map()) :: boolean()
-  def managed?(held, %{reader: {:derived, name, _request}}),
-    do: not MapSet.member?(Map.get(held, :derived, MapSet.new()), name)
-
   def managed?(_held, reader), do: fetched?(reader)
-
-  @doc false
-  # Whether a reader reads a derived source the surface's engine runs, delivered from the
-  # engine's outputs (spec/03 §3 stage 4).
-  @spec engined?(map(), map()) :: boolean()
-  def engined?(held, %{reader: {:derived, name, _request}}),
-    do: MapSet.member?(Map.get(held, :derived, MapSet.new()), name)
-
-  def engined?(_held, _reader), do: false
 
   @doc false
   # The source name a fetched reader reads.
@@ -91,48 +79,135 @@ defmodule Macaw.Live.Data do
     end)
   end
 
-  @doc false
-  # The readers a surface's derived sources read (spec/03 §3 stage 4): for each host source
-  # its engine reads, a reader of the whole source, `"<surface>/derived/<source>"`,
-  # subscribed to that source's manager, so the engine is shown each change of it.
-  # `{page, names}`.
-  @spec join_engine(struct(), String.t(), map()) :: {struct(), MapSet.t()}
-  def join_engine(page, surface, held) do
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{engine: engine}} ->
-        Enum.reduce(Engine.sources_read(engine), {page, MapSet.new()}, fn source, acc ->
-          if Map.has_key?(held.env[:sources], source) do
-            # The whole source, asked as a slot asking nothing more would ask it.
-            request = %Request{now: page.now, viewer: held.env[:viewer]}
-            reader = %{cell: :derived, slot: source, reader: {:source, source, request}}
-            subscribe(acc, surface, held, reader, engine_reader(surface, source))
-          else
-            acc
-          end
-        end)
+  # -- derived sources (spec/03 §3.1) --------------------------------------------------------
 
-      :error ->
-        {page, MapSet.new()}
+  @doc false
+  # A surface's derived sources joined: the host's process running its engine over the
+  # managers of the sources it reads (`Macaw.Live.Derived`), found or started, the page
+  # watching it, and each output the engine runs put in the surface's sources as a
+  # `Macaw.Live.Derived.Source` of that process, read through its own manager as any
+  # source. `{page, held}`; a surface with no derived sources, or one already joined, as
+  # it was.
+  @spec join_engine(struct(), String.t(), map(), DateTime.t()) :: {struct(), map()}
+  def join_engine(page, surface, held, now) do
+    env = held.env
+
+    case env[:derived] do
+      %Engine{} = engine ->
+        live = env[:live]
+        inputs = inputs(held, engine, now)
+
+        key =
+          Derived.key(engine, Enum.map(inputs, fn {source, {mkey, _opts}} -> {source, mkey} end))
+
+        held = %{held | env: Keyword.put(env, :sources, outputs(env, engine, live, key))}
+
+        page =
+          case Map.fetch(page.derived, surface) do
+            {:ok, _joined} ->
+              page
+
+            :error ->
+              opts = [
+                engine: engine,
+                inputs: inputs,
+                viewer: env[:viewer],
+                clock: env[:clock],
+                timeout: env[:timeout]
+              ]
+
+              case Derived.ensure(live, key, opts) do
+                {:ok, pid} ->
+                  :ok = Derived.join(pid, self())
+                  joined = %{pid: pid, key: key, opts: opts, ref: Process.monitor(pid)}
+                  %{page | derived: Map.put(page.derived, surface, joined)}
+
+                {:error, _reason} ->
+                  page
+              end
+          end
+
+        {page, held}
+
+      nil ->
+        {page, held}
+    end
+  end
+
+  # Each source the engine reads that the host maps, with its manager's key and the
+  # options a manager of it starts with, read whole as a slot asking nothing more asks it.
+  defp inputs(held, engine, now) do
+    env = held.env
+
+    for source <- Engine.sources_read(engine), Map.has_key?(env[:sources], source) do
+      entry = Map.fetch!(env[:sources], source)
+      request = Request.new!(now: now, viewer: env[:viewer])
+      independent? = independent_source?(held, source)
+      key = Manager.key(source, entry, request, independent?)
+      viewer = if independent?, do: nil, else: request.viewer
+
+      opts = [
+        entry: entry,
+        params: request.params,
+        as_of: request.as_of,
+        viewer: viewer,
+        clock: env[:clock],
+        tick: env[:tick],
+        timeout: env[:timeout],
+        stale_after: env[:stale_after]
+      ]
+
+      {source, {key, opts}}
+    end
+  end
+
+  # The surface's sources with each output the engine runs (each put there as its
+  # `Macaw.Data.Derived.Output`, `Macaw.Live.Env`) read from the derived process instead.
+  defp outputs(env, engine, live, key) do
+    for {[name] = path, schema} <- Engine.schemas(engine),
+        match?({%Macaw.Data.Derived.Output{}, _}, Map.get(env[:sources], name)),
+        reduce: env[:sources] do
+      sources ->
+        source = %Derived.Source{live: live, key: key, path: path, schema: schema}
+        Map.put(sources, name, {source, nil})
     end
   end
 
   @doc false
-  # The name of the reader a surface's engine reads a source by.
-  @spec engine_reader(String.t(), String.t()) :: String.t()
-  def engine_reader(surface, source), do: surface <> "/derived/" <> source
-
-  @doc false
-  # The engine's readers unsubscribed, at unmount.
+  # A surface's derived sources left, at unmount: the page no longer holds its process.
   @spec leave_engine(struct(), String.t(), map()) :: struct()
   def leave_engine(page, surface, _held) do
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{engine: engine}} ->
-        engine
-        |> Engine.sources_read()
-        |> Enum.reduce(page, &unsubscribe(&2, engine_reader(surface, &1)))
+    case Map.pop(page.derived, surface) do
+      {%{pid: pid, ref: ref}, derived} ->
+        Process.demonitor(ref, [:flush])
+        :ok = Derived.leave(pid, self())
+        %{page | derived: derived}
 
-      :error ->
+      {nil, _derived} ->
         page
+    end
+  end
+
+  # A watched derived process ended: joined again to the one restarted or started.
+  defp derived_down(page, ref) do
+    case Enum.find(page.derived, fn {_surface, joined} -> joined.ref == ref end) do
+      {surface, joined} ->
+        live = Keyword.fetch!(page.config, :live)
+
+        derived =
+          case Derived.ensure(live, joined.key, joined.opts) do
+            {:ok, pid} ->
+              :ok = Derived.join(pid, self())
+              Map.put(page.derived, surface, %{joined | pid: pid, ref: Process.monitor(pid)})
+
+            {:error, _reason} ->
+              Map.delete(page.derived, surface)
+          end
+
+        {:ok, %{page | derived: derived}, []}
+
+      nil ->
+        :error
     end
   end
 
@@ -335,16 +410,18 @@ defmodule Macaw.Live.Data do
     {page, {source, digest, reads, viewer}}
   end
 
-  # Whether a reader's slot reads a source that declares itself viewer-independent, read
-  # with the anonymous viewer by one manager for every viewer (spec/03 §6). An engine's
-  # reader of a source reads it as the surface's slots do.
-  defp independent?(held, %{cell: :derived, slot: source}) do
+  # Whether a source a slot of the surface reads declares itself viewer-independent: a
+  # derived source's input is read as the surface's slots read it (spec/03 §6).
+  defp independent_source?(held, source) do
     Enum.any?(held.validated.cells, fn {_name, cell} ->
       Enum.any?(cell.slots, fn {_slot, slot} ->
         match?(%{source: ^source, description: %{viewer_independent: true}}, slot)
       end)
     end)
   end
+
+  # Whether a reader's slot reads a source that declares itself viewer-independent, read
+  # with the anonymous viewer by one manager for every viewer (spec/03 §6).
 
   defp independent?(held, %{cell: cell, slot: slot}) do
     match?(
@@ -412,7 +489,7 @@ defmodule Macaw.Live.Data do
         end
 
       nil ->
-        :error
+        derived_down(page, ref)
     end
   end
 
@@ -477,12 +554,6 @@ defmodule Macaw.Live.Data do
   defp outcome(_page, held, %{reader: {:state, name}}, _last),
     do: {:live, state_delivery(name, held.state.values)}
 
-  defp outcome(page, held, %{reader: {:derived, name, request}} = reader, last) do
-    if managed?(held, reader),
-      do: read(page, held, reader, last),
-      else: derived(page, held, reader, name, request)
-  end
-
   defp outcome(page, held, reader, last), do: read(page, held, reader, last)
 
   # A managed reader's window as its last read turn read it from its manager's publication
@@ -502,61 +573,6 @@ defmodule Macaw.Live.Data do
   defp read_as({status, nil}, last), do: {status, last}
   defp read_as({_status, %Read{} = read}, _last), do: {:read, read}
   defp read_as({status, delivery}, _last), do: {status, delivery}
-
-  # A derived source's output the surface's engine holds, finished for the reader's request
-  # and reduced to its budget, as fetch/2 finishes a source that honors nothing; its status
-  # the engine's: a source down with a last good output is drawn stale.
-  defp derived(page, held, reader, name, request) do
-    surface = held.validated.surface.name
-
-    with {:ok, %{engine: engine}} <- Map.fetch(page.derived, surface),
-         status = Map.get(Engine.status(engine), [name], :loading),
-         %Delivery{} = output <- Map.get(Engine.outputs(engine), [name]) do
-      description = slot_description(held, reader)
-
-      with {:ok, finished} <- Finish.finish(output, description, request),
-           {:ok, reduced} <- Finish.reduce(finished, description.schema, request.budget) do
-        {status, clamped(reduced, reader)}
-      else
-        {:error, faults} -> {{:invalid, faults}, nil}
-      end
-    else
-      :error -> {:loading, nil}
-      nil -> {Map.get(derived_status(page, surface), [name], :loading), nil}
-    end
-  end
-
-  defp derived_status(page, surface) do
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{engine: engine}} -> Engine.status(engine)
-      :error -> %{}
-    end
-  end
-
-  defp slot_description(held, reader) do
-    cell = Map.fetch!(held.validated.cells, reader.cell)
-    Map.fetch!(cell.slots, reader.slot).description
-  end
-
-  @doc false
-  # The deliveries and schemas a surface's engine reads: each source's whole window read
-  # from its manager, by the engine's readers (spec/03 §3 stage 4). `{deliveries,
-  # schemas}`, a source not held yet absent.
-  @spec engine_inputs(struct(), String.t(), Engine.t()) :: {map(), map()}
-  def engine_inputs(page, surface, engine) do
-    live = Keyword.fetch!(page.config, :live)
-
-    for source <- Engine.sources_read(engine),
-        name = engine_reader(surface, source),
-        {:ok, %{key: key}} <- [Map.fetch(page.readers, name)],
-        not MapSet.member?(page.pending, name),
-        {_status, %Delivery{} = delivery} <- [Map.get(page.reads, name)],
-        {:ok, index, _status} <- [Reader.index(live, key)],
-        reduce: {%{}, %{}} do
-      {deliveries, schemas} ->
-        {Map.put(deliveries, source, delivery), Map.put(schemas, source, index.schema)}
-    end
-  end
 
   @doc false
   # A reader's budget at its cell's measured size (spec/03 §10): the component's budget in
@@ -603,12 +619,6 @@ defmodule Macaw.Live.Data do
     delivery
   end
 
-  # A slot the ceiling cut says the runtime brought it within budget (spec/03 §10).
-  defp clamped(%Delivery{served: served} = delivery, %{clamped: true}),
-    do: %{delivery | served: %{served | reduced_by: :runtime}}
-
-  defp clamped(delivery, _reader), do: delivery
-
   @doc false
   # Whether two entries are alike, so a pulse delivering one where the other is held marks
   # nothing (spec/03 §3 stage 3): the drawn state equal, and each delivery by its table's
@@ -629,9 +639,8 @@ defmodule Macaw.Live.Data do
   def same_delivery?(x, y), do: x === y
 
   @doc false
-  # The cells the named readers belong to, `[{surface, cell}]`, each once; an engine's
-  # reader as `{surface, :derived}`.
-  @spec cells(struct(), [String.t()]) :: [{String.t(), String.t() | :derived}]
+  # The cells the named readers belong to, `[{surface, cell}]`, each once.
+  @spec cells(struct(), [String.t()]) :: [{String.t(), String.t()}]
   def cells(page, names) do
     for name <- names,
         {:ok, %{at: {surface, cell, _slot}}} <- [Map.fetch(page.readers, name)],

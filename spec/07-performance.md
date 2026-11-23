@@ -99,7 +99,7 @@ pointer motion sends nothing to the server; an idle surface arms no timer and sp
 
 ## 8. The harness {#live-perf-harness}
 
-`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's, §10's and §11's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
+`mix macaw_live.bench` runs `Macaw.Live.Bench` over §1–§7's, §10's, §11's and §12's scenarios: each scenario five times after a settling run, reporting per move the median and range of reductions per process, milliseconds of work, the diff's bytes and the crossings' flat sizes, as visualize's harness reports (spec/12 §6). The pinned bounds live in the tests, each beside the measurement it was set from; a bound changes only with this file.
 
 ```test:live-perf-harness-rule
 the bench task runs every scenario of this file and reports reductions, milliseconds, bytes and flat sizes for each; every bound of this file is asserted by a test in reductions, bytes or words and none in milliseconds
@@ -160,6 +160,24 @@ With the host's memory budget (macaw_live#79, [03 §2.4](03-live-data.md#live-da
 
 ```test:live-perf-managed-rule
 a polled 1,000,000-row time series read by 10 pages in 3 overlapping sliding windows costs one manager's reads a poll, its open chunk and later, not a read a window a page
+```
+
+With derived sources run once per host (macaw_live#78, [03 §3.1](03-live-data.md#live-data-derived)), measured 2026-11-23: unchanged, since the scenario has no derived source (node reductions a poll 1.87–2.39 M, the pages' 176,529–192,658, the managers' 36,842–41,369, finishes 3–4; a page's referenced binaries 4,731–4,816 bytes).
+
+## 12. A derived source read by many pages {#live-perf-derived}
+
+**A derived source is computed once a change for every page that reads it** (dco-tek/macaw/macaw#108, [03 §3.1](03-live-data.md#live-data-derived)). The reference is the `:derived` fixture with metrics of 500 rows: two derived sources, `both` (a row per services and metrics row) and `total` (a row per `both` row); ten pages each mount it. One change is measured: a row pushed to metrics, every page settled, the derived pulse run.
+
+| Bound | One change |
+|---|---|
+| derived processes | **one**, for every page |
+| the derived sources' runs | **two**, `both` and `total` once each, not once a page |
+| the pages' reductions | **at most 150,000** together |
+
+Measured 2026-11-23, against each page running its own engine before it (macaw_live#78): the derived sources' runs a change **20 → 2**; the node's reductions **3.39–3.50 M → 0.99–1.06 M**; the pages' **291,232–319,478 → 96,722–99,254**, the derived process's 3,249–4,535; a page's referenced binary bytes **40,062–40,076 → 3,053–3,067** (it held the engine's inputs and outputs), its process memory 602,512 → 602,800 bytes.
+
+```test:live-perf-derived-rule
+a derived source over a 500-row input read by 10 pages runs once a change in one process, its two derived sources once each, the pages' reductions at most 150,000
 ```
 
 ## Decisions made in this file {#live-perf-decisions}

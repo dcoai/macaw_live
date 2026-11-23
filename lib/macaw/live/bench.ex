@@ -44,7 +44,8 @@ defmodule Macaw.Live.Bench do
     Macaw.Live.Test.Scenarios.Boundary,
     Macaw.Live.Test.Scenarios.Idle,
     Macaw.Live.Test.Scenarios.Encode,
-    Macaw.Live.Test.Scenarios.ManagedSeries
+    Macaw.Live.Test.Scenarios.ManagedSeries,
+    Macaw.Live.Test.Scenarios.ManagedDerived
   ]
 
   @runs 5

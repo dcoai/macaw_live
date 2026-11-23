@@ -6,8 +6,9 @@ defmodule Macaw.Live.Page.Mount do
   # source managers (`Macaw.Live.Reader`); connected, its readers subscribe to their
   # managers and the mount waits up to `first_wait:` for their answers, each contained
   # cell's process is started on its inputs and drawn `loading` until it answers.
-  # The page's live settings are taken from its first mount, and a surface's derived
-  # sources' engine is held by the page (spec/03 §3 stage 4).
+  # The page's live settings are taken from its first mount. A surface's derived sources
+  # run in the host's process for them (`Macaw.Live.Derived`, spec/03 §3.1), joined before
+  # its readers are made, so each output is a source its readers read through a manager.
   #
   # The cells are built and proved by `Macaw.Live.Page.Render`.
 
@@ -25,6 +26,7 @@ defmodule Macaw.Live.Page.Mount do
   @spec build(Page.t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
           {:ok, Page.t(), map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
   def build(page, validated, state, env, now) do
+    {page, env} = derived(page, validated, env, now)
     fetch_env = Page.fetch_env(env, state, now)
 
     with {:ok, readers} <- Macaw.Surface.readers(validated, fetch_env),
@@ -38,7 +40,6 @@ defmodule Macaw.Live.Page.Mount do
         positions: validated.order |> Enum.with_index() |> Map.new(),
         cells: %{},
         now: now,
-        derived: Macaw.Live.Env.derived(env),
         sizes: %{},
         ratios: %{},
         font: nil,
@@ -65,6 +66,8 @@ defmodule Macaw.Live.Page.Mount do
   @spec closed(Page.t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
           {:ok, Page.t(), map()}
   def closed(page, validated, state, env, now) do
+    {page, env} = derived(page, validated, env, now)
+
     held = %{
       validated: validated,
       state: state,
@@ -74,7 +77,6 @@ defmodule Macaw.Live.Page.Mount do
       positions: %{},
       cells: %{},
       now: now,
-      derived: Macaw.Live.Env.derived(env),
       sizes: %{},
       ratios: %{},
       font: nil,
@@ -87,8 +89,7 @@ defmodule Macaw.Live.Page.Mount do
       page = %{configured(page, env) | now: now}
       name = validated.surface.name
       page = %{page | surfaces: Map.put(page.surfaces, name, held)}
-      {page, _waiting} = engine(page, name, held)
-      {:ok, Pulse.shown_engine(page, name), held}
+      {:ok, page, held}
     else
       {:ok, page, held}
     end
@@ -104,9 +105,8 @@ defmodule Macaw.Live.Page.Mount do
     # The bound armed before anything subscribes (macaw_live#37).
     deadline = Pulse.deadline(page, held.env[:first_wait])
     {page, _waiting} = Data.join(page, name, held, held.order)
-    {page, _waiting} = engine(page, name, held)
     page = Pulse.await(page, deadline)
-    page = page |> Pulse.shown_engine(name) |> Pulse.slides()
+    page = Pulse.slides(page)
     {page, Data.entries(page, held, held.order)}
   end
 
@@ -150,30 +150,21 @@ defmodule Macaw.Live.Page.Mount do
         do: source
   end
 
-  # A surface's derived sources' engine held by the page (spec/03 §3 stage 4), and its
-  # readers of the sources it reads subscribed to their managers. A pane opening keeps the engine
-  # it ran while closed.
-  defp engine(%Page{derived: running} = page, name, held) do
-    case held.env[:derived] do
-      nil ->
-        {page, MapSet.new()}
-
-      _engine when is_map_key(running, name) ->
-        {page, MapSet.new()}
-
-      engine ->
-        derived = %{
-          engine: engine,
-          outputs: Macaw.Data.Derived.Engine.outputs(engine),
-          status: Macaw.Data.Derived.Engine.status(engine),
-          timer: nil
-        }
-
-        Data.join_engine(%{page | derived: Map.put(page.derived, name, derived)}, name, held)
+  # A connected surface's derived sources joined (`Macaw.Live.Data.join_engine/4`): its
+  # outputs read from the host's process for them. Before the socket connects, and for a
+  # surface with none, the env as it is. A pane opening finds them joined.
+  defp derived(page, validated, env, now) do
+    if env[:mode] == :live and env[:derived] != nil do
+      name = validated.surface.name
+      {page, held} = Data.join_engine(page, name, %{validated: validated, env: env}, now)
+      {page, held.env}
+    else
+      {page, env}
     end
   end
 
   # The page's live settings, taken from its first mount.
+
   defp configured(%Page{config: []} = page, env),
     do: %{
       page

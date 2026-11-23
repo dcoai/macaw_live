@@ -191,7 +191,12 @@ defmodule Macaw.Live.PulseTest do
     Manual.advance(clock, 0)
     settle(view)
     assert render(view) =~ "Rows: 7 rows"
-    engine = fn -> page(view).derived[s].engine end
+    # The engine the host's derived process runs for the surface (spec/03 §3.1).
+    engine = fn ->
+      {:ok, info} = Macaw.Live.Derived.info(page(view).derived[s].pid, :infinity)
+      info.engine
+    end
+
     runs = Engine.runs(engine.())
     Reports.listen("#{s}-both")
     Reports.listen("#{s}-total")

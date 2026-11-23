@@ -242,7 +242,8 @@ host's tree
 LiveView's own tree
  └ the page's LiveView                 the host's: holds %Macaw.Live.Page{}
     ├ (monitors) contained cells       one per contained cell of each mounted surface
-    ├ (monitors) its turns             while a read or a derived pulse runs
+    ├ (monitors) its turns             while a read runs
+    ├ (monitors) its derived processes while a surface runs derived sources (03 §3.1)
     ├ (monitors) its source managers   while a reader reads one
     └ sticky region LiveViews          one per persistent region, their own processes (04 §3)
 ```
@@ -251,11 +252,12 @@ LiveView's own tree
 |---|---|---|---|
 | **the page** (the host's LiveView) | `%Macaw.Live.Page{}` (§4.1) | the LiveView's life | itself, its contained cells (each stops on the page's `:DOWN`) and its turn; LiveView rejoins and mounts again |
 | **a contained cell** ([02](02-contained-cells.md)) | one contained value | from the connected mount to the page's end | itself only: drawn `crashed`, restarted by the page with a backoff |
-| **a turn** ([03 §2.1](03-live-data.md#live-data-turns)) | a manager's read, a page's reads of its readers' windows, or a copy of its `Macaw.Data.Derived.Engine` value | one read or pulse | itself only: a manager reads again after its backoff, a page's readers keep what they held, an engine is kept as it was |
+| **a turn** ([03 §2.1](03-live-data.md#live-data-turns)) | a manager's read, a page's reads of its readers' windows, or a derived process's copy of its `Macaw.Data.Derived.Engine` value | one read or pulse | itself only: a manager reads again after its backoff, a page's readers keep what they held, an engine is kept as it was |
 | **a proof** (§3.3) | one cell's assigns | one render | itself only: the cell is drawn `crashed` |
 | **a region** ([04 §3](04-cross-process.md#live-edges-regions)) | a `%Macaw.Live.Page{}` of its own surfaces | across live navigation | itself and its cells; LiveView rejoins it |
 | **a `:shared` owner** ([04 §4](04-cross-process.md#live-edges-shared)) | one surface instance's shared state | while viewers are joined, then `linger:` | itself; restarted by `Owners` at its initial values, its viewers rejoining |
 | **a source manager** ([03 §2](03-live-data.md#live-data-monitor)) | one source's chunks on the host, for one params, `as_of` and viewer, published in its ETS table | while a reader is subscribed, then `linger:` | itself; restarted by `Owners`, its pages subscribing again and keeping what their cells hold until it answers |
+| **a derived process** ([03 §3.1](03-live-data.md#live-data-derived)) | one engine of a surface's derived sources over its inputs' managers, its outputs published in its ETS table | while a page holds the surface, then 5,000 ms | itself; restarted by `Owners` with its engine as defined, its pages joining again, its outputs' managers keeping the last output they hold |
 
 **Nothing is linked to the page, and the page traps no exits.** A LiveView's process belongs to LiveView, and trapping exits there would change how it ends with its transport. So the page **monitors** every process it starts, and each contained cell and turn **monitors the page** and stops when it goes. A crash below the page is a `:DOWN` the page reads; the page's end is a `:DOWN` each of them reads.
 
@@ -272,16 +274,16 @@ a contained cell, a turn and a proof each crashing leave the page and every othe
 | `surfaces` | by name: the validated surface, its `Macaw.State`, its env, its readers ([03 §1](03-live-data.md#live-data-readers)), and per cell its last proved assigns and what they rendered, its pending inputs, its process and restarts; and `plain`, the written names it has learned declare no `values_from` (§5.2) |
 | `sources` | each source manager the page's readers subscribe to, by key, with the page's readers of it ([03 §2](03-live-data.md#live-data-monitor)) |
 | `readers` | each managed reader: its cell and slot, its manager's key, its window and budget ([03 §1](03-live-data.md#live-data-readers)) |
-| `reads` | each managed reader's last read of its window: its status and its read, never its rows ([03 §2.2](03-live-data.md#live-data-hold)); a derived engine's reader, its delivery |
-| `derived` | the page's `Macaw.Data.Derived.Engine`, when any derived source is declared ([03 §3](03-live-data.md#live-data-pulses)) |
+| `reads` | each managed reader's last read of its window: its status and its read, never its rows ([03 §2.2](03-live-data.md#live-data-hold)), a derived source's output's among them |
+| `derived` | by surface, the host's process running its derived sources, its key and its monitor, when it declares any ([03 §3.1](03-live-data.md#live-data-derived)) |
 | `mirrors` | the values of other processes' nodes this page reads, each with its sequence ([04 §1](04-cross-process.md#live-edges-protocol)) |
-| `turn`, `reading` | the running derived pulses with their waiting edits, and the running read turns ([03 §2.1](03-live-data.md#live-data-turns)) |
+| `reading` | the running read turns ([03 §2.1](03-live-data.md#live-data-turns)) |
 | `pulse` | the marks waiting for the next pulse and its timer ([03 §3](03-live-data.md#live-data-pulses)) |
 | `instances` | each mounted cell's instance id to its surface and cell |
 | `now` | the instant of the last pulse (§7) |
 | `budget` | the visit's event budget, a `Macaw.Live.Visit.Budget` built from `event_budget:` at the first client event, or `nil` before it and for `:unlimited` (§5.1) |
 
-**It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a source's chunks are its manager's table's alone (a reader holds its read, [03 §2.2](03-live-data.md#live-data-hold)), a derived reader's delivery its derived value's, a contained value is its cell's and, once proved, its component's assigns.
+**It holds no copy of a value another place holds:** a state's values are its `Macaw.State`'s, a source's chunks are its manager's table's alone (a reader holds its read, [03 §2.2](03-live-data.md#live-data-hold)), a derived source's output its manager's table's ([03 §3.1](03-live-data.md#live-data-derived)), a contained value is its cell's and, once proved, its component's assigns.
 
 ```test:live-proc-page-value-rule
 the page's value holds each state only in its Macaw.State, each reader's last read of its manager's chunks, its derived value and the last proved assigns of each cell; info/1 reports them; rebuilding it from the surfaces, the same events and the same deliveries gives an equal value

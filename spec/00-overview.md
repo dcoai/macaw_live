@@ -9,7 +9,7 @@
 | `Macaw.Live.Page` | the runtime's value a page process holds: its surfaces, their states, its readers' subscriptions and last reads, the `Macaw.Data.Derived.Engine` value, mirrors and cells ([01 §4](01-processes.md#live-proc-tree)) | `Visualize.Board.Server` (its loop, not its state) |
 | `Macaw.Live.Surface`, `Macaw.Live.CellComponent` | the surface's function component and the per-cell LiveComponent ([01 §3](01-processes.md#live-proc-render)) | `Visualize.Components.Board`, `Visualize.Components.Board.Cell` |
 | `Macaw.Live.Proof` | rendering a cell's markup in a process of its own before the page renders it ([01 §3.3](01-processes.md#live-proc-proof)) | `Visualize.Components.Chart` (its drawing process, D-206, D-216) |
-| `Macaw.Live.Turn`, `Macaw.Live.Page.Reads` | a derived pulse, and a page's reads of its readers' windows, run beside the page ([03 §2.1](03-live-data.md#live-data-turns)) | `Visualize.Board.Server.Turn` |
+| `Macaw.Live.Page.Reads`, `Macaw.Live.Derived` | a page's reads of its readers' windows, run beside the page, and a surface's derived sources run once per host ([03 §2.1](03-live-data.md#live-data-turns), [§3.1](03-live-data.md#live-data-derived)) | `Visualize.Board.Server.Turn` |
 | `Macaw.Live.Clock` | the runtime's clock, a behavior, with a system and a manual implementation ([01 §7](01-processes.md#live-proc-time)) | new |
 | `Macaw.Live.Cell` | the contained cell: a process holding one contained value ([02](02-contained-cells.md)) | `Visualize.Board.Cell` |
 | `Macaw.Live.Data`, `Macaw.Live.Pulse` | the page's readers, their subscriptions and its ranked pulses ([03](03-live-data.md)) | `Visualize.Board.Server.Budgets`, `Visualize.Board.Server` |

@@ -12,7 +12,6 @@ defmodule Macaw.Live.Pulse do
   | a visitor's or the host's event that changed state | at once |
   | a source manager's change to a reader's window, a sliding window's tick | `debounce:` ms after the first such mark, `0` at once |
   | a source manager's answer to a reader waiting for it | at once |
-  | a derived source's pulse | when its engine says it is due |
 
   A pulse takes every mark waiting when it runs, whatever made it due, so marks within a
   debounce, from any number of sources, are one pulse.
@@ -26,8 +25,9 @@ defmodule Macaw.Live.Pulse do
   3. **Deliveries:** when a manager answers, or tells a reader its window changed, each
      reader's window is read from what the manager published and compared with the
      delivery its cell holds: an equal one marks nothing.
-  4. **Derived sources:** `Macaw.Data.Derived.Engine` is shown the changed deliveries
-     (`Engine.push/4`) and its due pulse runs in a turn; an unchanged answer marks no reader.
+  4. **Derived sources** run once per host, beside the page (`Macaw.Live.Derived`): their
+     outputs are sources with managers of their own, read as stage 3 reads any source,
+     and an unchanged answer is announced to no manager, so it marks no reader.
   5. **Publish:** each node another process reads, on its edge (spec/04).
   6. **Cells** (last): every cell with a changed setting or delivery, once, with all of
      them, when none of its readers still waits for its manager: a cell whose slots were
@@ -41,8 +41,7 @@ defmodule Macaw.Live.Pulse do
   at, and its timer.
   """
 
-  alias Macaw.Data.Derived.Engine
-  alias Macaw.Live.{Clock, Data, Page, Turn}
+  alias Macaw.Live.{Clock, Data, Page}
   alias Macaw.Live.Page.{Legal, Reads}
 
   defstruct marks: %{}, due: nil, timer: nil, token: nil
@@ -189,7 +188,6 @@ defmodule Macaw.Live.Pulse do
 
     page
     |> Data.cells(MapSet.to_list(page.sliding))
-    |> Enum.reject(&match?({_surface, :derived}, &1))
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Enum.reduce(socket, fn {surface, cells}, socket -> moved(socket, surface, cells) end)
   end
@@ -361,17 +359,6 @@ defmodule Macaw.Live.Pulse do
     end
   end
 
-  @doc false
-  # A tick asked of a surface's derived sources' engine, in a turn beside the page (spec/03
-  # §2.1): started at once when none runs, else once after the one that does.
-  @spec tick(Page.t(), {:derived, String.t()}) :: Page.t()
-  def tick(page, {:derived, surface} = key) do
-    clock = Keyword.fetch!(page.config, :clock)
-    ms = Clock.monotonic_ms(clock)
-    page = unarm_derived(page, surface)
-    Turn.ask(page, key, &Engine.run(&1, ms), page.config)
-  end
-
   # -- stage 3: deliveries --------------------------------------------------------------
 
   @doc false
@@ -384,7 +371,13 @@ defmodule Macaw.Live.Pulse do
     page = Page.get(socket)
 
     if Map.has_key?(page.sources, key) do
-      {waited, changed} = Enum.split_with(Map.keys(statuses), &MapSet.member?(page.pending, &1))
+      # A derived source's output is the answer of a pulse its owner debounced already
+      # (spec/03 §3.1): read at once, as a waiting reader's answer is, never debounced again.
+      immediate? = Macaw.Live.Derived.Source.told?(page.sources[key].opts[:entry])
+
+      {waited, changed} =
+        Enum.split_with(Map.keys(statuses), &(immediate? or MapSet.member?(page.pending, &1)))
+
       {page, _names} = Data.answered(page, key, statuses)
       socket = Page.put(socket, Reads.read(page, waited))
       Enum.reduce(changed, socket, &mark(&2, {:read, &1}))
@@ -419,38 +412,16 @@ defmodule Macaw.Live.Pulse do
   end
 
   @doc false
-  # A turn's answer (spec/03 §2.1, §3 stage 4): a surface's engine's pulse, taken, then
-  # handed on; `:error` for a reference no turn holds.
+  # A read turn's answer (spec/03 §2.1), taken, then handed on; `:error` for a reference no
+  # read turn holds.
   @spec answered(Phoenix.LiveView.Socket.t(), reference(), term()) ::
           {:ok, Phoenix.LiveView.Socket.t()} | :error
   def answered(socket, ref, answer) do
-    with %Page{} = page <- Page.get(socket) do
-      case Turn.by_ref(page, ref) do
-        {:ok, _turn} ->
-          {:ok, page, turn} = Turn.answered(page, ref, answer)
-          {:ok, socket |> Page.put(page) |> turned(turn)}
-
-        :error ->
-          case Reads.answered(page, ref, answer) do
-            {:ok, page, names} -> {:ok, socket |> Page.put(page) |> delivered(names)}
-            :error -> :error
-          end
-      end
+    with %Page{} = page <- Page.get(socket),
+         {:ok, page, names} <- Reads.answered(page, ref, answer) do
+      {:ok, socket |> Page.put(page) |> delivered(names)}
     else
       _other -> :error
-    end
-  end
-
-  @doc false
-  # A turn's liveness bound passed (spec/03 §2.1).
-  @spec timed_out(Phoenix.LiveView.Socket.t(), term(), reference()) ::
-          Phoenix.LiveView.Socket.t()
-  def timed_out(socket, key, token) do
-    with %Page{} = page <- Page.get(socket),
-         {:ok, page, turn} <- Turn.timeout(page, key, token) do
-      socket |> Page.put(page) |> stopped(turn)
-    else
-      _other -> socket
     end
   end
 
@@ -460,62 +431,33 @@ defmodule Macaw.Live.Pulse do
   @spec down(Phoenix.LiveView.Socket.t(), reference()) ::
           {:ok, Phoenix.LiveView.Socket.t()} | :error
   def down(socket, ref) do
-    with %Page{} = page <- Page.get(socket) do
-      case Turn.down(page, ref) do
-        {:ok, page, turn} ->
-          {:ok, socket |> Page.put(page) |> stopped(turn)}
-
-        :error ->
-          case Reads.down(page, ref) do
-            {:ok, page, names} -> {:ok, socket |> Page.put(page) |> delivered(names)}
-            :error -> :error
-          end
-      end
+    with %Page{} = page <- Page.get(socket),
+         {:ok, page, names} <- Reads.down(page, ref) do
+      {:ok, socket |> Page.put(page) |> delivered(names)}
     else
       _other -> :error
     end
   end
 
-  # An engine's pulse answered: a pulse asked meanwhile started, and the cells reading what
-  # moved handed it.
-  defp turned(socket, %{key: {:derived, surface}} = turn) do
-    page = Page.get(socket)
-    page = if turn.again, do: tick(page, turn.key), else: page
-    socket |> Page.put(page) |> derived_answered(surface)
-  end
-
-  # An engine's pulse killed or crashed: the page keeps the engine it had (spec/03 §2.1).
-  defp stopped(socket, %{key: {:derived, _surface} = key} = turn) do
-    page = Page.get(socket)
-    Page.put(socket, if(turn.again, do: tick(page, key), else: page))
-  end
-
   # Each cell reading the named readers marked, handed its entry once none of its readers
-  # waits; a surface's engine reading one is shown its delivery (stage 4). Each control
-  # offering a state whose `values_from` reads one of their sources is marked too, and
-  # renders with its values read anew (spec/01 §5.3).
+  # waits. Each control offering a state whose `values_from` reads one of their sources is
+  # marked too, and renders with its values read anew (spec/01 §5.3).
   defp delivered(socket, []), do: socket
 
   defp delivered(socket, names) do
     page = Page.get(socket)
-    {engines, cells} = Enum.split_with(Data.cells(page, names), &match?({_s, :derived}, &1))
 
     marked =
-      Enum.reduce(cells, page.waiting, fn at, waiting -> Map.put_new(waiting, at, :delivered) end)
+      page
+      |> Data.cells(names)
+      |> Enum.reduce(page.waiting, fn at, waiting -> Map.put_new(waiting, at, :delivered) end)
 
     marked =
       Enum.reduce(offering(page, names), marked, fn at, waiting ->
         Map.put(waiting, at, :offered)
       end)
 
-    socket = Page.put(socket, %{page | waiting: marked})
-
-    socket =
-      engines
-      |> Enum.uniq()
-      |> Enum.reduce(socket, fn {surface, :derived}, s -> shown(s, surface) end)
-
-    ready(socket)
+    socket |> Page.put(%{page | waiting: marked}) |> ready()
   end
 
   @doc false
@@ -577,139 +519,8 @@ defmodule Macaw.Live.Pulse do
     end
   end
 
-  # Whether a cell still waits: a reader of it not yet answered by its manager, or its
-  # surface's engine's pulse running when it reads a derived source the engine runs.
-  defp waits?(page, held, surface, cell) do
-    readers = Map.get(held.readers, cell, [])
-
-    not Data.answered?(page, held, cell) or
-      (Enum.any?(readers, &Data.engined?(held, &1)) and Turn.running?(page, {:derived, surface}))
-  end
-
-  # -- stage 4: derived sources ---------------------------------------------------------
-
-  defp shown(socket, surface), do: Page.put(socket, shown_engine(Page.get(socket), surface))
-
-  @doc false
-  # A surface's engine shown its sources' deliveries (`Engine.push/4`), and its pulse armed
-  # on the clock when it becomes due.
-  @spec shown_engine(Page.t(), String.t()) :: Page.t()
-  def shown_engine(page, surface) do
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{engine: engine} = derived} ->
-        {deliveries, schemas} = Data.engine_inputs(page, surface, engine)
-        clock = Keyword.fetch!(page.config, :clock)
-        ms = Clock.monotonic_ms(clock)
-        engine = Engine.push(engine, deliveries, schemas, ms)
-        page = %{page | derived: Map.put(page.derived, surface, %{derived | engine: engine})}
-
-        page =
-          Turn.edit(page, {:derived, surface}, &{:ok, Engine.push(&1, deliveries, schemas, ms)})
-
-        arm_derived(page, surface, Engine.due(engine), ms)
-
-      :error ->
-        page
-    end
-  end
-
-  defp arm_derived(page, _surface, nil, _ms), do: page
-
-  defp arm_derived(page, surface, due, ms) do
-    case Map.fetch!(page.derived, surface) do
-      %{timer: {^due, _timer, _token}} ->
-        page
-
-      derived ->
-        page = unarm_derived(page, surface)
-        clock = Keyword.fetch!(page.config, :clock)
-        token = make_ref()
-        message = {:macaw_live, :derived, surface, token}
-        timer = Clock.send_after(clock, self(), message, max(due - ms, 0))
-        derived = %{derived | timer: {due, timer, token}}
-        %{page | derived: Map.put(page.derived, surface, derived)}
-    end
-  end
-
-  defp unarm_derived(page, surface) do
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{timer: {_due, timer, _token}} = derived} ->
-        Clock.cancel(Keyword.fetch!(page.config, :clock), timer)
-        %{page | derived: Map.put(page.derived, surface, %{derived | timer: nil})}
-
-      _other ->
-        page
-    end
-  end
-
-  @doc false
-  # A surface's derived pulse came due: run in a turn beside the page (spec/03 §2.1), once
-  # no reader of a source it reads still waits for its manager, so sources changing in one
-  # pulse are shown to it together and it runs once with all of them; the last of them to
-  # answer arms it again.
-  @spec derived_due(Phoenix.LiveView.Socket.t(), String.t(), reference()) ::
-          Phoenix.LiveView.Socket.t()
-  def derived_due(socket, surface, token) do
-    page = Page.get(socket)
-
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{timer: {_due, _timer, ^token}, engine: engine} = derived} ->
-        page = %{page | derived: Map.put(page.derived, surface, %{derived | timer: nil})}
-
-        inputs =
-          for source <- Engine.sources_read(engine), do: Data.engine_reader(surface, source)
-
-        if Enum.any?(inputs, &MapSet.member?(page.pending, &1)),
-          do: Page.put(socket, page),
-          else: Page.put(socket, tick(page, {:derived, surface}))
-
-      _other ->
-        socket
-    end
-  end
-
-  # The engine answered: each derived source whose output or state moved marks the cells
-  # reading it; an unchanged answer marks none. A pulse made due again is armed.
-  defp derived_answered(socket, surface) do
-    page = Page.get(socket)
-
-    case Map.fetch(page.derived, surface) do
-      {:ok, %{engine: engine} = derived} ->
-        moved =
-          for {[name] = path, output} <- Engine.outputs(engine),
-              not Data.same_delivery?(output, Map.get(derived.outputs, path)),
-              into: MapSet.new(),
-              do: name
-
-        status = Engine.status(engine)
-
-        moved =
-          Enum.reduce(status, moved, fn {[name] = path, state}, moved ->
-            if Map.get(derived.status, path) == state, do: moved, else: MapSet.put(moved, name)
-          end)
-
-        derived = %{derived | outputs: Engine.outputs(engine), status: status}
-        page = %{page | derived: Map.put(page.derived, surface, derived)}
-        clock = Keyword.fetch!(page.config, :clock)
-        page = arm_derived(page, surface, Engine.due(engine), Clock.monotonic_ms(clock))
-        held = Map.fetch!(page.surfaces, surface)
-
-        cells =
-          for {cell, readers} <- held.readers,
-              Enum.any?(readers, &derived_reader?(&1, moved)),
-              do: cell
-
-        socket |> Page.put(page) |> waiting(surface, cells, :delivered) |> ready()
-
-      :error ->
-        socket
-    end
-  end
-
-  defp derived_reader?(%{reader: {:derived, name, _request}}, moved),
-    do: MapSet.member?(moved, name)
-
-  defp derived_reader?(_reader, _moved), do: false
+  # Whether a cell still waits: a reader of it not yet answered by its manager.
+  defp waits?(page, held, _surface, cell), do: not Data.answered?(page, held, cell)
 
   # -- sliding windows --------------------------------------------------------------------
 
