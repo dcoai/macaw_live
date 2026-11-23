@@ -5,7 +5,9 @@ defmodule Macaw.Live.RenderTest do
   import Macaw.Live.Test.Host
   import ExUnit.CaptureLog
 
-  alias Macaw.Live.Test.{Diffs, Fixtures, Pages}
+  require Macaw.Live.Keyed
+
+  alias Macaw.Live.Test.{Diffs, Fixtures, Moves, Pages}
   alias Macaw.Live.{CellComponent, Page, Proof}
   alias Macaw.Surface
 
@@ -427,7 +429,7 @@ defmodule Macaw.Live.RenderTest do
 
   # live-proc-proof-placed
   @tag verifies: ["spec/01-processes.md#live-proc-proof-placed"]
-  test "a changed pure cell renders once per change, in its proof; what the proof answers is placed with the markup rendering in the component gives, for every built-in fixture and a HEEx render with a keyed comprehension, whose diff still sends only the entries that changed; a safe render crosses from the proof and through its component's update as one referenced binary",
+  test "a changed pure cell renders once per change, in its proof; what the proof answers is placed with the markup rendering in the component gives, for every built-in fixture and a HEEx render with a keyed comprehension, whose diff still sends only the entries that changed; a safe render crosses from the proof and through its component's update as one referenced binary, a keyed render as its parts' binaries",
        context do
     proof_placed(context)
   end
@@ -447,8 +449,19 @@ defmodule Macaw.Live.RenderTest do
         assert markup(placed) == markup(cell.module.render(cell.kind, cell.assigns))
 
         case placed do
-          {:safe, html} -> assert is_binary(html)
-          %Phoenix.LiveView.Rendered{} -> assert cell.module == Macaw.Live.Test.Keyed
+          {:safe, html} ->
+            assert is_binary(html)
+
+          %Phoenix.LiveView.Rendered{} ->
+            assert cell.module == Macaw.Live.Test.Keyed
+
+          keyed when Macaw.Live.Keyed.keyed?(keyed) ->
+            assert Enum.all?(
+                     [keyed.head, keyed.gap_before, keyed.gap_after, keyed.tail],
+                     &is_binary/1
+                   )
+
+            assert Enum.all?(keyed.rows, &is_binary(elem(&1, 2)))
         end
       end
     end
@@ -469,11 +482,91 @@ defmodule Macaw.Live.RenderTest do
 
     # A safe render crosses as one referenced binary: the proof's answer and the update
     # carry its reference, a few words whatever the markup's bytes.
+    count = page(view).surfaces["status"].cells["count_services"]
+    assert {:safe, html} = count.placed
+    assert is_binary(html)
+
+    {:safe, wide} =
+      Proof.render(Macaw.Live.Test.Label, :content, %{
+        count.assigns
+        | settings: %{"label" => String.duplicate("w", 200)}
+      })
+
+    assert byte_size(wide) > 64 and :erts_debug.flat_size({:safe, wide}) <= 16
+
+    # A keyed render crosses as its parts' binaries: its head, over 64 bytes, a reference.
     table = page(view).surfaces["status"].cells["table_services"]
-    assert {:safe, html} = table.placed
-    assert byte_size(html) > 64 and :erts_debug.flat_size(table.placed) <= 16
+    keyed? = Macaw.Live.Keyed.keyed?(table.placed)
+    assert keyed?
+    assert byte_size(table.placed.head) > 64 and :erts_debug.flat_size(table.placed.head) <= 8
 
     init = Macaw.Live.Page.Panes.init(page(view), page(view).surfaces["status"], table)
-    assert init.assigns == %{} and :erts_debug.flat_size(init.placed) <= 16
+    assert init.assigns == %{} and init.placed == table.placed
   end
+
+  # live-proc-keyed
+  @tag verifies: ["spec/01-processes.md#live-proc-keyed"]
+  test "a keyed render is placed by key: one changed row of the 1,000-row table sends that row alone, an append that row, a sort no row's markup, and a range move its gaps and the rows entering, never the head",
+       context do
+    keyed_placed(context)
+    keyed_range(context)
+  end
+
+  defp keyed_placed(context) do
+    table = Moves.table(context)
+    rows = Moves.thousand()
+    _first = Moves.push_rows(table, rows)
+
+    changed = Moves.push_rows(table, Moves.one_changed(rows))
+    assert Diffs.rows_sent(changed.diffs) == 1
+    assert Enum.any?(Diffs.sent(changed.diffs), &(&1 =~ "2020-01-01T00:00:00Z"))
+    refute Enum.any?(Diffs.sent(changed.diffs), &(&1 =~ "<thead"))
+
+    last = %{"t" => Fixtures.now(), "v" => 1_001.0, "host" => "h1001"}
+    appended = Moves.push_rows(table, Moves.one_changed(rows) ++ [last])
+    assert Diffs.rows_sent(appended.diffs) == 1
+    assert Enum.any?(Diffs.sent(appended.diffs), &(&1 =~ "h1001"))
+
+    # A sort moves every row and draws none again.
+    before = keys(table)
+    sorted = Moves.sort(table)
+    assert Diffs.rows_sent(sorted.diffs) == 0
+    assert Enum.sort(keys(table)) == Enum.sort(before) and keys(table) != before
+  end
+
+  # A live table drawing a range of its rows (macaw#440): its range event moves the range,
+  # and the diff carries the gaps and the rows entering it, never the head.
+  defp keyed_range(context) do
+    s = "range#{System.unique_integer([:positive])}"
+    mounts = [{{:big_table, s}, [ceiling: 5_000, row_height: 640, debounce: 0]}]
+    {:ok, view, _html} = visit(context, mounts)
+    settle(view)
+    table = %{view: view, surface: s, instance: "#{s}-table"}
+
+    {from, count, total} = held_table(table).placed.range
+    assert count < total
+    before = keys(table)
+    first = from + count
+
+    mw =
+      JSON.encode!(%{
+        "instance" => table.instance,
+        "name" => "range",
+        "value" => %{"first" => first}
+      })
+
+    {diffs, _} =
+      Diffs.during(view, fn -> render_hook(view, "mw-event", %{"mw" => mw}) && settle(view) end)
+
+    entering = keys(table) -- before
+    assert entering != [] and held_table(table).placed.range != {from, count, total}
+    assert Diffs.rows_sent(diffs) == length(entering)
+    refute Enum.any?(Diffs.sent(diffs), &(&1 =~ "<thead"))
+    assert Enum.any?(Diffs.sent(diffs), &(&1 =~ "data-mw-gap="))
+  end
+
+  defp held_table(table), do: page(table.view).surfaces[table.surface].cells["table"]
+
+  # The keys of the rows the table drew, in order.
+  defp keys(table), do: Enum.map(held_table(table).placed.rows, &elem(&1, 0))
 end

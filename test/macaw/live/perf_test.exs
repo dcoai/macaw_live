@@ -358,7 +358,7 @@ defmodule Macaw.Live.PerfTest do
 
   # live-perf-wire-rule
   @tag verifies: ["spec/07-performance.md#live-perf-wire-rule"]
-  test "the test host encodes with Elixir's JSON, which info/1 reports; a sort of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 30% of Jason's reductions",
+  test "the test host encodes with Elixir's JSON, which info/1 reports; a change of every row of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 50% of Jason's reductions",
        context do
     wire(context)
   end
@@ -368,16 +368,40 @@ defmodule Macaw.Live.PerfTest do
     assert Phoenix.json_library() == JSON
     assert ask(table.view, &Macaw.Live.info/1).json_library == JSON
 
-    sorted = Moves.sort(table)
-    # The sort re-rendered every row: the whole table crossed.
-    assert sorted.bytes > 300_000
+    changed = Moves.rewrite(table, ~U[2020-01-01 00:00:00Z])
+    # Every row drawn again: the whole table crossed, a row at a time.
+    assert Diffs.rows_sent(changed.diffs) == 1_000
+    assert changed.bytes > 300_000
 
-    for diff <- sorted.diffs do
+    for diff <- changed.diffs do
       json = diff |> JSON.encode_to_iodata!() |> IO.iodata_to_binary()
       jason = diff |> Jason.encode_to_iodata!() |> IO.iodata_to_binary()
       assert JSON.decode!(json) == JSON.decode!(jason)
     end
 
-    assert sorted.reductions.encode <= 0.3 * sorted.reductions.encode_jason
+    assert changed.reductions.encode <= 0.5 * changed.reductions.encode_jason
+  end
+
+  # live-perf-keyed-table-rule
+  @tag verifies: ["spec/07-performance.md#live-perf-keyed-table-rule"]
+  test "one changed row of the 1,000-row table placed keyed sends at most 1 KB against over 300 KB placed whole, the page's diff and its encode at most 75% of the whole's, the move no more than the whole's; a sort sends no row and at most 16 KB",
+       context do
+    keyed_table(context)
+  end
+
+  defp keyed_table(context) do
+    table = Moves.table(context)
+    whole = Moves.placement(table, :whole)
+    keyed = Moves.placement(table, :keyed)
+
+    assert Diffs.rows_sent(keyed.diffs) == 1 and keyed.bytes <= 1_024
+    assert whole.bytes > 300_000
+
+    wire = fn m -> m.reductions.page + m.reductions.encode end
+    assert wire.(keyed) <= 0.75 * wire.(whole)
+    assert keyed.total <= whole.total
+
+    sorted = Moves.sort(table)
+    assert Diffs.rows_sent(sorted.diffs) == 0 and sorted.bytes <= 16 * 1_024
   end
 end

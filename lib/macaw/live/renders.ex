@@ -22,10 +22,13 @@ defmodule Macaw.Live.Renders do
   leaves the cell unkeyed: proved each time, never held. The key is a term the memo
   compares exactly, so no two inputs share one.
 
-  **Only a safe render is held**, as the one binary the proof wrote
-  (`Macaw.Live.Proof.render/3`), so a hit copies its reference. A HEEx render carries its
+  **A safe render is held**, as the one binary the proof wrote
+  (`Macaw.Live.Proof.render/3`), and so is a keyed render (`Macaw.Live.Keyed`), each
+  part the binary the proof wrote, so a hit copies references. A HEEx render carries its
   change tracking and is proved each time.
   """
+
+  import Macaw.Live.Keyed, only: [keyed?: 1]
 
   alias Macaw.Data.{Delivery, Table}
   alias Macaw.Data.Table.Chunk
@@ -33,11 +36,14 @@ defmodule Macaw.Live.Renders do
   @typedoc "A memo key: `key/4`'s."
   @type key :: {module(), atom(), term(), map()}
 
-  @doc "The markup held under `key`: `{:ok, {:safe, binary}}`, or `:miss`."
-  @callback get(arg :: term(), key()) :: {:ok, {:safe, binary()}} | :miss
+  @typedoc "What a memo holds: a safe render's binary, or a keyed render, each part a binary."
+  @type held :: {:safe, binary()} | Macaw.Live.Keyed.t()
+
+  @doc "The markup held under `key`: `{:ok, held}`, or `:miss`."
+  @callback get(arg :: term(), key()) :: {:ok, held()} | :miss
 
   @doc "Holds `placed` under `key`: `:ok`."
-  @callback put(arg :: term(), key(), placed :: {:safe, binary()}) :: :ok
+  @callback put(arg :: term(), key(), placed :: held()) :: :ok
 
   @doc """
   A cell's key from its module, kind and assigns, and `viewer`, what names the viewer for
@@ -106,19 +112,32 @@ defmodule Macaw.Live.Renders do
 
   @doc false
   # The markup held under `key` in the supervisor's memo.
-  @spec get(atom(), key()) :: {:ok, {:safe, binary()}} | :miss
+  @spec get(atom(), key()) :: {:ok, held()} | :miss
   def get(live, key) do
     {module, arg} = memo(live)
     module.get(arg, key)
   end
 
   @doc false
-  # A proved render held under `key`: a safe one; anything else is proved each time.
+  # A proved render held under `key`: a safe one or a keyed render; anything
+  # else is proved each time.
   @spec put(atom(), key(), Macaw.Live.Proof.placed()) :: :ok
-  def put(live, key, {:safe, html} = placed) when is_binary(html) do
-    {module, arg} = memo(live)
-    module.put(arg, key, placed)
+  def put(live, key, placed) do
+    if held?(placed) do
+      {module, arg} = memo(live)
+      module.put(arg, key, placed)
+    else
+      :ok
+    end
   end
 
-  def put(_live, _key, _placed), do: :ok
+  defp held?({:safe, html}), do: is_binary(html)
+  defp held?(keyed) when keyed?(keyed), do: true
+  defp held?(_placed), do: false
+
+  @doc false
+  # The bytes of markup a held render is.
+  @spec bytes(held()) :: non_neg_integer()
+  def bytes({:safe, html}), do: byte_size(html)
+  def bytes(keyed) when keyed?(keyed), do: Macaw.Live.Keyed.bytes(keyed)
 end

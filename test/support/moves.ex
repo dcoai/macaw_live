@@ -170,18 +170,40 @@ defmodule Macaw.Live.Test.Moves do
     %{view: view, surface: s, instance: "#{s}-table"}
   end
 
-  # A live change of the whole table: a click on the sort button of the column its state
-  # doesn't sort by, re-rendering every row. The diffs it sent, the page's reductions, and each
-  # library's encode of the diffs (`encode_to_iodata!/1`, as Phoenix's serializer calls
-  # it) counted in a process of its own: `Phoenix.json_library/0`'s and Jason's.
+  # A live sort of the table: a click on the sort button of the column its state doesn't
+  # sort by. Placed keyed (spec/01 §3.2), it moves every row and draws none again. Measured
+  # as `wire/2` measures a move.
   def sort(table) do
     held = Host.page(table.view).surfaces[table.surface]
     by = if Macaw.State.values(held.state)["sort"] == "v", do: "host", else: "v"
+
+    wire(table, fn ->
+      render_click(element(table.view, "##{table.instance} button[value=#{by}]"))
+    end)
+  end
+
+  # A live change of every row of the table (spec/07 §10): a snapshot of 1,000 rows, each
+  # at time `at`, which a caller moves from the time the rows were last sent with, so every
+  # row is drawn and sent again. Measured as `wire/2` measures a move.
+  def rewrite(table, %DateTime{} = at) do
+    rows = Macaw.Live.Test.Rows.rows(1_000, at)
+    [{manager, info}] = Host.managers(table.view, "plain")
+    {:ok, delivery} = Macaw.Live.Test.Rows.delivery(rows, position: info.position + 1)
+
+    wire(table, fn ->
+      send(manager, Macaw.Data.Source.Push.snapshot_message(info.ref, delivery))
+    end)
+  end
+
+  # A move of the table and what it sent: the diffs, the page's reductions, and each
+  # library's encode of the diffs (`encode_to_iodata!/1`, as Phoenix's serializer calls
+  # it) counted in a process of its own: `Phoenix.json_library/0`'s and Jason's.
+  defp wire(table, move) do
     page0 = reductions(table.view.pid)
 
     {diffs, _} =
       Diffs.during(table.view, fn ->
-        render_click(element(table.view, "##{table.instance} button[value=#{by}]"))
+        move.()
         Host.settle(table.view)
       end)
 
@@ -209,6 +231,94 @@ defmodule Macaw.Live.Test.Moves do
       diffs: diffs
     }
   end
+
+  # A snapshot of `rows` pushed to the table's source, `plain`, under its manager's
+  # subscription and positioned after what it holds, as the source would send one: the
+  # diffs the page sent, their bytes, and the page's and the manager's reductions.
+  def push_rows(table, rows) do
+    [{manager, info}] = Host.managers(table.view, "plain")
+    {:ok, delivery} = Macaw.Live.Test.Rows.delivery(rows, position: info.position + 1)
+    page0 = reductions(table.view.pid)
+
+    {diffs, _} =
+      Diffs.during(table.view, fn ->
+        send(manager, Macaw.Data.Source.Push.snapshot_message(info.ref, delivery))
+        Host.settle(table.view)
+      end)
+
+    %{
+      reductions: %{page: reductions(table.view.pid) - page0},
+      bytes: Diffs.bytes(diffs),
+      diffs: diffs
+    }
+  end
+
+  # The 1,000 rows the placement moves are measured on, and the same with one row's time
+  # changed: a column the table doesn't sort by, so the row keeps its place.
+  def thousand, do: Macaw.Live.Test.Rows.rows(1_000)
+
+  def one_changed(rows), do: List.update_at(rows, 499, &%{&1 | "t" => ~U[2020-01-01 00:00:00Z]})
+
+  # One row of the 1,000-row table changed, placed `form` (spec/01 §3.2): `:keyed`, the
+  # table's keyed render as its proof answers it, or `:whole`, the same render flattened
+  # to one binary, as a safe value is placed. The table is placed the 1,000 rows first,
+  # then the change is measured: its render (the proof's work, counted in a process of its
+  # own), the page's diff of the component's update, and the diff's encode under the
+  # host's JSON library; and the bytes it sent.
+  def placement(table, form) do
+    rows = thousand()
+    _first = place(table, rows, form)
+    place(table, one_changed(rows), form)
+  end
+
+  defp place(table, rows, form) do
+    page = Host.page(table.view)
+    surface = page.surfaces[table.surface]
+    held = surface.cells["table"]
+    {:ok, delivery} = Macaw.Live.Test.Rows.delivery(rows, [])
+    assigns = %{held.assigns | deliveries: %{held.assigns.deliveries | "rows" => delivery}}
+
+    {render, placed} =
+      Macaw.Live.Test.Work.reductions(fn ->
+        as_placed(form, Macaw.Live.Proof.render(held.module, held.kind, assigns))
+      end)
+
+    # Past any sequence the page sends while this measures.
+    seq = held.seq + 1_000_000 + System.unique_integer([:positive, :monotonic])
+    update = %{Macaw.Live.Page.Panes.init(page, surface, held) | seq: seq, placed: placed}
+    page0 = reductions(table.view.pid)
+
+    {diffs, _} =
+      Diffs.during(table.view, fn ->
+        Host.ask(table.view, fn _socket ->
+          Phoenix.LiveView.send_update(Macaw.Live.CellComponent,
+            id: table.instance,
+            update: update
+          )
+        end)
+
+        Host.ask(table.view, fn _socket -> :ok end)
+      end)
+
+    page = reductions(table.view.pid) - page0
+
+    library = Phoenix.json_library()
+
+    {encode, _iodata} =
+      Macaw.Live.Test.Work.reductions(fn -> Enum.map(diffs, &library.encode_to_iodata!/1) end)
+
+    %{
+      reductions: %{render: render, page: page, encode: encode},
+      total: render + page + encode,
+      bytes: Diffs.bytes(diffs),
+      diffs: diffs
+    }
+  end
+
+  defp as_placed(:keyed, placed), do: placed
+
+  defp as_placed(:whole, placed),
+    do: {:safe, placed |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()}
 
   # A two-column table of `rows` numbers delivered, as a source's packed columns.
   def table_delivery(rows) do

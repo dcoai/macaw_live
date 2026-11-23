@@ -89,10 +89,20 @@ defmodule Macaw.Live.Test.Rows do
         do: Enum.take(held, request.budget),
         else: held
 
+    delivery(rows,
+      params: request.params,
+      window: request.window,
+      position: position(request)
+    )
+  end
+
+  @doc false
+  # `rows` delivered as this source delivers them, `served` its served fields.
+  def delivery(rows, served) do
     Delivery.new(rows,
       types: %{"t" => :time, "v" => :number, "host" => :category},
       schema: Schema.version(@schema),
-      served: [params: request.params, window: request.window, position: position(request)]
+      served: served
     )
   end
 

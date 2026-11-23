@@ -124,17 +124,17 @@ on the reference canvas a 2,500-item move's diff and frames together are between
 
 ## 10. The wire's encoding {#live-perf-wire}
 
-**A host encodes the wire with OTP's `:json`.** LiveView's serializer writes every diff with Phoenix's JSON library, a host setting (`config :phoenix, :json_library, ...`), Jason unless the host names another. Elixir's `JSON`, over OTP's `:json`, has the three functions Phoenix asks of it (`decode!/1`, `encode!/1`, `encode_to_iodata!/1`), so it needs no adapter, and it encodes the same diff, to the same bytes, in about a quarter of Jason's reductions: a sort of the 1,000-row table (the `big_table` fixture, every row re-rendered) measured 98,183 reductions against Jason's 378,438 for its 368,307 bytes in the harness (§8), and 104,093 against 460,559 for the 450,292 bytes of the same table in the render profiling that found it, once per viewer per diff.
+**A host encodes the wire with OTP's `:json`.** LiveView's serializer writes every diff with Phoenix's JSON library, a host setting (`config :phoenix, :json_library, ...`), Jason unless the host names another. Elixir's `JSON`, over OTP's `:json`, has the three functions Phoenix asks of it (`decode!/1`, `encode!/1`, `encode_to_iodata!/1`), so it needs no adapter, and it encodes the same diff, to the same bytes, in well under half of Jason's reductions: a change of every row of the 1,000-row table (the `big_table` fixture over a snapshot of 1,000 rows, every row drawn and sent again) measured 177,838 reductions against Jason's 442,174 for its 382,076 bytes in the harness (§8), once per viewer per diff. Placed whole, as one string, the same table encoded in about a quarter of Jason's reductions (98,183 against 378,438 for a sort's 368,307 bytes); placed keyed (§13) the diff is a string a row, and `:json`'s saving per string is smaller.
 - **Recommended to every host:** `config :phoenix, :json_library, JSON`, documented in `Macaw.Live`. macaw_live's test host and its harness run on it.
 - **Reported:** `Macaw.Live.info/1`'s `json_library` is the module in use ([01 §6](01-processes.md#live-proc-api)), so a host on Jason sees it.
-- **Measured:** the harness's encode scenario reports, for the sort, the page's reductions, the diff's bytes and its encode under the configured library and under Jason.
+- **Measured:** the harness's encode scenario reports, for the change of every row, the page's reductions, the diff's bytes and its encode under the configured library and under Jason.
 
-| Bound | The sort's diff |
+| Bound | The diff of a change of every row |
 |---|---|
-| its encode under the test host's library | **at most 30% of Jason's reductions** (measured 26%), the decoded diff equal under both |
+| its encode under the test host's library | **at most 50% of Jason's reductions** (measured 40%), the decoded diff equal under both |
 
 ```test:live-perf-wire-rule
-the test host encodes with Elixir's JSON, which info/1 reports; a sort of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 30% of Jason's reductions
+the test host encodes with Elixir's JSON, which info/1 reports; a change of every row of the 1,000-row table sends diffs that decode equal under JSON and Jason, JSON's encode costing at most 50% of Jason's reductions
 ```
 
 ## 11. A source read by many pages {#live-perf-managed}
@@ -180,6 +180,21 @@ Measured 2026-11-23, against each page running its own engine before it (macaw_l
 a derived source over a 500-row input read by 10 pages runs once a change in one process, its two derived sources once each, the pages' reductions at most 150,000
 ```
 
+## 13. A keyed table {#live-perf-keyed-table}
+
+**A change sends the rows it changed, never the table** ([01 §3.2](01-processes.md#live-proc-cells)). The built-in table answers a keyed render, placed by key: one changed row of the 1,000-row table (the `big_table` fixture, its rows set to 1,000, one row's time moved) is measured placed keyed and placed whole (the same render flattened to one binary, as a safe value is placed), each from its render (the proof's work) to the page's diff of the component's update and the diff's encode.
+
+| Bound | One changed row of 1,000 |
+|---|---|
+| bytes sent, keyed | **at most 1 KB**, one row (measured 418), against over 300 KB placed whole (measured 362,298) |
+| the page's diff and its encode, keyed | **at most 75% of the whole placement's** (measured 50,857–56,536 and 316, against 4,246 and 92,246) |
+| the move, keyed | **no more than the whole placement's** (measured 441,887–447,566 against 490,836): the table's render, about 391,000, is most of either |
+| a sort | **no row's markup, at most 16 KB** (measured 10,831): the rows move |
+
+```test:live-perf-keyed-table-rule
+one changed row of the 1,000-row table placed keyed sends at most 1 KB against over 300 KB placed whole, the page's diff and its encode at most 75% of the whole's, the move no more than the whole's; a sort sends no row and at most 16 KB
+```
+
 ## Decisions made in this file {#live-perf-decisions}
 
 - **100 ms is taken as 5,000,000 reductions, 25 ms as 1,250,000,** from visualize's measurement (3.6–4.2 M reductions for 70–90 ms, D-206); the runtime's own share of a move is bounded separately at 250,000, so a regression in the runtime can't hide inside a component's budget.
@@ -187,5 +202,6 @@ a derived source over a 500-row input read by 10 pages runs once a change in one
 - **The reference grid is the runtime's own test component,** not the Frame: the runtime's requirements are proved without `macaw_frame`, which holds itself to the same budget through this runtime.
 - **Crossing costs are bounded in flat words,** a deterministic count, rather than in time.
 - **Per-event work is bounded at 60,000 reductions and a 1.1 ratio between 10 and 400 cells,** which needs the core's `affected/2` indexed by state name.
-- **The wire's encode is bounded as a ratio to Jason's,** on the same diff, since its size is the component's and the saving is the library's.
+- **The wire's encode is bounded as a ratio to Jason's,** on the same diff, since its size is the component's and the saving is the library's. Its move is a change of every row, since a keyed table's sort sends no row (§13).
+- **A keyed table is bounded against its own render placed whole,** on the same move and the same harness, so the bound is the placement's saving, not the table's size.
 - **The stream's saving is bounded as a ratio to the same move in base64,** not as bytes, since a segment's size is the component's; the encode it saves is bounded against the encode's own reductions, measured beside the move, since the page's whole work on a move is the component's and the diff's as much as the carry's.

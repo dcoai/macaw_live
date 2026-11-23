@@ -5,7 +5,7 @@ defmodule Macaw.Live.Renders.Memory do
   supervisor's. It holds at most `entries:` renders (10,000) and `bytes:` bytes of markup
   (256 MiB), dropping the oldest past either; a render larger than `bytes:` is never
   held. Reads go to the table directly and send nothing; writes go through the process.
-  The markup is held as the binary the proof wrote, so a read copies its reference.
+  The markup is held as the binaries the proof wrote, so a read copies their references.
 
   The oldest is dropped, not the least recently read: a render is keyed by its inputs'
   versions, so a change leaves the old keys unread and they age out first, and a read
@@ -52,7 +52,7 @@ defmodule Macaw.Live.Renders.Memory do
   end
 
   @impl Macaw.Live.Renders
-  def put(arg, key, {:safe, html} = placed) when is_binary(html),
+  def put(arg, key, placed),
     do: GenServer.cast(Keyword.fetch!(arg, :name), {:put, key, placed})
 
   @impl GenServer
@@ -64,15 +64,16 @@ defmodule Macaw.Live.Renders.Memory do
   end
 
   @impl GenServer
-  def handle_cast({:put, key, {:safe, html} = placed}, state) do
+  def handle_cast({:put, key, placed}, state) do
     state = drop(state, key)
+    bytes = Macaw.Live.Renders.bytes(placed)
 
-    if byte_size(html) > state.bytes do
+    if bytes > state.bytes do
       {:noreply, state}
     else
       :ets.insert(state.name, {key, placed, state.seq})
-      :ets.insert(state.order, {state.seq, key, byte_size(html)})
-      state = %{state | seq: state.seq + 1, held: state.held + byte_size(html)}
+      :ets.insert(state.order, {state.seq, key, bytes})
+      state = %{state | seq: state.seq + 1, held: state.held + bytes}
       {:noreply, evict(state)}
     end
   end
@@ -80,10 +81,11 @@ defmodule Macaw.Live.Renders.Memory do
   # A key's entry removed, if it holds one.
   defp drop(state, key) do
     case :ets.lookup(state.name, key) do
-      [{_key, {:safe, html}, seq}] ->
+      [{_key, _placed, seq}] ->
+        [{^seq, ^key, bytes}] = :ets.lookup(state.order, seq)
         :ets.delete(state.name, key)
         :ets.delete(state.order, seq)
-        %{state | held: state.held - byte_size(html)}
+        %{state | held: state.held - bytes}
 
       [] ->
         state

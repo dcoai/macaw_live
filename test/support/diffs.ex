@@ -37,4 +37,23 @@ defmodule Macaw.Live.Test.Diffs do
   @doc false
   # Whether any diff re-renders the LiveView's own template (anything but components).
   def parent?(diffs), do: Enum.any?(diffs, &(map_size(Map.drop(&1, [:c, :title])) > 0))
+
+  @doc false
+  # Every binary the diffs carry, wherever nested: the markup they send.
+  def sent(diffs) when is_list(diffs), do: Enum.flat_map(diffs, &sent/1)
+  def sent(diff) when is_map(diff), do: diff |> Map.values() |> Enum.flat_map(&sent/1)
+  def sent(binary) when is_binary(binary), do: [binary]
+  def sent(_leaf), do: []
+
+  @doc false
+  # The table rows the diffs send: each binary opening a `<tr`.
+  def rows_sent(diffs), do: diffs |> sent() |> Enum.count(&String.starts_with?(&1, "<tr"))
+
+  @doc false
+  # The bytes the diffs are, JSON-encoded as the socket carries them, uncompressed.
+  def bytes(diffs),
+    do:
+      diffs
+      |> Enum.map(&IO.iodata_length(Phoenix.json_library().encode_to_iodata!(&1)))
+      |> Enum.sum()
 end

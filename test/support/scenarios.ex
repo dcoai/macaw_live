@@ -126,13 +126,16 @@ defmodule Macaw.Live.Test.Scenarios do
     alias Macaw.Live.Test.{Moves, Scenarios}
 
     @impl true
-    def name, do: "07 §10 the wire's encode, a sort of the 1,000-row table"
-    # Each move sorts by the column the table's state doesn't, so every move re-renders
-    # every row.
+    def name, do: "07 §10 the wire's encode, every row of the 1,000-row table changed"
+    # Each move sets every row's time to one no move before it set, so every move draws
+    # and sends every row again.
     @impl true
     def setup, do: Moves.table(Scenarios.context())
     @impl true
-    def measure(table), do: table |> Moves.sort() |> Map.take([:reductions, :bytes])
+    def measure(table) do
+      at = DateTime.add(~U[2020-01-01 00:00:00Z], Scenarios.item(1_000_000) + 1)
+      table |> Moves.rewrite(at) |> Map.take([:reductions, :bytes])
+    end
   end
 
   defmodule EventCost do

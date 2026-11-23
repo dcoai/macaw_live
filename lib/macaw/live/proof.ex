@@ -23,13 +23,16 @@ defmodule Macaw.Live.Proof do
   """
 
   alias Macaw.Data.Bounded
+  require Macaw.Live.Keyed, as: Keyed
   alias Phoenix.LiveView.Rendered
 
   @typedoc """
   What a proof rendered, as the page places it (`render/3`): a safe value written out to
-  one binary, or the `%Phoenix.LiveView.Rendered{}` a HEEx render answered, proved whole.
+  one binary, a keyed render (`Macaw.Live.Keyed`, such as macaw's built-in table answers)
+  each part written out to a binary of its own, or the `%Phoenix.LiveView.Rendered{}` a HEEx render
+  answered, proved whole.
   """
-  @type placed :: {:safe, binary()} | Rendered.t()
+  @type placed :: {:safe, binary()} | Keyed.t() | Rendered.t()
 
   @typedoc "Why a proof failed."
   @type reason ::
@@ -53,6 +56,10 @@ defmodule Macaw.Live.Proof do
     * **A safe value** is written out (`Phoenix.HTML.Safe.to_iodata/1`) to one binary,
       `{:safe, binary}`, which the page places whole: the proof's answer and the
       component's update copy its reference, never the markup.
+    * **A keyed render** (`Macaw.Live.Keyed`, the shape macaw's built-in table answers,
+      macaw#434) is answered as the struct, its head, gaps and tail and each row's markup written out
+      to a binary of its own, so the page places the rows by key (a one-row change sends
+      that row) and copies each part's reference, never its markup.
     * **A `%Phoenix.LiveView.Rendered{}`** (a HEEx render) is written out whole, which
       proves it, and answered as it is, so LiveView's change tracking is kept: placed, it
       evaluates in the page only what that tracking finds changed (a keyed comprehension
@@ -65,6 +72,9 @@ defmodule Macaw.Live.Proof do
       %Rendered{} = rendered ->
         _proved = Phoenix.HTML.Safe.to_iodata(rendered)
         rendered
+
+      keyed when Keyed.keyed?(keyed) ->
+        Keyed.written(keyed)
 
       html ->
         {:safe, html |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()}
