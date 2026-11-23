@@ -204,7 +204,7 @@ defmodule Macaw.Live.RegionTest do
     old = watch(p1.pid)
     send(parent.pid, {:navigate, 2})
     {p2, ^r} = shown(parent, 2)
-    assert_receive {:DOWN, ^old, :process, _pid, _reason}
+    await({:DOWN, ^old, :process, _pid, _reason})
     joined(p2, r)
     until(fn -> values(r, "side", :region)["zoom"] == "far" end)
 
@@ -279,7 +279,7 @@ defmodule Macaw.Live.RegionTest do
     pick(p, "health", "filter", "api")
     next = seq + 1
     key = {:exports, page(p).place.transport, :page}
-    assert_receive {:trace, _, :receive, {:macaw_live, :edge, ^key, ^next, values}}
+    await({:trace, _, :receive, {:macaw_live, :edge, ^key, ^next, values}})
     assert values == %{{"health", "service"} => "api"}
     :erlang.trace(r.pid, false, [:receive])
     refute_received {:trace, _, :receive, {:macaw_live, :edge, ^key, ^seq, _values}}

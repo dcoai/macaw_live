@@ -106,7 +106,7 @@ defmodule Macaw.Live.TicksTest do
     keeper = Reports.gatekeeper(ticker)
     put_rows(view, s, "services", Rows.rows(6))
     settle_turns(view)
-    assert_receive {:waiting, ^ticker, cell}, 5_000
+    await({:waiting, ^ticker, cell})
 
     for _interval <- 1..5, do: Manual.advance(context.clock, 50)
     _ = :sys.get_state(view.pid)
@@ -151,7 +151,7 @@ defmodule Macaw.Live.TicksTest do
     keeper = Reports.gatekeeper(ticker)
     put_rows(view, s, "services", Rows.rows(6))
     settle_turns(view)
-    assert_receive {:waiting, ^ticker, cell}, 5_000
+    await({:waiting, ^ticker, cell})
     Manual.advance(context.clock, 50)
 
     :ok =
@@ -202,8 +202,8 @@ defmodule Macaw.Live.TicksTest do
     )
 
     settle_turns(view)
-    assert_receive {:transitioned, ^warm, :delivery, ^cell_pid}, 5_000
-    assert_receive {:waiting, ^warm, ^cell_pid}, 5_000
+    await({:transitioned, ^warm, :delivery, ^cell_pid})
+    await({:waiting, ^warm, ^cell_pid})
     refute cell_pid == view.pid
 
     render_hook(view, "mw-event", mw("#{s}-picker", "pick", %{"label" => "Answered"}))

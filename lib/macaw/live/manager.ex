@@ -969,8 +969,15 @@ defmodule Macaw.Live.Manager do
 
   defp staling(state), do: arm(disarm(state, :stale), :stale, state.stale_after + 1)
 
-  defp lingering(%{readers: readers} = state) when readers == %{},
-    do: arm(disarm(state, :linger), :linger, state.linger)
+  # Armed once, when the last reader leaves: a later leave that empties nothing (a reader
+  # unsubscribed twice, say) keeps the linger it found, which counts from the last reader's
+  # leaving, as the derived process's does (macaw_live#88). Re-armed, it moved later, and a
+  # clock moved past the first was answered by a token no longer armed.
+  defp lingering(%{readers: readers} = state) when readers == %{} do
+    if Map.has_key?(state.timers, :linger),
+      do: state,
+      else: arm(state, :linger, state.linger)
+  end
 
   defp lingering(state), do: state
 

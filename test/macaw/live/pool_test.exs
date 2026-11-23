@@ -132,7 +132,7 @@ defmodule Macaw.Live.PoolTest do
     crashed = manager(a, "shared")
     ref = Process.monitor(crashed)
     Process.exit(crashed, :kill)
-    assert_receive {:DOWN, ^ref, :process, _pid, :killed}
+    await({:DOWN, ^ref, :process, _pid, :killed})
 
     until(fn ->
       manager(a, "shared") not in [nil, crashed] and manager(b, "shared") not in [nil, crashed]
@@ -157,8 +157,8 @@ defmodule Macaw.Live.PoolTest do
     Manual.advance(clock, 4_999)
     assert {:ok, _info} = Manager.info(restarted, :infinity)
     Manual.advance(clock, 1)
-    assert_receive {:DOWN, ^watch, :process, ^restarted, :normal}
-    assert_receive {:unsubscribed, "shared"}
+    await({:DOWN, ^watch, :process, ^restarted, :normal})
+    await({:unsubscribed, "shared"})
   end
 
   test "a reader its page leaves at unmount leaves its manager, the page watching it no more",

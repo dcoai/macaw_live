@@ -215,7 +215,7 @@ defmodule Macaw.Live.RenderTest do
       render_hook(view, "mw-event", %{"mw" => mw})
       # The crash is awaited, not timed: under the full async suite a batch can take more
       # than assert_receive's default 100 ms to reach the cell.
-      assert_receive {:DOWN, ^ref, :process, ^tally, {%ArgumentError{}, _stack}}, 5_000
+      await({:DOWN, ^ref, :process, ^tally, {%ArgumentError{}, _stack}})
       settle(view)
 
       assert Process.alive?(view.pid) and Process.alive?(other)
@@ -228,7 +228,7 @@ defmodule Macaw.Live.RenderTest do
       ref = watch(other)
       Process.flag(:trap_exit, true)
       Process.exit(view.pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^other, :normal}, 5_000
+      await({:DOWN, ^ref, :process, ^other, :normal})
     end)
   end
 
@@ -256,7 +256,7 @@ defmodule Macaw.Live.RenderTest do
       payload = %{"label" => "x", "agg" => "max"}
       mw = JSON.encode!(%{"instance" => "held-label", "name" => "pick", "value" => payload})
       render_hook(view, "mw-event", %{"mw" => mw})
-      assert_receive {:held, "metrics"}
+      await({:held, "metrics"})
       [{manager, %{turns: [turn]}}] = managers(view, "metrics")
       refute turn in elem(Process.info(view.pid, :links), 1)
       refute manager in elem(Process.info(view.pid, :links), 1)

@@ -3,6 +3,8 @@ defmodule Macaw.Live.PubSubTest do
   # distribution, which every test then shares.
   use ExUnit.Case, async: false
 
+  import Macaw.Live.Test.Host, only: [await: 1]
+
   alias Macaw.Live.Notify
   alias Macaw.Live.Test.Listener
 
@@ -38,7 +40,7 @@ defmodule Macaw.Live.PubSubTest do
     {:ok, peer, node} = :peer.start_link(%{name: name, args: paths})
     {:ok, _apps} = :erpc.call(node, Application, :ensure_all_started, [:phoenix_pubsub])
     _host = :erpc.call(node, Listener, :host, [@pubsub, self()])
-    assert_receive {:hosting, ^node}, 5_000
+    await({:hosting, ^node})
     {peer, node}
   end
 
@@ -49,17 +51,17 @@ defmodule Macaw.Live.PubSubTest do
     {peer, node} = distributed()
     topic = Notify.topic(one, :source, "services")
     _listener = :erpc.call(node, Listener, :start, [@pubsub, topic, self()])
-    assert_receive {:listening, ^node}, 5_000
+    await({:listening, ^node})
 
     assert Macaw.Live.notify(one, "services") == :ok
-    assert_receive {:heard, ^node, {:macaw_live, :changed, "services", :all}}, 5_000
+    await({:heard, ^node, {:macaw_live, :changed, "services", :all}})
 
     # The other supervisor's topic of the same name is another topic.
     assert Notify.subscribe(two, Notify.topic(two, :source, "services")) == :ok
     assert Macaw.Live.notify(one, "services") == :ok
     refute_receive {:macaw_live, :changed, "services", :all}, 100
     assert Macaw.Live.notify(two, "services") == :ok
-    assert_receive {:macaw_live, :changed, "services", :all}, 5_000
+    await({:macaw_live, :changed, "services", :all})
     :peer.stop(peer)
   end
 end

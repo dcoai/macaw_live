@@ -140,7 +140,7 @@ defmodule Macaw.Live.PageTest do
     assert render(view) =~ ~r/id="logs_pane-shown_level"[^>]*>.*error/s
     ref = Process.monitor(tally)
     open(view, "overview")
-    assert_receive {:DOWN, ^ref, :process, ^tally, _reason}
+    await({:DOWN, ^ref, :process, ^tally, _reason})
     info = Macaw.Live.info(ask(view, & &1))
     refute info.surfaces["logs_pane"].shown
     assert info.surfaces["logs_pane"].cells == %{}

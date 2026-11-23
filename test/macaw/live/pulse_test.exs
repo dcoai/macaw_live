@@ -113,7 +113,7 @@ defmodule Macaw.Live.PulseTest do
     Gate.hold(gate)
     flush(:fetched)
     event(view, "#{s}-picker", "pick", %{"label" => "Moved", "agg" => "max"})
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     assert renders("#{s}-bound") == 0
     refute render(view) =~ "Moved"
     Gate.release(gate)

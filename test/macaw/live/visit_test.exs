@@ -108,7 +108,7 @@ defmodule Macaw.Live.VisitTest do
     old = watch(a.pid)
     send(parent.pid, {:navigate, 2})
     b = shown(parent, 2)
-    assert_receive {:DOWN, ^old, :process, _pid, _reason}
+    await({:DOWN, ^old, :process, _pid, _reason})
     assert ask(b, & &1.transport_pid) == transport
     assert Visit.whereis(context.live, transport) == visit
     assert values(b, two)["menu"] == "open"
@@ -132,7 +132,7 @@ defmodule Macaw.Live.VisitTest do
     {:ok, region, []} = Macaw.State.apply(region, event, scopes: [:surface, :region])
     :ok = Scopes.forward(b.pid, {:page, transport}, "side", event)
     next = seq + 1
-    assert_receive {:macaw_live, :edge, {:page, ^transport}, ^next, %{"filter" => "errors"}}
+    await({:macaw_live, :edge, {:page, ^transport}, ^next, %{"filter" => "errors"}})
     {:applied, mirror, carried} = Mirror.take(mirror, next, %{"filter" => "errors"})
     {_mirror, region, ["filter"]} = Mirror.land(mirror, region, carried)
     assert Macaw.State.get(region, "filter") == {:ok, "errors"}
@@ -142,8 +142,7 @@ defmodule Macaw.Live.VisitTest do
     pick(b, two, "filter", "warnings")
     after_next = next + 1
 
-    assert_receive {:macaw_live, :edge, {:page, ^transport}, ^after_next,
-                    %{"filter" => "warnings"}}
+    await({:macaw_live, :edge, {:page, ^transport}, ^after_next, %{"filter" => "warnings"}})
 
     # A viewer write goes through the host's persistence, its :viewer values only.
     pick(b, two, "unit", "imperial")
@@ -202,7 +201,7 @@ defmodule Macaw.Live.VisitTest do
     assert proxy == transport
     Process.unlink(proxy)
     Process.exit(proxy, {:shutdown, :closed})
-    assert_receive {:DOWN, ^visit, :process, _pid, :normal}
+    await({:DOWN, ^visit, :process, _pid, :normal})
   end
 
   test "an event writing no session state sends nothing to the visit; one writing it is the visit's next message",
@@ -219,7 +218,7 @@ defmodule Macaw.Live.VisitTest do
     pick(a, s, "filter", "errors")
     pick(a, s, "unit", "imperial")
     pick(a, s, "menu", "open")
-    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^s, event, %{}}}
+    await({:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^s, event, %{}}})
     assert event.instance == "#{s}-picker_menu"
     until(fn -> values(a, s)["menu"] == "open" end)
     assert values(a, s)["note"] == "n1"
@@ -249,8 +248,8 @@ defmodule Macaw.Live.VisitTest do
 
     # Both writes reach the visit, B's first: A's choice is never decided by its local
     # copy, which the newer value in flight has made stale.
-    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^two, _event, %{}}}
-    assert_receive {:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^one, _event, %{}}}
+    await({:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^two, _event, %{}}})
+    await({:trace, ^visit, :receive, {:macaw_live, :apply, :session, ^one, _event, %{}}})
     :erlang.trace(visit, false, [:receive])
     :ok = :sys.resume(visit)
     {:ok, info} = Visit.info(visit)

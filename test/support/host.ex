@@ -150,6 +150,97 @@ defmodule Macaw.Live.Test.Host do
   end
 
   @doc false
+  # The first message matching `pattern` (a guard allowed, `pattern when guard`), its
+  # variables bound in the caller as `assert_receive` binds them: a wait on a message that
+  # is certain to come, with no clock (macaw_live#88). `assert_receive`'s timeout, 100 ms
+  # by default, was a wall-clock budget a loaded suite outlasted, and any longer one is
+  # the same budget, only later. A message that never comes is the test's timeout's to
+  # report, as `settle/1`'s wait is; ci/waits.exs keeps `assert_receive` out of test/.
+  defmacro await(pattern) do
+    {match, guard} =
+      case pattern do
+        {:when, _meta, [match, guard]} -> {match, guard}
+        match -> {match, true}
+      end
+
+    vars = bound(match)
+
+    quote do
+      {message, unquote(vars)} =
+        receive do
+          unquote(match) = message when unquote(guard) -> {message, unquote(vars)}
+        end
+
+      message
+    end
+  end
+
+  # The variables a pattern binds: neither pinned, nor `_`-prefixed.
+  defp bound(match) do
+    {_ast, vars} =
+      Macro.prewalk(match, [], fn
+        {:^, _meta, [_pinned]}, acc ->
+          {:pinned, acc}
+
+        {name, _meta, context} = var, acc when is_atom(name) and is_atom(context) ->
+          if String.starts_with?(Atom.to_string(name), "_"),
+            do: {var, acc},
+            else: {var, [var | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    vars |> Enum.reverse() |> Enum.uniq_by(fn {name, _meta, context} -> {name, context} end)
+  end
+
+  @doc false
+  # Every source manager of the test's supervisor `live` lingered out: its linger armed on
+  # the manual clock, the clock moved past it, and each ended (macaw_live#88). A manager
+  # arms its linger when it takes its last reader's leaving, a message of its own, so a
+  # test that only moves the clock can move it before the linger is armed, and the
+  # manager it meant to end is read warm. Each manager is asked first: its answer comes
+  # after every subscribe and leave the test's process sent it, a socketless render's
+  # among them, so its last reader has left and no later subscribe re-arms the linger
+  # once the clock has moved (a render's cell whose window wasn't held subscribes again
+  # after the first leave). Then waits on the armed timer, moves the clock, and waits for
+  # each `:DOWN`.
+  def linger_out(%{live: live, clock: clock}, managers) do
+    watched = for pid <- managers, do: {pid, Process.monitor(pid)}
+
+    until(fn ->
+      left? =
+        Enum.all?(managers, fn pid ->
+          match?({:ok, %{readers: r}} when r == %{}, Macaw.Live.Manager.info(pid, :infinity))
+        end)
+
+      armed =
+        for {_due, pid, {:macaw_live, :timer, :linger, _token}} <- Manual.pending(clock), do: pid
+
+      left? and Enum.all?(managers, &(&1 in armed))
+    end)
+
+    Manual.advance(clock, 5_000)
+
+    for {pid, ref} <- watched do
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+      end
+    end
+
+    # Its Registry entry goes a moment after it ends: gone, so a mount starts afresh.
+    until(fn -> Enum.all?(managers, &(&1 not in source_managers(live))) end)
+  end
+
+  @doc false
+  # The pids of every source manager the test's supervisor `live` has registered.
+  def source_managers(live) do
+    Registry.select(Macaw.Live.Supervisor.child(live, :registry), [
+      {{{:manager, :_}, :"$1", :_}, [], [:"$1"]}
+    ])
+  end
+
+  @doc false
   # The view's turns answered, with its contained cells left as they are.
   def settle_turns(view) do
     sources = ask(view, &Macaw.Live.Page.get(&1).sources)

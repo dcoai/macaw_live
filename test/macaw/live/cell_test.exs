@@ -75,13 +75,13 @@ defmodule Macaw.Live.CellTest do
   end
 
   defp proved(instance, seq) do
-    assert_receive {:macaw_live, :proved, ^instance, ^seq, result}, 5_000
+    await({:macaw_live, :proved, ^instance, ^seq, result})
     result
   end
 
   # The cell process a transition of `instance` waits in at a gatekeeper's gate.
   defp held_cell(instance) do
-    assert_receive {:waiting, ^instance, pid}, 5_000
+    await({:waiting, ^instance, pid})
     pid
   end
 
@@ -101,7 +101,7 @@ defmodule Macaw.Live.CellTest do
     keeper = Reports.gatekeeper(spec.instance, :init)
     pid = start_cell(context, validated, spec, Page.Contained.first(inputs), 2_000_000)
     assert pid in for({_, child, _, _} <- DynamicSupervisor.which_children(cells), do: child)
-    assert_receive {:waiting, _instance, ^pid}, 5_000
+    await({:waiting, _instance, ^pid})
 
     # Its heap limit was set before init ran, and it monitors this page, unlinked.
     assert {:max_heap_size, %{size: 2_000_000, kill: true, include_shared_binaries: false}} =
@@ -116,7 +116,7 @@ defmodule Macaw.Live.CellTest do
     # Killed, it is not started again by the supervisor.
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    await({:DOWN, ^ref, :process, ^pid, :killed})
     assert DynamicSupervisor.which_children(cells) == []
 
     # Through a host's page: the cell stops normally when its page ends.
@@ -128,7 +128,7 @@ defmodule Macaw.Live.CellTest do
     refute cell in elem(Process.info(view.pid, :links), 1)
     Process.flag(:trap_exit, true)
     Process.exit(view.pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^cell, :normal}, 5_000
+    await({:DOWN, ^ref, :process, ^cell, :normal})
   end
 
   # live-cells-order
@@ -471,7 +471,7 @@ defmodule Macaw.Live.CellTest do
       pid = before.pid
       ref = watch(pid)
       html = event(view, mw("#{s}-picker", "pick", %{"label" => "Hello", "mode" => "render"}))
-      assert_receive {:DOWN, ^ref, :process, ^pid, {%ArgumentError{}, _stack}}
+      await({:DOWN, ^ref, :process, ^pid, {%ArgumentError{}, _stack}})
       settle(view)
       held = cell(view, "#{s}-tally")
       assert held.drawn == {:crashed, {:raised, ArgumentError}}

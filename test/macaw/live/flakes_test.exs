@@ -205,9 +205,9 @@ defmodule Macaw.Live.FlakesTest do
       )
 
     # Its input held: a step armed, then run, its bound armed before its turn's task.
-    assert_receive {:arming, {:macaw_live, :timer, :step, _token}, _children}, 5_000
+    await({:arming, {:macaw_live, :timer, :step, _token}, _children})
     Manual.advance(context.clock, 0)
-    assert_receive {:arming, {:macaw_live, :turn_timeout, _token}, children}, 5_000
+    await({:arming, {:macaw_live, :turn_timeout, _token}, children})
     # No task the derived process started ran when its bound was armed.
     callers =
       for child <- children,
@@ -354,7 +354,7 @@ defmodule Macaw.Live.FlakesTest do
     ref = watch(channel)
     assert seen_watching?(channel)
     send(page, :stop)
-    assert_receive {:DOWN, ^ref, :process, ^channel, :normal}, 5_000
+    await({:DOWN, ^ref, :process, ^channel, :normal})
   end
 
   test "a contained cell's end with its page read through a monitor whose request lands after the page's :DOWN is :noproc, never :normal; watch/1 answers once its monitor is in place, before the page is killed, so the cell's :normal is read (render_test's crash scope, whose 'other' cell read :noproc)",
@@ -379,7 +379,88 @@ defmodule Macaw.Live.FlakesTest do
     ref = watch(other)
     assert seen_watching?(other)
     Process.exit(view.pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^other, :normal}, 5_000
+    await({:DOWN, ^ref, :process, ^other, :normal})
+  end
+
+  test "a manager arms its linger when it takes its last reader's leaving, a message of its own, so a clock moved before then lingers it out never and its next reader reads it warm; linger_out/2 waits for the linger armed, so the manager ends (the drawn test's 3 s source, read warm under load, macaw_live#88)",
+       context do
+    linger_after_the_clock(context)
+  end
+
+  defp linger_after_the_clock(context) do
+    running = source_managers(context.live)
+    {:ok, view, _html} = visit(context, [{{:status, unique("linger")}, []}])
+    settle(view)
+    [_ | _] = managers = source_managers(context.live) -- running
+
+    # The old order, held still: the page ends while its managers can't take its leaving,
+    # and the clock moves past the linger before they do.
+    Enum.each(managers, &:sys.suspend/1)
+    Process.flag(:trap_exit, true)
+    page = view.pid
+    ended = Process.monitor(page)
+    Process.exit(page, :kill)
+    await({:DOWN, ^ended, :process, ^page, :killed})
+    Manual.advance(context.clock, 5_000)
+    Enum.each(managers, &:sys.resume/1)
+
+    # Each took the leaving after the clock moved, so its linger is armed 5 s on, and it
+    # runs still: a mount now would read it warm.
+    for manager <- managers do
+      until(fn ->
+        match?({:ok, %{readers: r}} when r == %{}, Macaw.Live.Manager.info(manager, :infinity))
+      end)
+
+      assert Process.alive?(manager)
+
+      assert manager in for(
+               {_due, pid, {:macaw_live, :timer, :linger, _}} <- Manual.pending(context.clock),
+               do: pid
+             )
+    end
+
+    # linger_out/2 moves the clock once the linger is armed, and waits for each to end.
+    linger_out(context, managers)
+    refute Enum.any?(managers, &Process.alive?/1)
+    assert source_managers(context.live) -- running == []
+  end
+
+  test "a manager's linger counts from its last reader's leaving: a later leave that empties nothing, a reader unsubscribed twice, keeps the linger armed, so the clock moved past it ends the manager (data test's socketless managers, never lingered out under load, macaw_live#88)",
+       context do
+    linger_once(context)
+  end
+
+  defp linger_once(context) do
+    running = source_managers(context.live)
+    {:ok, view, _html} = visit(context, [{{:status, unique("once")}, []}])
+    settle(view)
+    [manager | _] = source_managers(context.live) -- running
+    {:ok, %{readers: readers}} = Macaw.Live.Manager.info(manager, :infinity)
+    [{page, [name | _]}] = Map.to_list(readers)
+
+    # The page ends: its readers leave and the linger is armed.
+    Process.flag(:trap_exit, true)
+    ended = Process.monitor(page)
+    Process.exit(page, :kill)
+    await({:DOWN, ^ended, :process, ^page, :killed})
+
+    armed = fn ->
+      for {due, ^manager, {:macaw_live, :timer, :linger, _}} <- Manual.pending(context.clock),
+          do: due
+    end
+
+    until(fn -> armed.() != [] end)
+    [due] = armed.()
+
+    # A second leave of a reader already gone, the clock moved meanwhile: the linger stays.
+    Manual.advance(context.clock, 1_000)
+    :ok = Macaw.Live.Manager.unsubscribe(manager, {page, name})
+    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    assert armed.() == [due]
+
+    watched = Process.monitor(manager)
+    Manual.advance(context.clock, 4_000)
+    await({:DOWN, ^watched, :process, ^manager, :normal})
   end
 
   defp unique(prefix), do: "#{prefix}#{System.unique_integer([:positive])}"

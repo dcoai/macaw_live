@@ -166,7 +166,7 @@ defmodule Macaw.Live.ChangesTest do
     {_ref, _topic, proxy} = parent.proxy
     Process.unlink(proxy)
     Process.exit(proxy, {:shutdown, :closed})
-    assert_receive {:DOWN, ^ended, :process, _pid, :normal}
+    await({:DOWN, ^ended, :process, _pid, :normal})
   end
 
   defp shown(parent, n) do

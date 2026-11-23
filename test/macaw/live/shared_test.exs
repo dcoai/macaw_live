@@ -107,7 +107,7 @@ defmodule Macaw.Live.SharedTest do
     # A crashed owner is restarted by Owners at its initial values and rejoined.
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    await({:DOWN, ^ref, :process, ^pid, :killed})
     until(fn -> owner(a) not in [nil, pid] and owner(b) == owner(a) end)
     until(fn -> values(a, s)["pick"] == "none" and values(b, s)["pick"] == "none" end)
     restarted = owner(a)
@@ -119,7 +119,7 @@ defmodule Macaw.Live.SharedTest do
     Manual.advance(context.clock, 59_999)
     assert {:ok, _info} = Shared.info(restarted)
     Manual.advance(context.clock, 1)
-    assert_receive {:DOWN, ^watch, :process, ^restarted, :normal}
+    await({:DOWN, ^watch, :process, ^restarted, :normal})
   end
 
   test "the HTTP request's render reads a running owner's values and starts nothing", context do

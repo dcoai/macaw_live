@@ -239,7 +239,7 @@ defmodule Macaw.Live.StreamTest do
 
     ended = spawn(fn -> :ok end)
     ref = Process.monitor(ended)
-    assert_receive {:DOWN, ^ref, :process, ^ended, _}, 5_000
+    await({:DOWN, ^ref, :process, ^ended, _})
     stale = Stream.token(Macaw.Live.Test.Endpoint, "gone", ended)
     assert Streams.try_join("mw:gone", %{"token" => stale}) == {:error, %{reason: "refused"}}
     assert page(board.view).stream.pid == nil
@@ -279,7 +279,7 @@ defmodule Macaw.Live.StreamTest do
     Process.unlink(fake.channel_pid)
     ref = watch(fake.channel_pid)
     send(page, :stop)
-    assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 5_000
+    await({:DOWN, ^ref, :process, _pid, :normal})
   end
 
   defp close(socket), do: Phoenix.ChannelTest.close(socket)

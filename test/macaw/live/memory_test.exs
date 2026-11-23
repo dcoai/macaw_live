@@ -3,6 +3,8 @@ defmodule Macaw.Live.MemoryTest do
   # manual clock. Not async: it reads the BEAM's binary memory, which every test shares.
   use ExUnit.Case, async: false
 
+  import Macaw.Live.Test.Host, only: [await: 1]
+
   alias Macaw.Data.Delivery
   alias Macaw.Data.Source.{Ranges, Request}
   alias Macaw.Live.Clock.Manual
@@ -72,12 +74,12 @@ defmodule Macaw.Live.MemoryTest do
         receive do: (:stop -> kept)
       end)
 
-    assert_receive :kept, 60_000
+    await(:kept)
 
     # The last hour subscribed: read, held, covered, its open chunk among it.
     recent = request(3_600, 0)
     :ok = Manager.subscribe(manager, {self(), :recent}, recent.window, nil)
-    assert_receive {:macaw_live, :source, ^key, _readers}, 60_000
+    await({:macaw_live, :source, ^key, _readers})
     {:ok, info} = Manager.info(manager, :infinity)
 
     # Over the budget: the old slots evicted, the covered hour and its open chunk kept.
@@ -109,7 +111,7 @@ defmodule Macaw.Live.MemoryTest do
     assert MapSet.size(kept) > 0
     watch = Process.monitor(keeper)
     send(keeper, :stop)
-    assert_receive {:DOWN, ^watch, :process, ^keeper, :normal}
+    await({:DOWN, ^watch, :process, ^keeper, :normal})
     :erlang.garbage_collect()
 
     # The runtime's processes: the manager, the supervisor's children and its turns, and
@@ -139,7 +141,7 @@ defmodule Macaw.Live.MemoryTest do
     :ok = Manager.unsubscribe(manager, {self(), :recent})
     {:ok, _info} = Manager.info(manager, :infinity)
     Manual.advance(context.clock, 5_000)
-    assert_receive {:DOWN, ^down, :process, ^manager, :normal}, 60_000
+    await({:DOWN, ^down, :process, ^manager, :normal})
     refute Map.has_key?(Manager.memory(context.live).managers, key)
     _ = flush(:series)
   end

@@ -140,7 +140,7 @@ defmodule Macaw.Live.PerfTest do
     # Bound into a fetched slot: nothing until the fetch answers, then the cell once.
     Macaw.Live.Test.Gate.hold(gate)
     pick(view, s, %{"label" => "one", "agg" => "max"})
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     assert reports(:rendered, "#{s}-fetched") == 0
     Macaw.Live.Test.Gate.release(gate)
     settle(view)
@@ -348,7 +348,7 @@ defmodule Macaw.Live.PerfTest do
     settle(busy)
     Macaw.Live.Test.Gate.hold(gate)
     label(busy, %{"label" => "one", "agg" => "max"})
-    assert_receive {:held, "metrics"}, 5_000
+    await({:held, "metrics"})
     [{held, _info}] = managers(busy, "metrics")
     label(busy, %{"label" => "two", "agg" => "mean"})
     assert render(busy) =~ "<p>two</p>"

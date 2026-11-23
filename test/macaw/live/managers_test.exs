@@ -79,7 +79,7 @@ defmodule Macaw.Live.ManagersTest do
       end
 
     for {from, _request} <- asks do
-      assert_receive {:read, ^from, {:ok, %Delivery{} = delivery}}, 60_000
+      await({:read, ^from, {:ok, %Delivery{} = delivery}})
       # Each its own window, its end inclusive.
       assert length(Delivery.rows!(delivery)) == 60 * 60 + 1
     end
@@ -245,7 +245,7 @@ defmodule Macaw.Live.ManagersTest do
 
     answers =
       for i <- 1..8 do
-        assert_receive {:read, ^i, answer}, 60_000
+        await({:read, ^i, answer})
         answer
       end
 
@@ -299,7 +299,7 @@ defmodule Macaw.Live.ManagersTest do
 
     # A claimer killed mid-finish: its waiter finishes the ask itself.
     claimer = claim.({:ok, :never})
-    assert_receive :claimed
+    await(:claimed)
     waiter = Task.async(fn -> Finished.once(table, key, fn -> {:ok, :mine} end) end)
     until(fn -> Process.info(claimer, :message_queue_len) == {:message_queue_len, 1} end)
     Process.exit(claimer, :kill)
@@ -310,7 +310,7 @@ defmodule Macaw.Live.ManagersTest do
     # A claimer that finishes answers each asker waiting.
     :ets.delete(table, key)
     claimer = claim.({:ok, :shared})
-    assert_receive :claimed
+    await(:claimed)
 
     waiters =
       for _ <- 1..3,

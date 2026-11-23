@@ -5,6 +5,8 @@ defmodule Macaw.Live.EdgeTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  import Macaw.Live.Test.Host, only: [await: 1]
+
   alias Macaw.Live.Edge
   alias Macaw.Live.Edge.Mirror
   alias Macaw.Live.Test.Fixtures
@@ -228,7 +230,7 @@ defmodule Macaw.Live.EdgeTest do
 
   test "a call to an owner that ended answers its end, and one that never answers a timeout, never an exit" do
     {pid, ref} = spawn_monitor(fn -> :ok end)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    await({:DOWN, ^ref, :process, ^pid, :normal})
     assert {:error, {:down, :noproc}} = Edge.join(pid, "wall", self())
 
     silent = spawn(fn -> receive do: (:never -> :ok) end)

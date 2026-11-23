@@ -268,7 +268,7 @@ defmodule Macaw.Live.CrashTest do
     send(pid, {:macaw_live, :batch, 1, batch})
 
     instance = spec.instance
-    assert_receive {:macaw_live, :proved, ^instance, 1, {:value, _assigns}}, 5_000
+    await({:macaw_live, :proved, ^instance, 1, {:value, _assigns}})
     assert Process.alive?(pid)
   end
 

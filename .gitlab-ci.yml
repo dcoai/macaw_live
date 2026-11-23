@@ -85,6 +85,10 @@ rules:
   script:
     - elixir ci/rules.exs --self-test
     - elixir ci/rules.exs
+    # A test waits on a message with no clock of its own (ci/waits.exs, #88): this
+    # project's own check beside the family's rules, `assert_receive` refused under test/.
+    - elixir ci/waits.exs --self-test
+    - elixir ci/waits.exs
 
 spec-links:
   image: $ELIXIR_IMAGE

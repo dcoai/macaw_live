@@ -149,17 +149,21 @@ defmodule Macaw.Live.DrawnTest do
 
     # Answering after 3 s: live socketless; connected once its manager lingered out (5 s
     # after its last reader left), loading after the first wait, live once it answers.
+    # The managers the socketless render warms are lingered out on the clock once each has
+    # armed its linger; moved before then, the connected mount read one warm (#88).
     s = unique("f")
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 1_000})
+    running = source_managers(context.live)
     assert count(static(context, [{{:status, s}, [gate: gate]}]), s)
+    warmed = source_managers(context.live) -- running
 
     {:ok, view, html} =
       connect(context, [{{:status, s}, [gate: gate]}], fn ->
-        Manual.advance(clock, 5_000)
+        linger_out(context, warmed)
         Gate.hold(gate)
       end)
 
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     refute count(html, s)
     assert drawn(view, s, "count_metrics") == :loading
     Manual.advance(clock, 2_000)
@@ -173,17 +177,19 @@ defmodule Macaw.Live.DrawnTest do
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 50})
     Gate.hold(gate)
     overrides = [gate: gate, timeout: 100, first_wait: 50]
+    running = source_managers(context.live)
     static = static(context, [{{:status, s}, overrides}])
     assert static =~ "mw-drawn-loading"
     refute count(static, s)
     flush(:held)
+    warmed = source_managers(context.live) -- running
 
     {:ok, gate} = Gate.start_link(self(), advance: {clock, 50})
     overrides = [gate: gate, timeout: 100, first_wait: 50]
 
     {:ok, view, html} =
       connect(context, [{{:status, s}, overrides}], fn ->
-        Manual.advance(clock, 5_000)
+        linger_out(context, warmed)
         Gate.hold(gate)
       end)
 

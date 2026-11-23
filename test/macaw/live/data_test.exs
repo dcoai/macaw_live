@@ -166,10 +166,12 @@ defmodule Macaw.Live.DataTest do
     mounts = [{{:status, s}, [notify: self(), gate: gate, debounce: 0]}]
 
     # The managers the socketless render warmed linger out before the socket connects, so
-    # the connected mount reads afresh.
+    # the connected mount reads afresh: once each has armed its linger (#88).
+    running = source_managers(context.live)
+
     {:ok, view, html} =
       connect(context, mounts, fn ->
-        Manual.advance(clock, 5_000)
+        linger_out(context, source_managers(context.live) -- running)
         Gate.hold(gate)
       end)
 
@@ -185,7 +187,7 @@ defmodule Macaw.Live.DataTest do
 
     # Metrics hangs past the first wait: the services readers are delivered, the metrics
     # one loading.
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     assert html =~ "Loading"
     until(fn -> page(view).surfaces[s].cells["count_services"].assigns.drawn == :live end)
     subscribed = for {:subscribed, _name, owner, _ref} <- flush(:subscribed), do: owner
@@ -265,7 +267,7 @@ defmodule Macaw.Live.DataTest do
     # A read held on the 50,000-row source: the page answers an event and info/1 at once.
     Gate.hold(gate)
     event(view, "#{s}-label", "pick", %{"label" => "one", "agg" => "max"})
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     event(view, "#{s}-label", "pick", %{"label" => "two", "agg" => "mean"})
     assert render(view) =~ "<p>two</p>"
     assert %{sources: %{"metrics" => _statuses}} = Macaw.Live.info(page_socket(view))
@@ -302,7 +304,7 @@ defmodule Macaw.Live.DataTest do
         Gate.hold(gate)
       end)
 
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     [{pid, _info}] = managers(view, "metrics")
     Manual.advance(clock, 4_000)
@@ -310,7 +312,7 @@ defmodule Macaw.Live.DataTest do
     settle(view)
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     Manual.advance(clock, 1_000)
-    assert_receive {:held, "metrics"}
+    await({:held, "metrics"})
     Gate.release(gate)
     settle(view)
     assert render(view) =~ "Metrics: 4 rows"

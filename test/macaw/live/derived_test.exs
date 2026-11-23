@@ -110,7 +110,7 @@ defmodule Macaw.Live.DerivedTest do
 
     {:ok, %{pages: []}} = Derived.info(derived, :infinity)
     Manual.advance(context.clock, 5_000)
-    assert_receive {:DOWN, ^watch, :process, ^derived, :normal}, 60_000
+    await({:DOWN, ^watch, :process, ^derived, :normal})
 
     for {source, manager} <- info.inputs do
       {:ok, %{readers: readers}} = Manager.info(manager, :infinity)
