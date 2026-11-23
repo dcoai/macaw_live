@@ -30,3 +30,26 @@ defmodule Macaw.Live.Test.Notify do
   def unsubscribe(_arg, _topic), do: :ok
   def broadcast(_arg, _topic, _message), do: :ok
 end
+
+defmodule Macaw.Live.Test.CountedRenders do
+  @moduledoc false
+  # The memory render memo (spec/01 §3.4), each put counted in `counts:`, a `:counters`
+  # reference of two: index 1 a keyed render's rows, index 2 every other render. So a test
+  # counts the rows written, a put being a row a proof wrote rather than took as held.
+  alias Macaw.Live.Renders.Memory
+
+  def child_spec(arg), do: Memory.child_spec(arg)
+
+  def get(arg, key), do: Memory.get(arg, key)
+
+  def put(arg, key, placed) do
+    :counters.add(Keyword.fetch!(arg, :counts), index(key), 1)
+    Memory.put(arg, key, placed)
+  end
+
+  defp index({:row, _scope, _key, _version, _viewer}), do: 1
+  defp index(_cell), do: 2
+
+  # The rows put, and the other renders put, so far.
+  def counted(counts), do: {:counters.get(counts, 1), :counters.get(counts, 2)}
+end

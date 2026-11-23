@@ -65,16 +65,23 @@ defmodule Macaw.Live.Proof do
       evaluates in the page only what that tracking finds changed (a keyed comprehension
       its changed entries, an entry whose variables equal those it last sent not at all),
       the same assigns' expressions, which rendered whole here.
+
+  `opts`: `rows: {live, viewer}` writes a keyed render's rows through the supervisor
+  `live`'s render memo (`Macaw.Live.Renders.written/3`), each row it holds taken as held.
   """
-  @spec render(module(), atom(), map()) :: placed()
-  def render(module, kind, assigns) when is_atom(module) and is_atom(kind) and is_map(assigns) do
+  @spec render(module(), atom(), map(), keyword()) :: placed()
+  def render(module, kind, assigns, opts \\ [])
+      when is_atom(module) and is_atom(kind) and is_map(assigns) and is_list(opts) do
     case module.render(kind, assigns) do
       %Rendered{} = rendered ->
         _proved = Phoenix.HTML.Safe.to_iodata(rendered)
         rendered
 
       keyed when Keyed.keyed?(keyed) ->
-        Keyed.written(keyed)
+        case Keyword.fetch(opts, :rows) do
+          {:ok, {live, viewer}} -> Macaw.Live.Renders.written(live, viewer, keyed)
+          :error -> Keyed.written(keyed)
+        end
 
       html ->
         {:safe, html |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()}
@@ -129,12 +136,13 @@ defmodule Macaw.Live.Proof do
   # render, `placed`, or `{:unheld, placed}` for a render of other rows than its reads name,
   # which no memo keeps under their key; the page's next read of the moved window proves
   # it again.
-  @spec pure_thunk(module(), atom(), map()) :: (-> placed() | {:unheld, placed()})
-  def pure_thunk(module, kind, assigns) do
+  # `opts` are `render/4`'s.
+  @spec pure_thunk(module(), atom(), map(), keyword()) :: (-> placed() | {:unheld, placed()})
+  def pure_thunk(module, kind, assigns, opts \\ []) do
     fn ->
       case resolved(assigns) do
-        {:held, resolved} -> render(module, kind, resolved)
-        {:unheld, resolved} -> {:unheld, render(module, kind, resolved)}
+        {:held, resolved} -> render(module, kind, resolved, opts)
+        {:unheld, resolved} -> {:unheld, render(module, kind, resolved, opts)}
       end
     end
   end

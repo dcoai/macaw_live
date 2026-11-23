@@ -23,9 +23,20 @@ defmodule Macaw.Live.Renders do
   compares exactly, so no two inputs share one.
 
   **A safe render is held**, as the one binary the proof wrote
-  (`Macaw.Live.Proof.render/3`), and so is a keyed render (`Macaw.Live.Keyed`), each
+  (`Macaw.Live.Proof.render/4`), and so is a keyed render (`Macaw.Live.Keyed`), each
   part the binary the proof wrote, so a hit copies references. A HEEx render carries its
   change tracking and is proved each time.
+
+  **A keyed render's rows are held too** (`written/3`), each by its row key (`row_key/4`):
+  the row's key, its content version (its chunk's version, its place in the chunk and its
+  mark, macaw#439) and the render's scope (what every row reads besides: for macaw's
+  table its instance, whether events work, its columns and its identity field), with the
+  viewer for a cell reading a source that isn't viewer-independent. Rows of equal scope
+  and version have equal markup, so a proof writing a keyed render takes each row the
+  memo holds as the binary held, writes only the others and holds them: a row many pages
+  draw is written once and its one binary shared. A version is its chunk's, so a changed
+  row moves the version of every row its chunk holds. A row with no version, or a render
+  with no scope, holds nothing.
   """
 
   import Macaw.Live.Keyed, only: [keyed?: 1]
@@ -33,8 +44,8 @@ defmodule Macaw.Live.Renders do
   alias Macaw.Data.{Delivery, Table}
   alias Macaw.Data.Table.Chunk
 
-  @typedoc "A memo key: `key/4`'s."
-  @type key :: {module(), atom(), term(), map()}
+  @typedoc "A memo key: a cell's (`key/4`) or a keyed render's row's (`row_key/4`)."
+  @type key :: {module(), atom(), term(), map()} | {:row, term(), term(), term(), term()}
 
   @typedoc "What a memo holds: a safe render's binary, or a keyed render, each part a binary."
   @type held :: {:safe, binary()} | Macaw.Live.Keyed.t()
@@ -97,6 +108,50 @@ defmodule Macaw.Live.Renders do
     |> case do
       :none -> :none
       chunks -> {:ok, {Table, Table.names(table), Table.sorted(table), chunks}}
+    end
+  end
+
+  @doc """
+  A keyed render's row's key from the render's `scope`, the row's `key` and `version`, and
+  `viewer` as `key/4` takes it: `{:ok, key}`, or `:none` for a row of no version or a
+  render of no scope, whose markup is never held.
+  """
+  @spec row_key(term(), term(), term(), term()) :: {:ok, key()} | :none
+  def row_key(nil, _key, _version, _viewer), do: :none
+  def row_key(_scope, _key, nil, _viewer), do: :none
+  def row_key(scope, key, version, viewer), do: {:ok, {:row, scope, key, version, viewer}}
+
+  @doc """
+  A keyed render written out as `Macaw.Live.Keyed.written/1` writes it, each row the
+  supervisor `live`'s memo holds by its row key (`row_key/4`, with `viewer`) taken as the
+  binary held, and each other row written and held.
+  """
+  @spec written(atom(), term(), Macaw.Live.Keyed.t()) :: Macaw.Live.Keyed.t()
+  def written(live, viewer, keyed) when keyed?(keyed) do
+    {module, arg} = memo(live)
+    scope = Map.get(keyed, :scope)
+
+    rows =
+      for {key, version, markup} <- keyed.rows do
+        case row_key(scope, key, version, viewer) do
+          {:ok, row} -> {key, version, row(module, arg, row, markup)}
+          :none -> {key, version, IO.iodata_to_binary(markup)}
+        end
+      end
+
+    %{Macaw.Live.Keyed.written(%{keyed | rows: []}) | rows: rows}
+  end
+
+  # A row's markup: the binary held under its key, or written and held.
+  defp row(module, arg, key, markup) do
+    case module.get(arg, key) do
+      {:ok, {:safe, html}} ->
+        html
+
+      :miss ->
+        html = IO.iodata_to_binary(markup)
+        :ok = module.put(arg, key, {:safe, html})
+        html
     end
   end
 

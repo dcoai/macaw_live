@@ -25,6 +25,16 @@ defmodule Macaw.Live.Test.Host do
   end
 
   @doc false
+  # A supervisor of the test's own started with `opts` (its `renders:`, say), and a manual
+  # clock, as `start_live/1` starts them.
+  def start_live_with(opts) do
+    live = :"Elixir.Macaw.Live.Test.Host.L#{System.unique_integer([:positive])}"
+    clock = start_supervised!({Manual, at: Fixtures.now()}, id: {:clock, live})
+    start_supervised!({Macaw.Live.Supervisor, Keyword.put(opts, :name, live)}, id: live)
+    %{live: live, clock: clock}
+  end
+
+  @doc false
   # The session that mounts `mounts` (`[{fixture, overrides}]`), each on the test's clock.
   def session(%{live: live, clock: clock}, mounts) do
     %{

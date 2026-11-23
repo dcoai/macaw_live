@@ -113,7 +113,7 @@ defmodule Macaw.Live.Page.Render do
       untried = Enum.map(untried, &elem(&1, 0))
 
       proofs =
-        Enum.map(untried, &{&1.name, thunk(&1), proof_opts(held, &1.name)}) ++
+        Enum.map(untried, &{&1.name, thunk(held, &1), proof_opts(held, &1.name)}) ++
           Enum.map(contained_specs, fn spec ->
             inputs = Contained.inputs(validated, held.state, spec, Map.fetch!(fetched, spec.name))
             {spec.name, contained_thunk(held, spec, inputs), proof_opts(held, spec.name)}
@@ -160,15 +160,17 @@ defmodule Macaw.Live.Page.Render do
   # A pure cell's render memo key (spec/01 §3.4): `Macaw.Live.Renders.key/4` of what it
   # renders, with the viewer when one of its slots reads a source that isn't
   # viewer-independent, so no viewer is ever placed another's render of such a source.
-  defp memo_key(held, spec) do
+  defp memo_key(held, spec),
+    do: Macaw.Live.Renders.key(spec.module, spec.kind, spec.assigns, viewer(held, spec))
+
+  # The viewer a pure cell's memo keys name: the env's when one of its slots reads a source
+  # that isn't viewer-independent, else `nil`.
+  defp viewer(held, spec) do
     slots = Map.fetch!(held.validated.cells, spec.name).slots
 
-    viewer =
-      if Enum.all?(slots, fn {_slot, slot} -> independent?(slot) end),
-        do: nil,
-        else: {:viewer, held.env[:viewer], held.env[:viewer_id]}
-
-    Macaw.Live.Renders.key(spec.module, spec.kind, spec.assigns, viewer)
+    if Enum.all?(slots, fn {_slot, slot} -> independent?(slot) end),
+      do: nil,
+      else: {:viewer, held.env[:viewer], held.env[:viewer_id]}
   end
 
   defp independent?(%{description: %{viewer_independent: true}}), do: true
@@ -179,8 +181,12 @@ defmodule Macaw.Live.Page.Render do
   # which the page holds; a contained cell's builds its value by render/3's path and renders
   # it, answering the value and what it rendered.
   # Its deliveries are reads the proof resolves from their managers' tables (spec/03 §2.2),
-  # so the rows are the proof's alone.
-  defp thunk(spec), do: Macaw.Live.Proof.pure_thunk(spec.module, spec.kind, spec.assigns)
+  # so the rows are the proof's alone. A keyed render's rows are written through the render
+  # memo (spec/01 §3.4), keyed with the cell's viewer as its own key is.
+  defp thunk(held, spec) do
+    rows = {Keyword.fetch!(held.env, :live), viewer(held, spec)}
+    Macaw.Live.Proof.pure_thunk(spec.module, spec.kind, spec.assigns, rows: rows)
+  end
 
   # A render of a window moved or gone since its read (spec/03 §2.2): placed, never kept
   # in the memo; the move's read, or the manager's restart, proves the cell again.

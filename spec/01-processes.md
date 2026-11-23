@@ -216,7 +216,13 @@ before the socket connects, a contained component raising in init, a transition 
 - **A viewer-dependent cell is the viewer's alone:** a cell with a slot whose source isn't `viewer_independent` has the viewer (the env's `viewer:` and `viewer_id:`) in its key, so no viewer is placed another's render of such a source.
 - **A table with a chunk of no version** (a step's output not yet persisted) leaves its cell unkeyed: proved each time, never held.
 - **A safe render and a keyed render are held**, as the binaries their proof wrote, so a hit copies references: about 30 reductions to build the key and 6 to look it up on the table of §5, where proving the 1,000-row table costs about 455,000. A keyed render's bytes, for the memo's bound, are its flattened markup's. A HEEx render carries its change tracking and is proved each time.
-- **The default memo**, `Macaw.Live.Renders.Memory`, is an ETS table its process owns under the supervisor, `<name>.Renders`, holding at most `entries:` renders (10,000) and `bytes:` bytes of markup (256 MiB), the oldest dropped past either, and never a render larger than `bytes:`. A read sends nothing. The oldest goes first because a change leaves its old keys unread; dropping a render with the chunks it was built from comes with the source managers' routing versions (macaw#108).
+- **A keyed render's rows are held one by one** (`Macaw.Live.Renders.written/3`), so pages whose cell keys differ (their own instants, sizes or ranges) share the rows they draw alike. A row's key (`row_key/4`) is the row's key, its content version (its chunk's version, its place in the chunk and its mark, [macaw 05 §6.1](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-table)) and the render's `scope` (for macaw's table: the instance, whether events work, the columns and the identity field), with the viewer as the cell's key has it, so **a viewer-dependent row is never another viewer's**. Rows of equal scope and version have equal markup, so a pure cell's proof writing a keyed render takes each row the memo holds as the binary held, and writes and holds only the others: a row is written once between the pages that draw it, and its one binary is shared. A row of no version, or a render of no scope, holds nothing. A version is its chunk's, so a changed row moves the version of every row of its chunk (up to `Macaw.Data.Table.chunk_rows/0`), and a source manager lays a snapshot in one chunk: a one-row change writes the chunk's rows again, once between pages. **The render itself still draws every row:** measured on the 1,000-row table, a proof costs 390,745 reductions and 379,779 with every row held, the table's drawing (366,682) the rest; sparing the drawing is macaw#465's. Each row is an entry of its own under the memo's bounds.
+- **The default memo**, `Macaw.Live.Renders.Memory`,''')
+s = rep.(s, "@spec key(module(), atom(), assigns :: map(), viewer :: term()) :: {:ok, key} | :none\n", ~S'''
+@spec key(module(), atom(), assigns :: map(), viewer :: term()) :: {:ok, key} | :none
+@spec row_key(scope :: term(), key :: term(), version :: term(), viewer :: term()) :: {:ok, key} | :none
+@spec written(live :: atom(), viewer :: term(), Macaw.Live.Keyed.t()) :: Macaw.Live.Keyed.t()
+ is an ETS table its process owns under the supervisor, `<name>.Renders`, holding at most `entries:` renders (10,000) and `bytes:` bytes of markup (256 MiB), the oldest dropped past either, and never a render larger than `bytes:`. A read sends nothing. The oldest goes first because a change leaves its old keys unread; dropping a render with the chunks it was built from comes with the source managers' routing versions (macaw#108).
 
 ```elixir
 @type held :: {:safe, binary()} | Macaw.Live.Keyed.t()
@@ -231,6 +237,10 @@ equal keys render equal markup for generated inputs, and moving any read (a sett
 
 ```test:live-proc-memo-rule
 pages of one surface render a changed pure cell once between them; a viewer-dependent cell is never placed another viewer's render; the memory memo keeps its entry and byte bounds, the oldest dropped, never a render over its bytes
+```
+
+```test:live-proc-memo-rows
+a keyed render's rows are held by key, content version and scope: one changed row on 10 pages renders one row; pages proving a table their memo keys don't share write none of its rows; a viewer-dependent row is never another viewer's
 ```
 
 ## 4. Processes {#live-proc-tree}

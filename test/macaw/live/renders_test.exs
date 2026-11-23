@@ -7,7 +7,7 @@ defmodule Macaw.Live.RendersTest do
 
   alias Macaw.Data.Delivery
   alias Macaw.Live.{Proof, Renders}
-  alias Macaw.Live.Test.{Fixtures, Reports}
+  alias Macaw.Live.Test.{CountedRenders, Fixtures, Moves, Reports}
   alias Macaw.Surface
 
   setup :start_live
@@ -207,5 +207,134 @@ defmodule Macaw.Live.RendersTest do
     assert held.(:b) == :miss and held.(:c) != :miss and held.(:d) != :miss
     put.(:e, String.duplicate("e", 101))
     assert held.(:e) == :miss and held.(:d) != :miss
+  end
+
+  # live-proc-memo-rows
+  @tag verifies: ["spec/01-processes.md#live-proc-memo-rows"]
+  test "a keyed render's rows are held by key, content version and scope: one changed row on 10 pages renders one row; pages proving a table their memo keys don't share write none of its rows; a viewer-dependent row is never another viewer's",
+       _context do
+    one_row()
+    pages()
+    row_viewers()
+    row_keys()
+  end
+
+  # A supervisor whose memo counts what it holds.
+  defp counted_live do
+    counts = :counters.new(2, [])
+    {start_live_with(renders: {CountedRenders, counts: counts}), counts}
+  end
+
+  defp rows_put(counts), do: elem(CountedRenders.counted(counts), 0)
+
+  defp synced(live), do: :sys.get_state(Macaw.Live.Supervisor.child(live, :renders))
+
+  # Ten proofs of the 1,000-row table whose cell keys differ (each its own size), after one
+  # row changed alone in a chunk of its own: the row is written once, and every proof's
+  # markup is the render's.
+  defp one_row do
+    {context, counts} = counted_live()
+    table = Moves.table(context)
+    held = page(table.view).surfaces[table.surface].cells["table"]
+    {first, [last]} = Enum.split(Moves.thousand(), 999)
+
+    chunked = fn last ->
+      {:ok, table} =
+        Macaw.Data.Table.append(
+          Macaw.Data.Table.from!(first, types: @types),
+          Macaw.Data.Table.from!([last], types: @types)
+        )
+
+      {:ok, delivery} = Delivery.new(table, types: @types)
+      delivery
+    end
+
+    proved = fn delivery, i ->
+      sized = %{held.assigns.context | size: {600, 40_000 + i}}
+      assigns = %{held.assigns | deliveries: %{"rows" => delivery}, context: sized}
+      memo = Proof.render(held.module, held.kind, assigns, rows: {context.live, nil})
+      synced(context.live)
+      {memo, Proof.render(held.module, held.kind, assigns)}
+    end
+
+    _first = proved.(chunked.(last), 0)
+    before = rows_put(counts)
+    changed = chunked.(%{last | "t" => ~U[2020-01-01 00:00:00Z]})
+
+    for i <- 1..10 do
+      {memo, plain} = proved.(changed, i)
+      assert html(memo) == html(plain)
+    end
+
+    assert rows_put(counts) - before == 1
+  end
+
+  defp html(placed), do: placed |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+
+  # Ten pages of one table visited at ten instants, so no two share a cell's key: the first
+  # writes its rows, the nine after it take every row as held.
+  defp pages do
+    {context, counts} = counted_live()
+    s = "rows#{System.unique_integer([:positive])}"
+    mounts = [{{:big_table, s}, [ceiling: 5_000, row_height: 40_000, debounce: 0]}]
+
+    written =
+      for _page <- 1..10 do
+        before = rows_put(counts)
+        {:ok, view, _html} = visit(context, mounts)
+        settle(view)
+        synced(context.live)
+        Macaw.Live.Clock.Manual.advance(context.clock, 1_000)
+        rows_put(counts) - before
+      end
+
+    assert [first | rest] = written
+    assert first > 0 and Enum.all?(rest, &(&1 == 0))
+  end
+
+  # The table over a source that isn't viewer-independent: a viewer's rows are taken by its
+  # next page and never by another viewer's, which writes its own.
+  defp row_viewers do
+    {context, counts} = counted_live()
+    s = "rowviewer#{System.unique_integer([:positive])}"
+
+    written =
+      for viewer <- ["a", "a", "b"] do
+        before = rows_put(counts)
+        overrides = [ceiling: 5_000, row_height: 40_000, debounce: 0, viewer_id: viewer]
+        {:ok, view, _html} = visit(context, [{{:big_table, s}, overrides}])
+        settle(view)
+        synced(context.live)
+        Macaw.Live.Clock.Manual.advance(context.clock, 1_000)
+        rows_put(counts) - before
+      end
+
+    assert [a, 0, b] = written
+    assert a > 0 and b == a
+  end
+
+  # A row's key moves with the render's scope, the row's key, its version and the viewer;
+  # a row of no version, or a render of no scope, has none.
+  defp row_keys do
+    scope = {"t1", true, ["host"], "host"}
+    version = {"digest", 0, nil}
+    {:ok, key} = Renders.row_key(scope, "a", version, nil)
+
+    for {s, k, v, viewer} <- [
+          {{"t2", true, ["host"], "host"}, "a", version, nil},
+          {{"t1", false, ["host"], "host"}, "a", version, nil},
+          {{"t1", true, ["ms"], "host"}, "a", version, nil},
+          {scope, "b", version, nil},
+          {scope, "a", {"other", 0, nil}, nil},
+          {scope, "a", {"digest", 1, nil}, nil},
+          {scope, "a", {"digest", 0, :selected}, nil},
+          {scope, "a", version, {:viewer, nil, "a"}}
+        ] do
+      assert {:ok, other} = Renders.row_key(s, k, v, viewer)
+      assert other != key
+    end
+
+    assert Renders.row_key(scope, "a", nil, nil) == :none
+    assert Renders.row_key(nil, "a", version, nil) == :none
   end
 end
