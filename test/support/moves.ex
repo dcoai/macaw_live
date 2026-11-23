@@ -17,6 +17,12 @@ defmodule Macaw.Live.Test.Moves do
 
   alias Macaw.Live.Test.{Diffs, Fixtures, Host}
 
+  # The page heap, in words, a placement's count opens on (`Host.uncollected/3`): a keyed
+  # or whole placement of the 1,000-row table allocates under it, so nothing is collected
+  # in its window (measured 2026-11-23: the page's collections fell at heaps of 114,000 to
+  # 514,000 words, and none fell with this minimum, macaw_live#115).
+  @placement_heap 4_000_000
+
   # The board mounted: `fixture` (`:grid` or `:grid_counting`) of `n` items, connected and
   # settled, in the test's context (`%{live:, clock:}`).
   def mount(context, fixture, n, overrides \\ []) do
@@ -286,21 +292,27 @@ defmodule Macaw.Live.Test.Moves do
     # Past any sequence the page sends while this measures.
     seq = held.seq + 1_000_000 + System.unique_integer([:positive, :monotonic])
     update = %{Macaw.Live.Page.Panes.init(page, surface, held) | seq: seq, placed: placed}
-    page0 = reductions(table.view.pid)
 
-    {diffs, _} =
-      Diffs.during(table.view, fn ->
-        Host.ask(table.view, fn _socket ->
-          Phoenix.LiveView.send_update(Macaw.Live.CellComponent,
-            id: table.instance,
-            update: update
-          )
-        end)
+    # The page's work alone, never a collection its heap's history puts in the window
+    # (macaw_live#115): its heap holds the move, which allocates under 4,000,000 words.
+    {page, diffs} =
+      Host.uncollected(table.view, @placement_heap, fn ->
+        page0 = reductions(table.view.pid)
 
-        Host.ask(table.view, fn _socket -> :ok end)
+        {diffs, _} =
+          Diffs.during(table.view, fn ->
+            Host.ask(table.view, fn _socket ->
+              Phoenix.LiveView.send_update(Macaw.Live.CellComponent,
+                id: table.instance,
+                update: update
+              )
+            end)
+
+            Host.ask(table.view, fn _socket -> :ok end)
+          end)
+
+        {reductions(table.view.pid) - page0, diffs}
       end)
-
-    page = reductions(table.view.pid) - page0
 
     library = Phoenix.json_library()
 

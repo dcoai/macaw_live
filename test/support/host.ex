@@ -92,6 +92,50 @@ defmodule Macaw.Live.Test.Host do
   end
 
   @doc false
+  # `fun`'s answer, run while the view's page collects nothing (macaw_live#115). A page's
+  # reductions count its collections too, and whether one falls inside a cost window, and
+  # what it costs, is its heap's history, which a loaded suite moves: eight counts of one
+  # keyed placement ranged from 48,094 to 59,503 unloaded. So the page's heap is sized to
+  # `words` (`min_heap_size`) and collected before `fun` runs, its collections are traced
+  # meanwhile, and its minimum is restored after. A collection inside fails the test, so a
+  # heap sized too small says so rather than miscounting. Traced from this process, as
+  # `Macaw.Live.Test.Diffs.during/2` traces the page's sends.
+  def uncollected(view, words, fun) do
+    pid = view.pid
+    minimum = run(view, fn socket -> {Process.flag(:min_heap_size, words), socket} end)
+    _ = run(view, fn socket -> {:erlang.garbage_collect(), socket} end)
+    :erlang.trace(pid, true, [:garbage_collection])
+    result = fun.()
+    # A round trip after it: every collection it caused is traced before this answers.
+    _ = :sys.get_state(pid, :infinity)
+    :erlang.trace(pid, false, [:garbage_collection])
+    _ = run(view, fn socket -> {Process.flag(:min_heap_size, minimum), socket} end)
+
+    case collections(pid, []) do
+      [] ->
+        result
+
+      collected ->
+        ExUnit.Assertions.flunk(
+          "the page collected inside the window (#{Enum.join(collected, ", ")}): " <>
+            "size its heap past #{words} words"
+        )
+    end
+  end
+
+  defp collections(pid, acc) do
+    receive do
+      {:trace, ^pid, kind, _info} when kind in [:gc_minor_start, :gc_major_start] ->
+        collections(pid, [kind | acc])
+
+      {:trace, ^pid, kind, _info} when kind in [:gc_minor_end, :gc_major_end] ->
+        collections(pid, acc)
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  @doc false
   # The view settled: every turn it runs answered, every batch in flight to a contained
   # cell answered, and every update it sent its components applied and pushed, so the
   # next render(view) shows them.
