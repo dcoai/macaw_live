@@ -182,17 +182,39 @@ defmodule Macaw.Live.Supervisor do
     Supervisor.init(children, strategy: :one_for_one)
   end
 
+  @doc false
   # Every module of the node's loaded applications loaded, before anything is proved
-  # (spec/01 §3.3). A module that can't load is left as it is: its first call fails as it
-  # would have, and nothing waits on it.
-  defp loaded do
-    modules =
+  # (spec/01 §3.3): those not loaded yet whose object code is in their application's
+  # `ebin`. A module without (an archive's, such as hex's under Mix) is left as it is, its
+  # first call failing as it would have: handed to the load, it would be searched for on
+  # the code path again at every start, 85 ms of the code server's for hex's 123, which
+  # every module load of the node queued behind (macaw_live#126). Loaded modules are
+  # skipped here, so a start once all is loaded sends the code server no load.
+  @spec loaded() :: :ok
+  def loaded do
+    loadable =
       for {app, _description, _version} <- Application.loaded_applications(),
-          module <- Application.spec(app, :modules) || [],
+          unloaded <- [
+            Enum.reject(Application.spec(app, :modules) || [], &:erlang.module_loaded/1)
+          ],
+          unloaded != [],
+          {:ok, ebin} <- [ebin(app)],
+          module <- unloaded,
+          File.regular?(Path.join(ebin, Atom.to_string(module) <> ".beam")),
           do: module
 
-    _loaded = :code.ensure_modules_loaded(modules)
+    # An empty list is a call of the code server's too.
+    if loadable != [], do: _loaded = :code.ensure_modules_loaded(loadable)
     :ok
+  end
+
+  # The application's `ebin` directory, `{:ok, dir}`, or `:error` for an application the
+  # code path doesn't name.
+  defp ebin(app) do
+    case :code.lib_dir(app) do
+      {:error, :bad_name} -> :error
+      dir -> {:ok, Path.join(dir, "ebin")}
+    end
   end
 
   # The asset store's, the proxy cache's or the render memo's process, when its module has one to start,

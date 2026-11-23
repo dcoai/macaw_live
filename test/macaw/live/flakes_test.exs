@@ -274,6 +274,43 @@ defmodule Macaw.Live.FlakesTest do
     assert :erlang.module_loaded(module)
   end
 
+  # The load at a supervisor's start, once the node's loadable code is loaded: it asks the
+  # code server for no module. It asked again at every start for each module without
+  # object code (hex's 123 under Mix), 85 ms of the code server's that every module load
+  # of the node queued behind, and small tests timed out under load (macaw_live#126).
+  test "a supervisor's start, once the node's loadable code is loaded, asks the code server to load no module, a module without object code among them" do
+    :ok = Macaw.Live.Supervisor.loaded()
+    me = self()
+
+    loader =
+      spawn(fn ->
+        receive do: (:go -> :ok)
+        :ok = Macaw.Live.Supervisor.loaded()
+        send(me, :loaded)
+      end)
+
+    # The load's own processes too: `:code` reads object code in processes it spawns.
+    :erlang.trace(loader, true, [:send, :set_on_spawn])
+    send(loader, :go)
+    await(:loaded)
+    delivered = :erlang.trace_delivered(:all)
+    await({:trace_delivered, :all, ^delivered})
+
+    # `:code` sends the code server by its registered name.
+    asked = for {:code_call, _pid, request} <- sent(:code_server), do: request
+    assert Enum.all?(asked, &match?({:dir, {:lib_dir, _app}}, &1)), inspect(asked, limit: 5)
+  end
+
+  # Every message a traced process sent `to`, as the mailbox holds them now.
+  defp sent(to) do
+    receive do
+      {:trace, _pid, :send, message, ^to} -> [message | sent(to)]
+      {:trace, _pid, :send, _message, _other} -> sent(to)
+    after
+      0 -> []
+    end
+  end
+
   # The process rule of spec/02 §1: the first batch is the page's to send.
   @tag verifies: ["spec/02-contained-cells.md#live-cells-process"]
   test "a started cell does nothing until its page sends its first batch, so its page monitors it before any work that could stop it (the stream test's malformed segments, under load)",
