@@ -142,7 +142,9 @@ defmodule Macaw.Live.Manager do
 
   @doc """
   The manager's present state: its key, status, publication version, readers by pid, the
-  reads it made (`calls`) and the rows they answered (`rows`), its value's `info/1`
+  reads it made (`calls`) and the rows they answered (`rows`), the asks its readers
+  finished and what finishing them cost (`finished`, `Macaw.Live.Manager.Finished.counted/1`),
+  its value's `info/1`
   (chunks, bytes, held, stale, in flight, evicted, re-read), its push subscription's
   reference and position, the faults its source answered, its turns running and whether
   work waits in its mailbox. `{:ok, info}`, or `{:error, reason}` for a manager that ended
@@ -163,7 +165,8 @@ defmodule Macaw.Live.Manager do
     heir = Process.whereis(Macaw.Live.Supervisor.child(live, :tables))
 
     heir = if is_pid(heir), do: {:heir, heir, nil}, else: {:heir, :none}
-    table = :ets.new(:macaw_live_manager, [:set, :protected, {:read_concurrency, true}, heir])
+    table = :ets.new(:macaw_live_manager, [:set, :public, {:read_concurrency, true}, heir])
+    :ok = Macaw.Live.Manager.Finished.counting(table)
 
     case Registry.register(Macaw.Live.Supervisor.child(live, :registry), {:manager, key}, table) do
       {:ok, _owner} ->
@@ -333,7 +336,8 @@ defmodule Macaw.Live.Manager do
         position: if(value, do: Source.Push.position(Value.push(value))),
         errors: state.errors,
         turns: for({_ref, %{pid: pid}} <- state.flight, do: pid),
-        work: state.work
+        work: state.work,
+        finished: Macaw.Live.Manager.Finished.counted(state.table)
       }}, state}
   end
 
@@ -443,6 +447,7 @@ defmodule Macaw.Live.Manager do
     moved? = state.index == nil or index.version != state.index.version or put != []
     state = if moved? or superseded != [], do: put_index(%{state | index: index}), else: state
     for {id, seq} <- superseded, do: :ets.delete(state.table, {id, seq})
+    :ok = Macaw.Live.Manager.Finished.purge(state.table, superseded)
     state
   end
 

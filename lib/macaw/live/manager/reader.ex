@@ -10,7 +10,8 @@ defmodule Macaw.Live.Manager.Reader do
   version the index names and the table no longer holds (the manager superseded it
   meanwhile) is read again from the index published since, up to three times. It answers
   `{status, delivery}`, the delivery finished for the request (window, box, region,
-  latest, order, budget and reducer), or `{status, nil}` for a window not held, `status`
+  latest, order, budget and reducer) once for every reader asking it
+  (`Macaw.Live.Manager.Finished`), or `{status, nil}` for a window not held, `status`
   then `:loading` unless the source is down.
   """
 
@@ -18,6 +19,7 @@ defmodule Macaw.Live.Manager.Reader do
   alias Macaw.Data.Source.Manager, as: Value
   alias Macaw.Data.Source.Manager.Index
   alias Macaw.Live.Manager
+  alias Macaw.Live.Manager.Finished
 
   @tries 3
 
@@ -68,7 +70,10 @@ defmodule Macaw.Live.Manager.Reader do
     case :ets.lookup(table, :index) do
       [{:index, %Index{schema: schema} = index, held, status, served}] when schema != nil ->
         if covered?(index, held, request.window) do
-          case Value.read(index, &lookup(table, &1), request) do
+          finished = Finished.key(index, served, request)
+          compute = fn -> Value.read(index, &lookup(table, &1), request) end
+
+          case Finished.once(table, finished, compute) do
             {:ok, delivery} -> {status, said(delivery, served)}
             {:error, {:missing, _id, _seq}} -> read_table(table, request, tries - 1)
             {:error, :nothing_published} -> {unheld(status), nil}

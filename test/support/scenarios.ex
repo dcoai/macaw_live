@@ -221,16 +221,20 @@ defmodule Macaw.Live.Test.Scenarios do
         managers = managers(views)
         pids = Enum.map(views, & &1.pid) ++ managers
         before = Map.new(pids, &{&1, reductions(&1)})
+        finished0 = finished(managers)
         {node0, _} = :erlang.statistics(:reductions)
         Manual.advance(context.clock, 1_000)
         Enum.each(views, &Macaw.Live.Test.Host.settle/1)
         {node1, _} = :erlang.statistics(:reductions)
         reads = series_reads()
         spent = fn group -> group |> Enum.map(&(reductions(&1) - before[&1])) |> Enum.sum() end
+        finished1 = finished(managers)
 
         %{
           calls: length(reads),
           rows: Enum.sum(reads),
+          finishes: finished1.count - finished0.count,
+          finishing: finished1.reductions - finished0.reductions,
           reductions: %{
             pages: spent.(Enum.map(views, & &1.pid)),
             managers: spent.(managers),
@@ -260,6 +264,14 @@ defmodule Macaw.Live.Test.Scenarios do
       end
     end)
     |> Enum.uniq()
+  end
+
+  # The asks the managers' readers finished, and what finishing them cost, summed.
+  defp finished(managers) do
+    Enum.reduce(managers, %{count: 0, reductions: 0}, fn pid, acc ->
+      {:ok, %{finished: f}} = Macaw.Live.Manager.info(pid, :infinity)
+      %{count: acc.count + f.count, reductions: acc.reductions + f.reductions}
+    end)
   end
 
   defp reductions(pid) do
@@ -295,7 +307,13 @@ defmodule Macaw.Live.Test.Scenarios do
       page = Enum.max_by(m.memory, & &1.memory)
 
       %{
-        reductions: Map.merge(poll.reductions, %{calls: poll.calls, rows: poll.rows}),
+        reductions:
+          Map.merge(poll.reductions, %{
+            calls: poll.calls,
+            rows: poll.rows,
+            finishes: poll.finishes,
+            finishing: poll.finishing
+          }),
         flat: %{page_memory_bytes: page.memory, page_binary_bytes: page.binary}
       }
     end

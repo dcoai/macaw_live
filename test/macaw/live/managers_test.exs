@@ -205,6 +205,123 @@ defmodule Macaw.Live.ManagersTest do
              {:error, {:unknown_source, "nope"}}
   end
 
+  # The finished entries of a manager's table, by key.
+  defp finished(table) do
+    :ets.select(table, [{{{:finished, :_, :_, :_}, :_}, [], [{:element, 1, :"$_"}]}])
+  end
+
+  @tag verifies: ["spec/03-live-data.md#live-data-finished-rule"]
+  test "readers asking one window at once finish it once, each answered the same delivery, and a one-off ask is finished in its asker's own process; an entry is deleted once its manager supersedes a chunk it read",
+       context do
+    s = unique("f")
+    {:ok, view, _html} = visit(context, [{{:series, s}, [notify: self(), rows: 20_000]}])
+    settle(view)
+    window(view, s, minutes({60, 0}))
+    key = manager_key(view)
+    [{manager, _info}] = managers(view, "series")
+    {:ok, _pid, table} = Manager.lookup(context.live, key)
+    now = Fixtures.now()
+
+    request =
+      Request.new!(
+        window: [DateTime.add(now, -1_800, :second), DateTime.add(now, -600, :second)],
+        budget: 100,
+        now: now
+      )
+
+    {:ok, %{finished: before}} = Manager.info(manager, :infinity)
+    me = self()
+
+    readers =
+      for i <- 1..8 do
+        spawn_link(fn ->
+          receive do
+            :go -> send(me, {:read, i, Read.read(context.live, key, request)})
+          end
+        end)
+      end
+
+    Enum.each(readers, &send(&1, :go))
+
+    answers =
+      for i <- 1..8 do
+        assert_receive {:read, ^i, answer}, 60_000
+        answer
+      end
+
+    assert [{:live, %Delivery{} = delivery}] = Enum.uniq(answers)
+    assert length(Delivery.rows!(delivery)) <= 100
+    {:ok, %{finished: shared}} = Manager.info(manager, :infinity)
+    assert shared.count - before.count == 1
+
+    # One asker: finished here, its reductions this process's, no message left behind.
+    one = %{request | budget: 50}
+    {:reductions, mine} = Process.info(self(), :reductions)
+    assert {:live, %Delivery{}} = Read.read(context.live, key, one)
+    {:reductions, mine_after} = Process.info(self(), :reductions)
+    {:ok, %{finished: alone}} = Manager.info(manager, :infinity)
+    assert alone.count - shared.count == 1
+    assert mine_after - mine >= alone.reductions - shared.reductions
+    {:messages, left} = Process.info(self(), :messages)
+    refute Enum.any?(left, &match?({:macaw_live, :finished, _reply, _result}, &1))
+
+    # A poll supersedes the open chunk: the entries that read it go, the rest read only
+    # what is published.
+    held = finished(table)
+    Manual.advance(context.clock, 1_000)
+    settle(view)
+    after_poll = finished(table)
+    assert Enum.any?(held, &(&1 not in after_poll))
+
+    for {:finished, _ask, inputs, _served} <- after_poll,
+        input <- inputs,
+        do: assert(:ets.member(table, input))
+  end
+
+  @tag verifies: ["spec/03-live-data.md#live-data-finished-rule"]
+  test "an ask's claimer answers every asker waiting for it, and one that ends before finishing leaves the ask to the next asker",
+       _context do
+    alias Macaw.Live.Manager.Finished
+    table = :ets.new(:finished_test, [:set, :public])
+    :ok = Finished.counting(table)
+    true = :ets.insert(table, {{1, 1}, :chunk})
+    key = {:finished, Request.new!(now: Fixtures.now()), [{1, 1}], %{}}
+    me = self()
+
+    claim = fn answer ->
+      spawn(fn ->
+        Finished.once(table, key, fn ->
+          send(me, :claimed)
+          receive do: (:go -> answer)
+        end)
+      end)
+    end
+
+    # A claimer killed mid-finish: its waiter finishes the ask itself.
+    claimer = claim.({:ok, :never})
+    assert_receive :claimed
+    waiter = Task.async(fn -> Finished.once(table, key, fn -> {:ok, :mine} end) end)
+    until(fn -> Process.info(claimer, :message_queue_len) == {:message_queue_len, 1} end)
+    Process.exit(claimer, :kill)
+    assert Task.await(waiter) == {:ok, :mine}
+    assert Finished.counted(table).count == 1
+    assert Finished.once(table, key, fn -> flunk("finished again") end) == {:ok, :mine}
+
+    # A claimer that finishes answers each asker waiting.
+    :ets.delete(table, key)
+    claimer = claim.({:ok, :shared})
+    assert_receive :claimed
+
+    waiters =
+      for _ <- 1..3,
+          do: Task.async(fn -> Finished.once(table, key, fn -> flunk("finished twice") end) end)
+
+    until(fn -> Process.info(claimer, :message_queue_len) == {:message_queue_len, 3} end)
+    send(claimer, :go)
+    assert Enum.map(waiters, &Task.await/1) == List.duplicate({:ok, :shared}, 3)
+    assert Finished.counted(table).count == 2
+  end
+
   # spec/07 §11: a 1M-row polled time series read by 10 pages in 3 overlapping windows.
   @tag verifies: ["spec/07-performance.md#live-perf-managed-rule"]
   @tag timeout: 300_000
@@ -214,6 +331,10 @@ defmodule Macaw.Live.ManagersTest do
     # Per poll: the one manager's reads, the open chunk and the second since.
     for poll <- m.polls do
       assert poll.calls <= 2, inspect(poll)
+      # Each window's ask finished once for its ten pages and their proofs (§2.3): once a
+      # publication, and a poll's tick is read at most at two, the page moving its sliding
+      # windows before the poll's answer is published and again after.
+      assert poll.finishes <= 2 * 3, inspect(poll)
       assert poll.rows <= 2 * (10 * 60 + 2), inspect(poll)
     end
 
