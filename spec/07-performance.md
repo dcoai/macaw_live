@@ -191,6 +191,20 @@ a derived source over a 500-row input read by 10 pages runs once a change in one
 | the move, keyed | **no more than the whole placement's** (measured 441,887–447,566 against 490,836): the table's render, about 391,000, is most of either |
 | a sort | **no row's markup, at most 16 KB** (measured 10,831): the rows move |
 
+**A row held is not drawn again** ([01 §3.4](01-processes.md#live-proc-memo), macaw#465): the table's proof, handed what the page hands it, against the same proof drawing every row, on the 1,000-row table (`big_table` over 1,000 rows, packed as the managers read them). Rows are versioned by their chunk, and a source manager lays a snapshot, a sorted read among them, in a chunk of its own, so a sort to an order no page drew is a miss as a one-row change is.
+
+| Move (measured 2026-11-23) | Bound |
+|---|---|
+| a sort back to an order the page drew | **under a quarter** of drawing every row (measured 56,857 with the memo's rows read, against 288,525) |
+| a 20-row scroll of a 500-row live range | **under half** (measured 62,562 against 164,101: the 20 rows entering, and every row's key, version and column read) |
+| one row changed, every row's version moved | **within a tenth over** drawing every row, with the page's kept rows (measured 299,534 against 288,527); another page of another size proving the change after it takes the first's rows from the memo (measured 62,827) |
+
+Keeping the map costs the page 3,700 to 13,800 reductions a proof (7,000 built from nothing for 1,000 rows), and reading the memo's rows the proof about 7 a row the memo holds under the scope (20,594 for 3,000).
+
+```test:live-perf-held-rows-rule
+the 1,000-row table sorted back to an order the page drew is proved for under a quarter of drawing it, and a 20-row scroll of its 500-row live range for under half; a one-row change draws every row, within a tenth over drawing it; another page's proof of a change takes the rows the first drew from the memo; every placement the same bytes
+```
+
 ```test:live-perf-keyed-table-rule
 one changed row of the 1,000-row table placed keyed sends at most 1 KB against over 300 KB placed whole, the page's diff and its encode at most 75% of the whole's, the move no more than the whole's; a sort sends no row and at most 16 KB
 ```

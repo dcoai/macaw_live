@@ -37,6 +37,11 @@ defmodule Macaw.Live.Renders do
   draw is written once and its one binary shared. A version is its chunk's, so a changed
   row moves the version of every row its chunk holds. A row with no version, or a render
   with no scope, holds nothing.
+
+  **The rows a memo holds are handed to a render undrawn** (macaw#465): a memo exporting
+  `rows/3` answers the rows it holds under a scope and a viewer (`held/3`), which a proof
+  merges into the rows its page kept and hands the render as macaw_component's `held`
+  assign, so a row any page drew is taken as held, not drawn again.
   """
 
   import Macaw.Live.Keyed, only: [keyed?: 1]
@@ -55,6 +60,15 @@ defmodule Macaw.Live.Renders do
 
   @doc "Holds `placed` under `key`: `:ok`."
   @callback put(arg :: term(), key(), placed :: held()) :: :ok
+
+  @doc """
+  The rows held by row key (`row_key/4`) under `scope` and `viewer`, whatever their row's
+  key: `[{version, binary}]`, in any order. Optional: a memo without it shares no rows
+  with a proof before it draws (`held/3`).
+  """
+  @callback rows(arg :: term(), scope :: term(), viewer :: term()) :: [{term(), binary()}]
+
+  @optional_callbacks rows: 3
 
   @doc """
   A cell's key from its module, kind and assigns, and `viewer`, what names the viewer for
@@ -140,6 +154,25 @@ defmodule Macaw.Live.Renders do
       end
 
     %{Macaw.Live.Keyed.written(%{keyed | rows: []}) | rows: rows}
+  end
+
+  @doc """
+  The rows the supervisor `live`'s memo holds under a keyed render's `scope` and `viewer`,
+  as macaw_component's `held` assign takes them (`t:Macaw.Live.Keyed.held/0`): `%{}` for a
+  memo without `rows/3`, or a render of no scope.
+  """
+  @spec held(atom(), term(), term()) :: Macaw.Live.Keyed.held()
+  def held(_live, nil, _viewer), do: %{}
+
+  def held(live, scope, viewer) do
+    {module, arg} = memo(live)
+
+    if Macaw.Layers.Callback.exported?(module, :rows, 3),
+      do:
+        Map.new(module.rows(arg, scope, viewer), fn {version, html} ->
+          {{scope, version}, html}
+        end),
+      else: %{}
   end
 
   # A row's markup: the binary held under its key, or written and held.

@@ -79,7 +79,8 @@ defmodule Macaw.Live.Page do
   A cell as the page holds it: its name, instance, module, kind and classes, the assigns it
   last rendered (proved, or tried and failed), what that proof rendered (`placed`, which its
   component places; `nil` for a crash and for a connected contained cell, whose component
-  renders its process's proved value), the outcome of that proof (`:loading` for a
+  renders its process's proved value), the rows it keeps for its next proof (`held`,
+  `Macaw.Live.Keyed.kept/2`, `nil` for a render that isn't keyed), the outcome of that proof (`:loading` for a
   contained cell whose process has not answered yet), the sequence its component last took,
   and for a contained cell its pending inputs, its process, its restarts and its `run`, the
   page's side of the process (spec/02 §3).
@@ -92,6 +93,7 @@ defmodule Macaw.Live.Page do
           classes: String.t(),
           assigns: map(),
           placed: Macaw.Live.Proof.placed() | nil,
+          held: Macaw.Live.Keyed.held() | nil,
           drawn: :ok | :loading | {:crashed, term()},
           seq: non_neg_integer(),
           pending: term(),

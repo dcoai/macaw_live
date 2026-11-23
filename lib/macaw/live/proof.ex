@@ -68,11 +68,16 @@ defmodule Macaw.Live.Proof do
 
   `opts`: `rows: {live, viewer}` writes a keyed render's rows through the supervisor
   `live`'s render memo (`Macaw.Live.Renders.written/3`), each row it holds taken as held.
+  `held: {kept, memo}` hands the render the rows its page holds as macaw_component's
+  `held` assign (spec/01 §3.4, macaw#465): `kept`, the rows the page kept beside the cell
+  (`Macaw.Live.Keyed.kept/2`) or `nil`, merged into, when `memo` is `{live, scope,
+  viewer}`, the rows the memo holds under that scope (`Macaw.Live.Renders.held/3`), read
+  here, in the proof's process. A render that isn't keyed ignores them.
   """
   @spec render(module(), atom(), map(), keyword()) :: placed()
   def render(module, kind, assigns, opts \\ [])
       when is_atom(module) and is_atom(kind) and is_map(assigns) and is_list(opts) do
-    case module.render(kind, assigns) do
+    case module.render(kind, handed(assigns, Keyword.get(opts, :held))) do
       %Rendered{} = rendered ->
         _proved = Phoenix.HTML.Safe.to_iodata(rendered)
         rendered
@@ -87,6 +92,19 @@ defmodule Macaw.Live.Proof do
         {:safe, html |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()}
     end
   end
+
+  # The render's assigns with the rows its page holds (`render/4`'s `held:`).
+  defp handed(assigns, nil), do: assigns
+  defp handed(assigns, {nil, nil}), do: assigns
+  defp handed(assigns, {kept, nil}), do: Map.put(assigns, :held, kept)
+
+  defp handed(assigns, {kept, {live, scope, viewer}}),
+    do:
+      Map.put(
+        assigns,
+        :held,
+        Map.merge(Macaw.Live.Renders.held(live, scope, viewer), kept || %{})
+      )
 
   @doc """
   A contained cell's value built and its render proved before the socket connects (spec/01

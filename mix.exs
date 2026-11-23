@@ -68,12 +68,13 @@ defmodule Macaw.Live.MixProject do
       # rows, macaw#434, #440), legal/3 reading only the named states (macaw#456, #458,
       # macaw_live#82), the declared view controls (macaw#460) and a control a reader of
       # its own states, with its form ids (macaw#464, for macaw_live#90), and a visitor's row
-      # changes, the overlay, `submit/4` and `overlays:` (macaw#462, for macaw_live#94; !205 at
-      # 3e6df83);
+      # changes, the overlay, `submit/4` and `overlays:` (macaw#462, for macaw_live#94), and
+      # the table taking the rows a runtime holds, by macaw_component's `held` assign
+      # (macaw#465, #466, for macaw_live#103; !206 at a58a80a);
       # Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "3e6df8314fdea200536cb55af51791376cd39a3c"},
+       ref: "a58a80a3a1b26ef8e5b7240dfd8361409cebfb21"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
       # and reducer/4 taking the context, spec/02).
@@ -84,7 +85,7 @@ defmodule Macaw.Live.MixProject do
       # name this project for.
       {:macaw_component,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_component.git",
-       ref: "3cbf8a4f53e1f5dd05ece2a82863b0c88612ef81"},
+       ref: "d4c26480ff3778ea2fa6999da127fbc524329624"},
       # macaw_data by git until it releases the source manager (dco-tek/macaw/macaw#108, by
       # git while it is built): `Macaw.Data.Source.Manager` with its subscriptions, read
       # planner, publication and reads, the change notice and the detectors (macaw_data#396

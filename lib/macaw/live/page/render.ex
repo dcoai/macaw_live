@@ -183,10 +183,40 @@ defmodule Macaw.Live.Page.Render do
   # Its deliveries are reads the proof resolves from their managers' tables (spec/03 §2.2),
   # so the rows are the proof's alone. A keyed render's rows are written through the render
   # memo (spec/01 §3.4), keyed with the cell's viewer as its own key is.
+  # The render is handed the rows the page kept beside the cell (spec/01 §3.4, macaw#465),
+  # and, when its deliveries moved since its last proof, so that another page may have
+  # drawn the new rows, the memo's rows under its last scope: read in the proof, never
+  # here. Neither is in the cell's assigns or its memo key: held rows change no render's
+  # answer.
   defp thunk(held, spec) do
-    rows = {Keyword.fetch!(held.env, :live), viewer(held, spec)}
-    Macaw.Live.Proof.pure_thunk(spec.module, spec.kind, spec.assigns, rows: rows)
+    live = Keyword.fetch!(held.env, :live)
+    viewer = viewer(held, spec)
+
+    opts = [
+      rows: {live, viewer},
+      held: held_rows(Map.get(held.cells, spec.name), spec, live, viewer)
+    ]
+
+    Macaw.Live.Proof.pure_thunk(spec.module, spec.kind, spec.assigns, opts)
   end
+
+  @doc false
+  # What a pure cell's proof is handed (`Macaw.Live.Proof.render/4`'s `held:`): `{kept,
+  # memo}`, the rows the cell kept and, when its deliveries moved since its last proof,
+  # `{live, scope, viewer}` for the memo's rows under its last scope; `nil` for a cell that
+  # keeps none.
+  @spec held_rows(Page.cell() | nil, map(), atom(), term()) :: {map(), term()} | nil
+  def held_rows(%{held: kept, placed: placed, assigns: assigns}, spec, live, viewer)
+      when is_map(kept) do
+    # The scope of the cell's last keyed render: none after a crash, which placed nothing.
+    scope = if is_map(placed), do: Map.get(placed, :scope)
+
+    if scope == nil or assigns.deliveries == spec.assigns.deliveries,
+      do: {kept, nil},
+      else: {kept, {live, scope, viewer}}
+  end
+
+  def held_rows(_cell, _spec, _live, _viewer), do: nil
 
   # A render of a window moved or gone since its read (spec/03 §2.2): placed, never kept
   # in the memo; the move's read, or the manager's restart, proves the cell again.
@@ -228,6 +258,7 @@ defmodule Macaw.Live.Page.Render do
       end
 
     previous = Map.get(held.cells, spec.name)
+    kept = previous && previous.held
 
     %{
       name: spec.name,
@@ -238,6 +269,9 @@ defmodule Macaw.Live.Page.Render do
       assigns: assigns,
       placed: placed,
       drawn: drawn,
+      # The rows the cell keeps for its next proof (spec/01 §3.4): those it placed, with
+      # those it kept; a crash keeps what it had.
+      held: if(placed, do: Macaw.Live.Keyed.kept(kept, placed), else: kept),
       seq: if(previous, do: previous.seq, else: 0),
       pending: nil,
       pid: nil,

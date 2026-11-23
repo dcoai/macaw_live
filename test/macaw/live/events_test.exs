@@ -496,6 +496,7 @@ defmodule Macaw.Live.EventsTest do
                :assigns,
                :classes,
                :drawn,
+               :held,
                :instance,
                :kind,
                :module,
