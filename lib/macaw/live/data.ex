@@ -399,7 +399,7 @@ defmodule Macaw.Live.Data do
           {page, digest}
 
         :error ->
-          digest = Owners.digest(Map.get(held.env[:sources], source))
+          digest = Manager.entry_digest(Map.get(held.env[:sources], source))
           {%{page | digests: Map.put(page.digests, {surface, source}, digest)}, digest}
       end
 

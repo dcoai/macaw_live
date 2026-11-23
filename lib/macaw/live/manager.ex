@@ -72,7 +72,23 @@ defmodule Macaw.Live.Manager do
   def key(name, entry, %Request{} = request, independent?) when is_binary(name) do
     viewer = if independent?, do: nil, else: Owners.digest({:viewer, request.viewer})
     reads = Owners.digest(%{params: request.params, as_of: request.as_of})
-    {name, Owners.digest(entry), reads, viewer}
+    {name, entry_digest(entry), reads, viewer}
+  end
+
+  @doc """
+  The digest of a source's entry in the host's `sources:`, as a manager's key names it
+  (spec/03 §2): the SHA-256 of its deterministic external form, lowercase hex. A manager
+  is per node, so its key need only be one for equal entries on its node; an entry that
+  holds its rows (an in-memory source of the host's own) is digested at the cost of
+  writing it out once, never of walking each of its values as a document: a 50,000-row
+  entry cost 38,500,000 reductions so, once for every key read, and costs 2,840,000
+  written out (measured 2026-11-23, macaw_live#110).
+  """
+  @spec entry_digest(term()) :: String.t()
+  def entry_digest(entry) do
+    :sha256
+    |> :crypto.hash(:erlang.term_to_binary(entry, [:deterministic]))
+    |> Base.encode16(case: :lower)
   end
 
   @doc """

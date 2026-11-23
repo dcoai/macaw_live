@@ -346,4 +346,28 @@ defmodule Macaw.Live.ManagersTest do
 
     assert m.managers == 1
   end
+
+  # Measured 2026-11-23 (`Macaw.Live.Test.Work.reductions/1`, each count in a process of
+  # its own): the 50,000-row metrics entry walked as a document, `Owners.digest/1`, cost
+  # 38,500,000 reductions; written out, `Manager.entry_digest/1`, 2,840,000 (macaw_live#110,
+  # three digests a visit, about 4 s of DataTest's 10.5 s). Here at 5,000 rows.
+  # live-data-monitor-key
+  @tag verifies: ["spec/03-live-data.md#live-data-monitor-key"]
+  test "a manager's key names its source's entry by its external form's digest: equal entries one key, entries that differ two, and an entry holding its rows digested at under a fifth of a document walk of them" do
+    request = Request.new!(now: Fixtures.now())
+    entry = Map.fetch!(Fixtures.sources(metrics: 5_000), "metrics")
+    same = Map.fetch!(Fixtures.sources(metrics: 5_000), "metrics")
+    other = Map.fetch!(Fixtures.sources(metrics: 4_999), "metrics")
+
+    assert Manager.key("metrics", entry, request, true) ==
+             Manager.key("metrics", same, request, true)
+
+    refute Manager.key("metrics", entry, request, true) ==
+             Manager.key("metrics", other, request, true)
+
+    {written, digest} = Macaw.Live.Test.Work.reductions(fn -> Manager.entry_digest(entry) end)
+    {walked, _digest} = Macaw.Live.Test.Work.reductions(fn -> Macaw.Live.Owners.digest(entry) end)
+    assert {"metrics", ^digest, _reads, nil} = Manager.key("metrics", entry, request, true)
+    assert written * 5 < walked, "written out #{written}, walked #{walked}"
+  end
 end
