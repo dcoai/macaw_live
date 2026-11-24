@@ -86,15 +86,17 @@ defmodule Macaw.Live.MixProject do
       {:macaw_component,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_component.git",
        ref: "d4c26480ff3778ea2fa6999da127fbc524329624"},
-      # macaw_data by git until it releases the source manager (dco-tek/macaw/macaw#108, by
-      # git while it is built): `Macaw.Data.Source.Manager` with its subscriptions, read
-      # planner, publication and reads, the change notice and the detectors (macaw_data#396
-      # to #399; main at c12464c, still 0.18.0), which macaw_live's manager processes run
-      # (spec/03 §2, macaw_live#74). macaw pins another commit and macaw_component asks for
-      # Hex ~> 0.18.0, so the resolver needs `override: true`; Hex `~>` then.
+      # macaw_data at its v0.19.0 release commit (b4b1c9a), by git until 0.19.0 is on Hex:
+      # the source manager (dco-tek/macaw/macaw#108), `Macaw.Data.Source.Manager` with its
+      # subscriptions, read planner, publication and reads, the change notice and the
+      # detectors (macaw_data#396 to #399), which macaw_live's manager processes run
+      # (spec/03 §2, macaw_live#74), and the gap closed by a snapshot read and the served
+      # facts kept per slot range (macaw_data#412, #413, #434), so the manager process
+      # bridges neither (macaw_live#134). macaw pins another commit and macaw_component asks
+      # for Hex ~> 0.18.0, so the resolver needs `override: true`; Hex `~>` then.
       {:macaw_data,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_data.git",
-       ref: "c12464c4b07bdedd3b19790600bf60f6b13bd2f7",
+       ref: "b4b1c9a1efbe7e4bb5242755863d03b4a4249971",
        override: true},
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},

@@ -11,7 +11,12 @@ defmodule Macaw.Live.Manager.Finished do
   - `inputs`, the `{id, seq}` of every published chunk the window reads, each naming one
     content for the table's life, so an entry is valid exactly while its inputs are
     published;
-  - `served`, what the source said of its answer.
+  - `served`, the index's served facts that `Macaw.Data.Source.Manager.read/3` states and
+    the chunks don't carry (macaw_data spec/01 §6.4.3), which an answer can move without
+    moving a chunk's contents: the slot ranges a capped answer, or one the source reduced
+    itself, last held, and the holding's stale, note, resolution and `complete_until`.
+    Never its position, which every push moves: the finished window states the position
+    it was first finished at.
 
   **The worker is the first asker's own process,** a read turn, a proof or a contained
   cell, each short-lived but the last: it claims the ask with `:ets.insert_new/2`,
@@ -27,16 +32,19 @@ defmodule Macaw.Live.Manager.Finished do
   alias Macaw.Data.Source.{Request, Subscriptions}
   alias Macaw.Data.Source.Manager.Index
 
+  @served [:capped, :reduced_by, :stale, :note, :resolution, :complete_until]
+
   @typedoc "An entry's key: `{:finished, ask, inputs, served}`."
   @type key :: {:finished, Request.t(), [{term(), non_neg_integer()}], map()}
 
   @doc """
-  The key of `request`'s window over `index`, with the source's `served` facts.
+  The key of `request`'s window over `index`, with the index's served facts but its
+  position.
   """
-  @spec key(Index.t(), map(), Request.t()) :: key()
-  def key(%Index{} = index, served, %Request{} = request) do
+  @spec key(Index.t(), Request.t()) :: key()
+  def key(%Index{served: served} = index, %Request{} = request) do
     ask = %{request | now: nil, viewer: nil, subscription: nil}
-    {:finished, ask, inputs(index, request.window), served}
+    {:finished, ask, inputs(index, request.window), Map.take(served, @served)}
   end
 
   # The published chunks a window reads, as `Macaw.Data.Source.Manager.read/3` reads them.

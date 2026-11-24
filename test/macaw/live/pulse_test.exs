@@ -232,7 +232,7 @@ defmodule Macaw.Live.PulseTest do
 
   # live-data-push-rule
   @tag verifies: ["spec/03-live-data.md#live-data-push-rule"]
-  test "fifty pushes between two pulses drain once in their manager and each reader of the source receives one delivery finished for it; a sliding window moves with the page's now; a gap fetches a snapshot while readers keep their last delivery; a push after the last reader leaves changes no page",
+  test "fifty pushes between two pulses drain once in their manager and each reader of the source receives one delivery finished for it; a sliding window moves with the page's now; a gap is closed by exactly one snapshot fetch, the pushes after it applied; a push after the last reader leaves changes no page",
        context do
     push(context)
   end
@@ -240,7 +240,13 @@ defmodule Macaw.Live.PulseTest do
   defp push(context) do
     clock = context.clock
     s = unique("u")
-    {:ok, view, _html} = visit(context, [{{:status, s}, [notify: self()]}])
+    # The source's relation and its stream's position, which the test moves as it pushes,
+    # so a snapshot fetched after a gap states where the stream is (macaw_data spec/01
+    # §4.1).
+    {:ok, held} = Agent.start_link(fn -> Fixtures.rows() end)
+    {:ok, stream} = Agent.start_link(fn -> 0 end)
+    mounts = [{{:status, s}, [notify: self(), services: held, stream: stream]}]
+    {:ok, view, _html} = visit(context, mounts)
     settle(view)
     pid = view.pid
     Reports.listen("#{s}-count_services")
@@ -253,6 +259,9 @@ defmodule Macaw.Live.PulseTest do
 
     for i <- 0..49,
         do: send(manager, Push.increment_message(ref, seq + i, increment(["n#{i}"])))
+
+    Agent.update(held, &(&1 ++ rows(for i <- 0..49, do: "n#{i}")), :infinity)
+    Agent.update(stream, fn _ -> seq + 49 end, :infinity)
 
     {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
     {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
@@ -270,14 +279,28 @@ defmodule Macaw.Live.PulseTest do
     delivery = delivered(read)
     assert Macaw.Data.Table.size(delivery.rows) == 53
 
-    # A gap: an increment past the next fetches a snapshot; the readers keep their last
-    # delivery meanwhile.
-    {manager, ref, seq} = subscription(view, "services")
+    # A gap: an increment past the next is held back until a snapshot is handed in, and
+    # the manager's value plans exactly one snapshot read, which the manager fetches as any
+    # read (macaw_data spec/01 §6.4.4): the source's fetches, as it reports them, are one,
+    # its snapshot at the stream's position closes the gap, and the next push in order
+    # applies after it with nothing fetched.
+    {_manager, _ref, seq} = subscription(view, "services")
+    Agent.update(held, &(&1 ++ rows(["late"])), :infinity)
+    Agent.update(stream, fn _ -> seq + 5 end, :infinity)
     push_all(view, "services", increment(["late"]), 5)
+    # The snapshot read answered and published, its readers told; then their pulse.
+    settle(view)
     Manual.advance(clock, 250)
     settle(view)
-    assert [{:fetched, "services", _, _} | _] = flush(:fetched)
-    assert render(view) =~ "Services: "
+    assert [{:fetched, "services", _, _}] = flush(:fetched)
+    assert render(view) =~ "Services: 54 rows"
+
+    {manager, ref, seq} = subscription(view, "services")
+    push_all(view, "services", increment(["after"]))
+    Manual.advance(clock, 250)
+    settle(view)
+    assert render(view) =~ "Services: 55 rows"
+    assert flush(:fetched) == []
 
     # A push after the surface unmounted changes no page: its readers left their manager.
     :ok =
@@ -286,7 +309,7 @@ defmodule Macaw.Live.PulseTest do
         {:ok, socket}
       end)
 
-    send(manager, Push.increment_message(ref, seq + 6, increment(["gone"])))
+    send(manager, Push.increment_message(ref, seq + 1, increment(["gone"])))
     {:ok, info} = Macaw.Live.Manager.info(manager, :infinity)
     _ = page(view)
     assert Process.alive?(pid)

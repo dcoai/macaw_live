@@ -42,7 +42,8 @@ defmodule Macaw.Live.Test.Fixtures do
   # The fixtures' two sources. `notify:` reports their fetches; `gate:` holds metrics'
   # fetches; `push: false` makes both pulled; `fail:` makes metrics fail (`:error`) or
   # raise (`:raise`); `metrics:` is how many rows metrics holds (4); `services:`, an Agent
-  # holding services' rows, lets a test change them.
+  # holding services' rows, lets a test change them, and `stream:`, an Agent holding a
+  # position, says where services' stream is (`Macaw.Live.Test.Rows`).
   def sources(opts \\ []) do
     push = Keyword.get(opts, :push, true)
 
@@ -54,6 +55,7 @@ defmodule Macaw.Live.Test.Fixtures do
         {%Rows{
            rows: rows(),
            held: opts[:services],
+           stream: opts[:stream],
            notify: opts[:notify],
            name: "services",
            push: push
@@ -92,13 +94,30 @@ defmodule Macaw.Live.Test.Fixtures do
     }
   end
 
-  @source_options [:notify, :gate, :shared_gate, :push, :fail, :metrics, :switch, :services]
+  @source_options [
+    :notify,
+    :gate,
+    :shared_gate,
+    :push,
+    :fail,
+    :metrics,
+    :switch,
+    :services,
+    :stream
+  ]
 
-  # The fixtures' sources answering as told (`Macaw.Live.Test.Answer`), by name.
+  # The fixtures' sources answering as told (`Macaw.Live.Test.Answer`), by name, each
+  # pushing unless its answer is `{:pulled, answer}`.
   def answers(answers) do
-    for {name, answer} <- answers,
-        into: %{},
-        do: {name, {%Macaw.Live.Test.Answer{answer: answer, name: name}, nil}}
+    for {name, answer} <- answers, into: %{} do
+      {push, answer} =
+        case answer do
+          {:pulled, answer} -> {false, answer}
+          answer -> {true, answer}
+        end
+
+      {name, {%Macaw.Live.Test.Answer{answer: answer, name: name, push: push}, nil}}
+    end
   end
 
   # The surface each fixture names, by its name.

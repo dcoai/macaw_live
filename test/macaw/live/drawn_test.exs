@@ -27,8 +27,11 @@ defmodule Macaw.Live.DrawnTest do
 
   defp drawn(view, surface, cell), do: page(view).surfaces[surface].cells[cell].assigns.drawn
 
-  defp answer,
-    do:
+  # An answer of a pushing source, or of a pulled one (`{:pulled, answer}`): its manager
+  # holds the one as a snapshot and the other as a range replacement, and states its cap
+  # and the source's reduction from the slots each held (macaw_data spec/01 §6.4.3).
+  defp answer do
+    told =
       one_of([
         map(integer(0..5), &{:rows, &1}),
         map(integer(1..5), &{:capped, &1}),
@@ -36,6 +39,9 @@ defmodule Macaw.Live.DrawnTest do
         map(integer(1..5), &{:reduced, &1}),
         constant(:error)
       ])
+
+    one_of([told, map(told, &{:pulled, &1})])
+  end
 
   # live-data-drawn-rule
   @tag verifies: ["spec/03-live-data.md#live-data-drawn-rule"]
@@ -45,20 +51,35 @@ defmodule Macaw.Live.DrawnTest do
   end
 
   defp drawn_states(context) do
-    check all(services <- answer(), metrics <- answer(), max_runs: 12) do
-      s = unique("d")
-      answers = %{"services" => services, "metrics" => metrics}
-      {:ok, view, _html} = visit(context, [{{:status, s}, [answers: answers]}])
-      settle(view)
-      held = page(view).surfaces[s]
-      env = Page.fetch_env(held.env, held.state, page(view).now)
-      fetched = Surface.fetch(held.validated, env)
+    # A capped answer and one the source reduced, pushed and pulled, each drawn as
+    # fetch/2 draws it from the served facts the manager's index states, with no fact
+    # carried beside it (macaw_live#134): capped.
+    for told <- [{:capped, 3}, {:reduced, 3}], answer <- [told, {:pulled, told}] do
+      fetched = drawn_as_fetched(context, %{"services" => answer, "metrics" => answer})
+      assert fetched["count_services"] == :capped and fetched["count_metrics"] == :capped
+    end
 
-      for cell <- held.order,
-          do: assert(drawn(view, s, cell) == fetched[cell].drawn, "#{cell}: #{inspect(answers)}")
+    check all(services <- answer(), metrics <- answer(), max_runs: 12) do
+      drawn_as_fetched(context, %{"services" => services, "metrics" => metrics})
     end
 
     drawn_moves(context)
+  end
+
+  # A page of the status surface over `answers`, each cell's drawn state asserted equal to
+  # fetch/2's: fetch/2's, by cell.
+  defp drawn_as_fetched(context, answers) do
+    s = unique("d")
+    {:ok, view, _html} = visit(context, [{{:status, s}, [answers: answers]}])
+    settle(view)
+    held = page(view).surfaces[s]
+    env = Page.fetch_env(held.env, held.state, page(view).now)
+    fetched = Surface.fetch(held.validated, env)
+
+    for cell <- held.order,
+        do: assert(drawn(view, s, cell) == fetched[cell].drawn, "#{cell}: #{inspect(answers)}")
+
+    Map.new(held.order, &{&1, fetched[&1].drawn})
   end
 
   defp drawn_moves(context) do

@@ -110,7 +110,7 @@ defmodule Macaw.Live.Manager.Reader do
   @spec index(atom(), Manager.key()) :: {:ok, Index.t(), Manager.status()} | :error
   def index(live, key) do
     with {:ok, _pid, table} <- Manager.lookup(live, key),
-         [{:index, %Index{} = index, _held, status, _served}] <- :ets.lookup(table, :index) do
+         [{:index, %Index{} = index, _held, status, _params}] <- :ets.lookup(table, :index) do
       {:ok, index, status}
     else
       _none -> :error
@@ -123,7 +123,7 @@ defmodule Macaw.Live.Manager.Reader do
   @spec status(atom(), Manager.key()) :: Manager.status()
   def status(live, key) do
     with {:ok, _pid, table} <- Manager.lookup(live, key),
-         [{:index, _index, _held, status, _served}] <- :ets.lookup(table, :index) do
+         [{:index, _index, _held, status, _params}] <- :ets.lookup(table, :index) do
       status
     else
       _none -> :loading
@@ -134,13 +134,13 @@ defmodule Macaw.Live.Manager.Reader do
 
   defp read_table(table, request, tries) do
     case :ets.lookup(table, :index) do
-      [{:index, %Index{schema: schema} = index, held, status, served}] when schema != nil ->
+      [{:index, %Index{schema: schema} = index, held, status, params}] when schema != nil ->
         if covered?(index, held, request.window) do
-          finished = Finished.key(index, served, request)
-          compute = fn -> Value.read(index, &lookup(table, &1), request) end
+          finished = Finished.key(index, request)
+          compute = fn -> stated(Value.read(index, &lookup(table, &1), request), params) end
 
           case Finished.once(table, finished, compute) do
-            {:ok, delivery} -> {status, said(delivery, served)}
+            {:ok, delivery} -> {status, delivery}
             {:error, {:missing, _id, _seq}} -> read_table(table, request, tries - 1)
             {:error, :nothing_published} -> {unheld(status), nil}
             {:error, faults} -> {{:down, {:finish, faults}}, nil}
@@ -149,7 +149,7 @@ defmodule Macaw.Live.Manager.Reader do
           {unheld(status), nil}
         end
 
-      [{:index, _index, _held, status, _served}] ->
+      [{:index, _index, _held, status, _params}] ->
         {unheld(status), nil}
 
       [] ->
@@ -159,27 +159,18 @@ defmodule Macaw.Live.Manager.Reader do
 
   defp status_of(table) do
     case :ets.lookup(table, :index) do
-      [{:index, _index, _held, status, _served}] -> unheld(status)
+      [{:index, _index, _held, status, _params}] -> unheld(status)
       [] -> :loading
     end
   end
 
-  # What the source said of its answer that the held chunks don't carry (macaw_data#412):
-  # its cap, a reduction of its own where the reader made none, and its params.
-  defp said(delivery, served) when map_size(served) == 0, do: delivery
+  # The read's delivery stating the params its manager's reads ask, as a direct fetch's
+  # states those it was answered for; every other served fact is `Manager.read/3`'s own
+  # (macaw_data spec/01 §6.4.3).
+  defp stated({:ok, %Delivery{served: served} = delivery}, params),
+    do: {:ok, %{delivery | served: %{served | params: params}}}
 
-  defp said(%{served: s} = delivery, served) do
-    s = if Map.get(served, :capped), do: %{s | capped: true}, else: s
-    s = if Map.has_key?(served, :params), do: %{s | params: served.params}, else: s
-
-    s =
-      case {s.reduced_by, Map.get(served, :reduced_by)} do
-        {nil, by} when by != nil -> %{s | reduced_by: by}
-        _kept -> s
-      end
-
-    %{delivery | served: s}
-  end
+  defp stated(other, _params), do: other
 
   defp lookup(table, key) do
     case :ets.lookup(table, key) do

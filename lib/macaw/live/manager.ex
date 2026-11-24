@@ -15,15 +15,17 @@ defmodule Macaw.Live.Manager do
     value plans (`take_reads/1`, `request/3`, the source's fetch, `answer/4` with what the
     read cost in reductions), each in a turn of its own under `<live>.Tasks`, bounded by
     `timeout:`, a failed one tried again after `tick:` doubled per failure up to 30 s. It
-    buffers its source's pushes (`receive/2`) and drains them once per burst, polls a
+    buffers its source's pushes (`receive/2`) and drains them once per burst (a gap in
+    them closed by the snapshot read the value plans, run as any read), polls a
     source that doesn't push every `tick:` (`poll/1`), and applies a change notice of its
     source's name (spec/03 §7) as `notify/2`, a read of exactly what it names.
   - **A change detector** the supervisor's `detectors:` names for its source (spec/03
     §7.1) is made once the source is described and run in a turn every `every:` over the
     held slots, its notices applied as a writer's; a source it watches is never polled.
   - **It publishes** each change in its table (ETS, `read_concurrency`): the chunks put
-    under `{id, write_seq}`, then one object of the index, the held slots and the status,
-    then the versions superseded deleted. A reader reads with `read/3` from the table
+    under `{id, write_seq}`, then one object of the index (its served facts macaw_data's
+    own, spec/01 §6.4.3), the held slots, the status and the params its reads ask, then
+    the versions superseded deleted. A reader reads with `read/3` from the table
     alone, never calling the manager (`Macaw.Live.Manager.Reader`). The table's heir is
     the supervisor's `<live>.Tables`, which keeps it a grace past the manager's end, so a
     reader racing that end reads a whole table.
@@ -247,7 +249,6 @@ defmodule Macaw.Live.Manager do
       ref: nil,
       status: :loading,
       told: nil,
-      served: %{params: Keyword.get(opts, :params, %{})},
       index: nil,
       readers: %{},
       refused: %{},
@@ -256,8 +257,6 @@ defmodule Macaw.Live.Manager do
       flight: %{},
       failures: 0,
       retrying: :read,
-      snapshot: nil,
-      reading: false,
       timers: %{},
       work: false,
       calls: 0,
@@ -500,12 +499,12 @@ defmodule Macaw.Live.Manager do
     state = notified(state, MapSet.union(MapSet.new(publication.readers), everyone))
     state = budgeted(state, :tell)
     state = if Map.has_key?(state.timers, :retry), do: state, else: read(state)
-    state = snapshot(state)
     polled(state)
   end
 
-  # A publication put in the table: its chunks, then its index with the held slots, the
-  # status and the served facts, then the versions it superseded deleted.
+  # A publication put in the table: its chunks, then its index (with its served facts), the
+  # held slots, the status and the params its reads ask, then the versions it superseded
+  # deleted.
   defp published(state, %{put: put, superseded: superseded, index: index}) do
     if put != [], do: :ets.insert(state.table, for({id, seq, view} <- put, do: {{id, seq}, view}))
 
@@ -526,9 +525,22 @@ defmodule Macaw.Live.Manager do
 
   defp put_index(state) do
     held = if state.value, do: Value.held(state.value), else: []
-    :ets.insert(state.table, {:index, state.index, held, state.status, state.served})
+    :ets.insert(state.table, {:index, state.index, held, state.status, asked(state)})
     state
   end
+
+  # The params every read of this manager asks, as `Source.fetch/3` hands them to the
+  # source, its description's defaults filled in: what a direct fetch's delivery states it
+  # was answered for, which `Macaw.Data.Source.Manager.read/3` doesn't state (spec/03 §2).
+  # They are the manager's key's, never captured from an answer.
+  defp asked(%{description: %Description{params: params}, params: given}) do
+    case Macaw.Data.Parameter.validate(params, given) do
+      {:ok, filled} -> filled
+      {:error, _faults} -> given
+    end
+  end
+
+  defp asked(%{params: given}), do: given
 
   # Each page of a reader `concerned`, of one waiting whose window is now held, refused or
   # whose source can't answer, told once with each such reader's status; a reader still
@@ -602,7 +614,10 @@ defmodule Macaw.Live.Manager do
     end)
   end
 
-  # The reads the demand lacks, each in a turn.
+  # The reads the demand lacks, each in a turn. A snapshot read (`snapshot: true`, which the
+  # value answers while a pushing source's holding asks one after a gap or a resolution
+  # change, macaw_data#413) is run as any other: its request fetched and its answer taken
+  # by `answer/4`, which the next drain hands in as the holding's snapshot.
   defp read(state) do
     {reads, value} = Value.take_reads(state.value)
     # The clock read once for the reads this burst makes, none when it makes none.
@@ -621,53 +636,6 @@ defmodule Macaw.Live.Manager do
           %{state | value: value}
       end
     end)
-  end
-
-  # A pushing source whose stream skipped numbers or changed resolution (spec/01 §4.1,
-  # §4.3): its holding takes nothing after the gap until a snapshot is handed in, and the
-  # value's reads apply as changes, never as snapshots (macaw_data#413). So a snapshot of
-  # the demanded window is fetched under the subscription, in a turn, and handed in as the
-  # source's own snapshot message, once at a time and once for each gap: a snapshot the
-  # holding can't take leaves the gap to the next one.
-  defp snapshot(%{reading: false, ref: ref, value: %Value{} = value} = state) when ref != nil do
-    case Source.Push.refetch(Value.push(value)) do
-      nil ->
-        state
-
-      refetch when refetch == state.snapshot ->
-        state
-
-      refetch ->
-        state = %{state | snapshot: refetch}
-        {source, _context} = state.entry
-        description = state.description
-
-        {:ok, request} =
-          Value.request(value, %{window: demanded(value)}, Clock.now(state.clock))
-
-        state = turn(state, :snapshot, fn -> Source.fetch(source, description, request) end)
-        %{state | reading: true}
-    end
-  end
-
-  defp snapshot(state), do: state
-
-  # The window the demand spans: everything for a source demanded whole or not at all.
-  defp demanded(value) do
-    subs = Value.subscriptions(value)
-
-    case Subscriptions.demand(subs) do
-      [] ->
-        nil
-
-      ranges ->
-        {lo, _hi} = hd(ranges)
-        {_lo, hi} = List.last(ranges)
-
-        if Subscriptions.whole?(subs) or (lo == nil and hi == nil),
-          do: nil,
-          else: [Subscriptions.start(subs, lo), Subscriptions.start(subs, hi)]
-    end
   end
 
   # Work in a turn of its own under `<live>.Tasks`, bounded by `timeout:` on the clock, the
@@ -759,24 +727,6 @@ defmodule Macaw.Live.Manager do
   defp took(state, :detect, {:down, reason}),
     do: polled(%{state | errors: Enum.take(state.errors ++ [{:detect, reason}], -20)})
 
-  defp took(state, :snapshot, {:ok, {:ok, %Delivery{} = delivery}, _spent}) do
-    message = {:macaw_source, state.ref, {:snapshot, delivery}}
-
-    case Value.receive(state.value, message) do
-      {:ok, value} -> %{state | value: value, reading: false, calls: state.calls + 1}
-      :ignore -> %{state | reading: false}
-    end
-  end
-
-  defp took(state, :snapshot, {:ok, {:error, reason}, _spent}),
-    do:
-      %{state | reading: false, calls: state.calls + 1}
-      |> failed(:read)
-      |> status({:down, reason})
-
-  defp took(state, :snapshot, {:down, reason}),
-    do: %{state | reading: false} |> failed(:read) |> status(down(state, reason))
-
   defp took(state, {:read, id}, {:ok, result, spent}) do
     {:ok, value} = Value.answer(state.value, id, result, measured: spent)
     state = %{state | value: value, calls: state.calls + 1}
@@ -785,7 +735,6 @@ defmodule Macaw.Live.Manager do
       {:ok, delivery} ->
         ms = Clock.monotonic_ms(state.clock)
         state = %{state | rows: state.rows + rows(delivery), failures: 0, last_ok: ms}
-        state = %{state | served: served(delivery, state.served)}
         state |> unretry() |> staling() |> status(:live)
 
       # A derived output not yet published: its readers drawn `loading`, read again when
@@ -813,16 +762,6 @@ defmodule Macaw.Live.Manager do
     do: status
 
   defp down(_state, reason), do: {:down, reason}
-
-  # What a source said of its answer that the held chunks don't carry (macaw_data#412): that
-  # it capped the rows or reduced them itself, and the params it answered. A reader's
-  # delivery carries them, as a direct
-  # fetch's would.
-  defp served(%Delivery{served: served}, _held) do
-    %{capped: served.capped, reduced_by: served.reduced_by}
-    |> Map.reject(fn {_k, v} -> v in [nil, false] end)
-    |> Map.put(:params, served.params)
-  end
 
   defp rows(%Delivery{rows: %Table{} = table}), do: Table.size(table)
   defp rows(%Delivery{rows: rows}) when is_list(rows), do: length(rows)

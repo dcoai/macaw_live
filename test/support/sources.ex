@@ -9,7 +9,10 @@ defmodule Macaw.Live.Test.Rows do
   # `budget: false` it honors no budget, so the runtime reduces it; with `switch:`, an Agent
   # holding `nil`, `:error` or `:raise`, a test makes it fail and recover; with
   # `independent: true` it declares itself viewer-independent, pooled across pages
-  # (spec/03 §6); with `held:`, an Agent holding its rows, a test changes what it holds.
+  # (spec/03 §6); with `held:`, an Agent holding its rows, a test changes what it holds;
+  # with `stream:`, an Agent holding a position, a test that pushes to the page itself says
+  # where its stream is, which a snapshot under the subscription states (macaw_data spec/01
+  # §4.1), so one fetched after a gap closes it.
   @behaviour Macaw.Data.Source
 
   alias Macaw.Data.{Delivery, Schema}
@@ -25,6 +28,7 @@ defmodule Macaw.Live.Test.Rows do
             budget: true,
             switch: nil,
             held: nil,
+            stream: nil,
             independent: false
 
   @schema Schema.new!(%{
@@ -92,9 +96,15 @@ defmodule Macaw.Live.Test.Rows do
     delivery(rows,
       params: request.params,
       window: request.window,
-      position: position(request)
+      position: position(source, request)
     )
   end
+
+  defp position(%{stream: stream}, %{subscription: ref})
+       when is_pid(stream) and is_reference(ref),
+       do: Agent.get(stream, & &1, :infinity)
+
+  defp position(_source, request), do: position(request)
 
   @doc false
   # `rows` delivered as this source delivers them, `served` its served fields.
@@ -123,13 +133,14 @@ defmodule Macaw.Live.Test.Answer do
   @moduledoc false
   # A source answering as it is told, for drawn states (spec/03 §8): `{:rows, n}`, `{:capped,
   # n}`, `{:stale, n}` (served so), `{:reduced, n}` (`reduced_by: :source`) or `:error`. It
-  # pushes, so a live page fetches it once.
+  # pushes, so a live page fetches it once, unless `push: false`: its manager then holds
+  # each answer as a range replacement, never a snapshot (macaw_data spec/01 §6.4.4).
   @behaviour Macaw.Data.Source
 
   alias Macaw.Data.{Delivery, Schema}
   alias Macaw.Data.Source.Description
 
-  defstruct answer: {:rows, 1}, name: "answer"
+  defstruct answer: {:rows, 1}, name: "answer", push: true
 
   @schema Schema.new!(%{
             "t" => %{type: :time},
@@ -138,11 +149,11 @@ defmodule Macaw.Live.Test.Answer do
           })
 
   @impl true
-  def describe(%__MODULE__{}, _context),
+  def describe(%__MODULE__{push: push}, _context),
     do:
       Description.new(
         schema: @schema,
-        supports: [:push],
+        supports: if(push, do: [:push], else: []),
         params: %{"agg" => %{type: :category, values: ["max", "mean"], default: "mean"}}
       )
 
