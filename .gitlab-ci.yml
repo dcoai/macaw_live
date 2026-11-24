@@ -165,6 +165,13 @@ test:
 # tests among it. First the seeds the pulse tests failed under (macaw_live#37), each run
 # beside the other two so each runs loaded, as it failed; their causes' certain cases are
 # test/macaw/live/flakes_test.exs.
+# The stress script's self-test on every branch pipeline, on the stress job's image, so a
+# script that can't run there fails the MR, not the weekly schedule (dco-tek/macaw/macaw_data#420).
+stress-self-test:
+  extends: test
+  script:
+    - elixir ci/stress.exs --self-test
+
 stress:
   extends: test
   rules:
