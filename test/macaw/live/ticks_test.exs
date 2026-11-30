@@ -6,7 +6,7 @@ defmodule Macaw.Live.TicksTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.{Fixtures, Reports, Rows}
 
   setup :start_live
@@ -17,7 +17,7 @@ defmodule Macaw.Live.TicksTest do
     %{"mw" => JSON.encode!(%{"instance" => instance, "name" => name, "value" => value})}
   end
 
-  defp now_ms(context), do: Macaw.Live.Clock.monotonic_ms({Manual, context.clock})
+  defp now_ms(context), do: Macaw.Data.Clock.monotonic_ms({Manual, context.clock})
 
   # The delay of the instance's armed tick from the clock's present, or nil for none.
   defp tick_in(context, instance) do

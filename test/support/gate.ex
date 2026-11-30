@@ -30,7 +30,7 @@ defmodule Macaw.Live.Test.Gate do
   # clock moved, then the fetch let go.
   def handle_info({:fetching, name, pid}, %{held?: true, answer: {clock, ms}} = state) do
     send(state.owner, {:held, name})
-    Macaw.Live.Clock.Manual.advance(clock, ms)
+    Macaw.Data.Clock.Manual.advance(clock, ms)
     send(pid, :go)
     {:noreply, %{state | answer: nil}}
   end
@@ -39,7 +39,7 @@ defmodule Macaw.Live.Test.Gate do
     send(state.owner, {:held, name})
 
     case state.advance do
-      {clock, ms} -> Macaw.Live.Clock.Manual.advance(clock, ms)
+      {clock, ms} -> Macaw.Data.Clock.Manual.advance(clock, ms)
       nil -> :ok
     end
 

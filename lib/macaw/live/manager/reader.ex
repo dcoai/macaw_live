@@ -1,45 +1,15 @@
 defmodule Macaw.Live.Manager.Reader do
   @moduledoc """
-  A reader of a source manager's table (spec/03 §2): a reader's window read from what the
-  manager published, in the reader's own process, **never calling the manager**, so a
-  manager busy with a write never holds a read.
-
-  `read/3` looks the manager up in the supervisor's `Registry`, takes the published object
-  of its index, held slots and status, and, when the reader's window lies in the held
-  slots, reads it with `Macaw.Data.Source.Manager.read/3` over a lookup of the table. A
-  version the index names and the table no longer holds (the manager superseded it
-  meanwhile) is read again from the index published since, up to three times. It answers
-  `{status, delivery}`, the delivery finished for the request (window, box, region,
-  latest, order, budget and reducer) once for every reader asking it
-  (`Macaw.Live.Manager.Finished`), or `{status, nil}` for a window not held, `status`
-  then `:loading` unless the source is down.
-
-  `read/4` reads it through a visitor's overlay (macaw spec/13 §3.4): the source's rows
-  with that visitor's removed rows retracted and added rows appended, packed.
+  A source manager's window read through a visitor's overlay (spec/03 §2, macaw spec/13
+  §3.4). The managers and their table reads are macaw_data's (`Macaw.Data.Manager`,
+  `Macaw.Data.Manager.Reader`, macaw_data spec/01 §6.4, #137); this read stays here, since
+  it overlays with macaw (`Macaw.Overlay.read/4`), which macaw_data never calls.
   """
 
   alias Macaw.Data.{Delivery, Table}
-  alias Macaw.Data.Source.{Finish, Ranges, Request, Subscriptions}
-  alias Macaw.Data.Source.Manager, as: Value
-  alias Macaw.Data.Source.Manager.Index
-  alias Macaw.Live.Manager
-  alias Macaw.Live.Manager.Finished
-
-  @tries 3
-
-  @doc """
-  The window `request` asks of the manager of `key`: `{status, delivery}`, `{status, nil}`
-  for a window it doesn't hold (no manager running, nothing published, or slots not read
-  yet), or `{{:down, {:finish, faults}}, nil}` for a request finishing refuses.
-  """
-  @spec read(atom(), Manager.key(), Request.t()) ::
-          {Manager.status(), Macaw.Data.Delivery.t() | nil}
-  def read(live, key, %Request{} = request) do
-    case Manager.lookup(live, key) do
-      {:ok, _pid, table} -> read_table(table, request, @tries)
-      :error -> {:loading, nil}
-    end
-  end
+  alias Macaw.Data.Manager
+  alias Macaw.Data.Manager.Reader, as: TableReader
+  alias Macaw.Data.Source.{Finish, Request}
 
   @typedoc """
   A visitor's overlay of the source a reader reads (macaw spec/13 §3.4): the overlay, the
@@ -52,12 +22,13 @@ defmodule Macaw.Live.Manager.Reader do
         }
 
   @doc """
-  The window `request` asks, read through a visitor's `overlay` (macaw spec/13 §3.4): as
-  `read/3` reads it with `nil`, else the visitor's view of it, packed and columnar.
+  The window `request` asks of the manager of `key` under the supervisor `live`, read
+  through a visitor's `overlay`: as `Macaw.Data.Manager.Reader.read/3` reads it with `nil`,
+  else the visitor's view of it, packed and columnar.
 
     * **Asked for as many more rows as the visitor removed,** so a budget the window is
       cut to still holds as many once they are retracted; the window read is the one
-      every reader asking it shares (`Macaw.Live.Manager.Finished`), the overlay applied
+      every reader asking it shares (`Macaw.Data.Manager.Finished`), the overlay applied
       over it in the caller's process alone, since it is this visitor's.
     * **Overlaid by macaw** (`Macaw.Overlay.read/4`): each removed row retracted by its
       identity's bytes in the column's buffers, never decoding the source's rows, and each
@@ -67,16 +38,17 @@ defmodule Macaw.Live.Manager.Reader do
       the budget apply to the visitor's rows and the source's alike, as `fetch/2` finishes
       it (macaw spec/06 §3.5).
 
-  A window not held is `{status, nil}`, as `read/3` answers it; a table the overlay can't
-  take, a delivery that didn't pack, or a finish that refuses it is `{{:invalid, faults},
-  nil}`, the reader drawn `invalid`.
+  A window not held is `{status, nil}`; a table the overlay can't take, a delivery that
+  didn't pack, or a finish that refuses it is `{{:invalid, faults}, nil}`, the reader drawn
+  `invalid`.
   """
   @spec read(atom(), Manager.key(), Request.t(), overlay() | nil) ::
           {Manager.status() | {:invalid, list()}, Delivery.t() | nil}
-  def read(live, key, %Request{} = request, nil), do: read(live, key, request)
+  def read(live, key, %Request{} = request, nil),
+    do: TableReader.read(managers(live), key, request)
 
   def read(live, key, %Request{} = request, %{overlay: overlay} = change) do
-    case read(live, key, asked(request, overlay)) do
+    case TableReader.read(managers(live), key, asked(request, overlay)) do
       {status, %Delivery{rows: %Table{} = table} = delivery} ->
         case overlaid(delivery, table, request, change) do
           {:ok, finished} -> {status, finished}
@@ -91,6 +63,8 @@ defmodule Macaw.Live.Manager.Reader do
     end
   end
 
+  defp managers(live), do: Macaw.Live.Supervisor.child(live, :managers)
+
   defp asked(%Request{budget: budget} = request, overlay) when is_integer(budget),
     do: %{request | budget: budget + map_size(overlay.removed)}
 
@@ -102,90 +76,4 @@ defmodule Macaw.Live.Manager.Reader do
       Finish.finish(delivery, %{description | supports: []}, request)
     end
   end
-
-  @doc """
-  The published index of the manager of `key` and its status: `{:ok, index, status}`, or
-  `:error` before anything is published or with no manager running.
-  """
-  @spec index(atom(), Manager.key()) :: {:ok, Index.t(), Manager.status()} | :error
-  def index(live, key) do
-    with {:ok, _pid, table} <- Manager.lookup(live, key),
-         [{:index, %Index{} = index, _held, status, _params}] <- :ets.lookup(table, :index) do
-      {:ok, index, status}
-    else
-      _none -> :error
-    end
-  end
-
-  @doc """
-  The status the manager of `key` published: `:loading` with none running.
-  """
-  @spec status(atom(), Manager.key()) :: Manager.status()
-  def status(live, key) do
-    with {:ok, _pid, table} <- Manager.lookup(live, key),
-         [{:index, _index, _held, status, _params}] <- :ets.lookup(table, :index) do
-      status
-    else
-      _none -> :loading
-    end
-  end
-
-  defp read_table(table, _request, 0), do: {status_of(table), nil}
-
-  defp read_table(table, request, tries) do
-    case :ets.lookup(table, :index) do
-      [{:index, %Index{schema: schema} = index, held, status, params}] when schema != nil ->
-        if covered?(index, held, request.window) do
-          finished = Finished.key(index, request)
-          compute = fn -> stated(Value.read(index, &lookup(table, &1), request), params) end
-
-          case Finished.once(table, finished, compute) do
-            {:ok, delivery} -> {status, delivery}
-            {:error, {:missing, _id, _seq}} -> read_table(table, request, tries - 1)
-            {:error, :nothing_published} -> {unheld(status), nil}
-            {:error, faults} -> {{:down, {:finish, faults}}, nil}
-          end
-        else
-          {unheld(status), nil}
-        end
-
-      [{:index, _index, _held, status, _params}] ->
-        {unheld(status), nil}
-
-      [] ->
-        {:loading, nil}
-    end
-  end
-
-  defp status_of(table) do
-    case :ets.lookup(table, :index) do
-      [{:index, _index, _held, status, _params}] -> unheld(status)
-      [] -> :loading
-    end
-  end
-
-  # The read's delivery stating the params its manager's reads ask, as a direct fetch's
-  # states those it was answered for; every other served fact is `Manager.read/3`'s own
-  # (macaw_data spec/01 §6.4.3).
-  defp stated({:ok, %Delivery{served: served} = delivery}, params),
-    do: {:ok, %{delivery | served: %{served | params: params}}}
-
-  defp stated(other, _params), do: other
-
-  defp lookup(table, key) do
-    case :ets.lookup(table, key) do
-      [{^key, view}] -> view
-      [] -> nil
-    end
-  end
-
-  # Whether the slots a window touches all lie in the held slots.
-  defp covered?(%Index{axis: axis}, held, window) when axis != nil,
-    do: Ranges.covers?(held, Subscriptions.slots_of(axis, window, :outer))
-
-  defp covered?(_index, _held, _window), do: false
-
-  # A window not held is loading, unless the source is down.
-  defp unheld({:down, _reason} = down), do: down
-  defp unheld(_status), do: :loading
 end

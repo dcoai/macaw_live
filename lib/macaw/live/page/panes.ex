@@ -26,7 +26,8 @@ defmodule Macaw.Live.Page.Panes do
   # A surface `Macaw.Live.mount/3` mounts alone holds no panes: its containers are handed
   # none and each draws its one empty pane (macaw spec/05 §5.2).
 
-  alias Macaw.Live.{Clock, Page}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.Page
   alias Macaw.Live.Page.{Contained, Mount}
 
   @marker ~r/<!--mw-pane:([a-z][a-z0-9_]*)-->/

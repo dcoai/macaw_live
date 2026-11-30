@@ -388,7 +388,7 @@ defmodule Macaw.Live.ProxyTest do
 
   defp answers(context) do
     {:ok, _} = Assets.put_route(context.live, "test.mapped", osm())
-    proxy = config(context.live, clock: {Macaw.Live.Clock.Manual, context.clock})
+    proxy = config(context.live, clock: {Macaw.Data.Clock.Manual, context.clock})
     tile = fn y, method -> call(proxy, method, path(osm(), "x=1&y=#{y}&z=2")) end
     header = &Plug.Conn.get_resp_header/2
 
@@ -460,7 +460,7 @@ defmodule Macaw.Live.ProxyTest do
   end
 
   defp cache(context) do
-    alias Macaw.Live.Clock.Manual
+    alias Macaw.Data.Clock.Manual
     alias Macaw.Live.Proxy.Cache.Memory
 
     {:ok, _} = Assets.put_route(context.live, "test.mapped", osm())
@@ -646,7 +646,7 @@ defmodule Macaw.Live.ProxyTest do
         origins: %{base => []},
         fetcher: {Httpc, arg},
         max_bytes: 1_000,
-        clock: {Macaw.Live.Clock.Manual, context.clock}
+        clock: {Macaw.Data.Clock.Manual, context.clock}
       )
 
     conn = call(proxy, :get, path(route, "y=ok.png"))

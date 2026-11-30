@@ -8,7 +8,7 @@ defmodule Macaw.Live.DrawnTest do
   import Macaw.Live.Test.Host
 
   alias Macaw.Data.Delivery
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Page
   alias Macaw.Live.Test.{Diffs, Fixtures, Gate, Rows}
   alias Macaw.Surface
@@ -219,7 +219,7 @@ defmodule Macaw.Live.DrawnTest do
     assert drawn(view, s, "count_metrics") == :loading
     [{pid, %{turns: [_read]}}] = managers(view, "metrics")
     Manual.advance(clock, 50)
-    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(pid, :infinity)) end)
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Data.Manager.info(pid, :infinity)) end)
     settle(view)
     assert drawn(view, s, "count_metrics") == :loading
   end

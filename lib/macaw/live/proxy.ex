@@ -36,7 +36,7 @@ defmodule Macaw.Live.Proxy do
   defstruct [
     :live,
     :fetcher,
-    clock: {Macaw.Live.Clock.System, nil},
+    clock: {Macaw.Data.Clock.System, nil},
     origins: %{},
     at: "/macaw/proxy",
     max_bytes: 1_048_576,
@@ -51,7 +51,7 @@ defmodule Macaw.Live.Proxy do
           max_bytes: pos_integer(),
           timeout: pos_integer(),
           fetcher: {module(), term()},
-          clock: Macaw.Live.Clock.t()
+          clock: Macaw.Data.Clock.t()
         }
 
   @typedoc "A request the steps admitted: the filled upstream URL, its route and headers."
@@ -69,8 +69,8 @@ defmodule Macaw.Live.Proxy do
   `origins:` (`%{}`, each enabled origin to its options, `headers:` a list of `{name,
   value}` strings), `at:` (`"/macaw/proxy"`), `max_bytes:` (1,048,576), `timeout:`
   (10,000 ms), `fetcher:` (`{Macaw.Live.Proxy.Fetcher.Httpc, []}`) and `clock:`
-  (`{Macaw.Live.Clock.System, nil}`, the wall time the cache's freshness is read on, a
-  `Macaw.Live.Clock.Manual` in a test).
+  (`{Macaw.Data.Clock.System, nil}`, the wall time the cache's freshness is read on, a
+  `Macaw.Data.Clock.Manual` in a test).
 
   Each origin is lower-cased, its scheme's default port dropped. Faults:
   `{[:live], :required}`, `{[:live], {:type, :atom}}`; `{[:origins], {:type, :map}}`;
@@ -100,7 +100,7 @@ defmodule Macaw.Live.Proxy do
           pos_integer(:max_bytes, opts[:max_bytes]) ++
           pos_integer(:timeout, opts[:timeout]) ++
           fetcher(Keyword.get(opts, :fetcher, default_fetcher())) ++
-          if(Macaw.Live.Clock.clock?(Keyword.get(opts, :clock, {Macaw.Live.Clock.System, nil})),
+          if(Macaw.Data.Clock.clock?(Keyword.get(opts, :clock, {Macaw.Data.Clock.System, nil})),
             do: [],
             else: [{[:clock], {:type, :clock}}]
           )
@@ -115,7 +115,7 @@ defmodule Macaw.Live.Proxy do
              max_bytes: opts[:max_bytes],
              timeout: opts[:timeout],
              fetcher: Keyword.get(opts, :fetcher, default_fetcher()),
-             clock: Keyword.get(opts, :clock, {Macaw.Live.Clock.System, nil})
+             clock: Keyword.get(opts, :clock, {Macaw.Data.Clock.System, nil})
            }}
 
         faults ->

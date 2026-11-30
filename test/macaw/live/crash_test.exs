@@ -11,7 +11,7 @@ defmodule Macaw.Live.CrashTest do
 
   alias Macaw.Live.Cell
   alias Macaw.Live.Cell.Backoff
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.Fixtures
 
   setup :start_live
@@ -43,7 +43,7 @@ defmodule Macaw.Live.CrashTest do
 
   # The delay of the cell's armed restart, from the clock's present.
   defp restart_in(context, instance) do
-    now = Macaw.Live.Clock.monotonic_ms({Manual, context.clock})
+    now = Macaw.Data.Clock.monotonic_ms({Manual, context.clock})
 
     [due] =
       for {due, _pid, {:macaw_live, :restart, ^instance, _token}} <- Manual.pending(context.clock),

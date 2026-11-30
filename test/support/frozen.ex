@@ -6,7 +6,7 @@ defmodule Macaw.Live.Test.Frozen do
   # mailbox when it reaches the receive, or it waits and runs the receive again on waking,
   # is scheduling: BudgetTest's two counts of one spend read 38 and 42 (macaw_live#127).
   # A frozen clock never moves, so a timer armed on it never fires.
-  @behaviour Macaw.Live.Clock
+  @behaviour Macaw.Data.Clock
 
   @impl true
   def now({now, _ms}), do: now
@@ -25,7 +25,7 @@ defmodule Macaw.Live.Test.Frozen do
   def frozen(socket) do
     page = Macaw.Live.Page.get(socket)
     clock = Keyword.fetch!(page.config, :clock)
-    at = {Macaw.Live.Clock.now(clock), Macaw.Live.Clock.monotonic_ms(clock)}
+    at = {Macaw.Data.Clock.now(clock), Macaw.Data.Clock.monotonic_ms(clock)}
 
     Macaw.Live.Page.put(socket, %{
       page

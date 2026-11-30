@@ -6,7 +6,7 @@ defmodule Macaw.Live.SharedTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.{Notify, Shared}
 
   setup :start_live

@@ -72,7 +72,7 @@ defmodule Macaw.Live.MountTest do
       ),
       tuple({constant(:stale_after), member_of([0, nil, 5])}),
       tuple({constant(:debounce), member_of([-1, 0, :x])}),
-      tuple({constant(:clock), member_of([:x, {String, nil}, {Macaw.Live.Clock.System, nil}])}),
+      tuple({constant(:clock), member_of([:x, {String, nil}, {Macaw.Data.Clock.System, nil}])}),
       tuple({constant(:navigation), member_of([:x, {String, nil}])}),
       tuple(
         {constant(:persistence),

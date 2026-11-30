@@ -11,7 +11,7 @@ defmodule Macaw.Live.Env do
     host: %{},
     overlays: %{},
     persistence: nil,
-    clock: {Macaw.Live.Clock.System, nil},
+    clock: {Macaw.Data.Clock.System, nil},
     debounce: 250,
     tick: 1_000,
     stale_after: nil,
@@ -221,7 +221,7 @@ defmodule Macaw.Live.Env do
     clock =
       case Keyword.fetch(env, :clock) do
         {:ok, clock} ->
-          if Macaw.Live.Clock.clock?(clock), do: [], else: [{[:clock], {:type, :clock}}]
+          if Macaw.Data.Clock.clock?(clock), do: [], else: [{[:clock], {:type, :clock}}]
 
         :error ->
           []

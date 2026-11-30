@@ -29,9 +29,9 @@ defmodule Macaw.Live.Manager.Read do
 
   @type t :: %__MODULE__{
           live: atom(),
-          key: Macaw.Live.Manager.key(),
+          key: Macaw.Data.Manager.key(),
           request: Macaw.Data.Source.Request.t(),
-          status: Macaw.Live.Manager.status(),
+          status: Macaw.Data.Manager.status(),
           drawn: atom(),
           signature: term(),
           clamped: boolean(),
@@ -45,7 +45,7 @@ defmodule Macaw.Live.Manager.Read do
   """
   @spec of(
           atom(),
-          Macaw.Live.Manager.key(),
+          Macaw.Data.Manager.key(),
           Macaw.Data.Source.Request.t(),
           boolean(),
           term(),

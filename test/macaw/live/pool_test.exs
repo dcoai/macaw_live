@@ -8,8 +8,9 @@ defmodule Macaw.Live.PoolTest do
   import Macaw.Live.Test.Host
 
   alias Macaw.Data.{Delivery, Event}
-  alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.{Manager, Page}
+  alias Macaw.Data.Clock.Manual
+  alias Macaw.Data.Manager
+  alias Macaw.Live.Page
 
   setup :start_live
 

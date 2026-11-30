@@ -266,7 +266,7 @@ defmodule Macaw.Live.RenderTest do
       until(fn ->
         match?(
           {:ok, %{readers: readers}} when readers == %{},
-          Macaw.Live.Manager.info(manager, :infinity)
+          Macaw.Data.Manager.info(manager, :infinity)
         )
       end)
 

@@ -128,7 +128,7 @@ defmodule Macaw.Live.ChangesTest do
     [key] = Map.keys(page(a).sources)
 
     assert {:live, %Delivery{} = held} =
-             Reader.read(context.live, key, Request.new!(now: Fixtures.now()))
+             Reader.read(context.live, key, Request.new!(now: Fixtures.now()), nil)
 
     assert held |> Delivery.rows!() |> Enum.map(& &1["host"]) |> Enum.sort() == ["a", "b", "c"]
 
@@ -282,6 +282,8 @@ defmodule Macaw.Live.ChangesTest do
   defp read_hosts({_status, %Delivery{} = delivery}),
     do: delivery |> Delivery.rows!() |> Enum.map(& &1["host"])
 
+  defp managers(live), do: Macaw.Live.Supervisor.child(live, :managers)
+
   # live-data-overlay-rule
   @tag verifies: ["spec/03-live-data.md#live-data-overlay-rule"]
   test "a managed reader of a source its visitor changed reads its window through the overlay, the removed rows retracted and the added appended, ordered and cut to the budget with the source's, the window asked as many more rows as were removed; the read carries the overlay, so what draws its cell resolves the same rows; an unchanged source is read as it always is",
@@ -297,8 +299,8 @@ defmodule Macaw.Live.ChangesTest do
     live = context.live
     request = Request.new!(now: Fixtures.now(), order: [{"v", :desc}], budget: 2)
 
-    # Unchanged, the budget's first rows in the order, as read/3 reads them.
-    plain = Reader.read(live, key, request)
+    # Unchanged, the budget's first rows in the order, as macaw_data's table read reads them.
+    plain = Macaw.Data.Manager.Reader.read(managers(live), key, request)
     assert read_hosts(plain) == ["c", "a"]
     assert Reader.read(live, key, request, nil) == plain
 
@@ -356,7 +358,7 @@ defmodule Macaw.Live.ChangesTest do
     change = change(add: %{"host" => "z", "v" => 2.5}, remove: "h77777", remove: "h54321")
 
     {plain, {:live, %Delivery{rows: %Table{} = table}}} =
-      Work.reductions(fn -> Reader.read(live, key, request) end)
+      Work.reductions(fn -> Macaw.Data.Manager.Reader.read(managers(live), key, request) end)
 
     {through, {:live, %Delivery{rows: %Table{} = overlaid}}} =
       Work.reductions(fn -> Reader.read(live, key, request, change) end)

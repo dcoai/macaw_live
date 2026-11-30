@@ -7,7 +7,7 @@ defmodule Macaw.Live.BudgetTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.{Frozen, Work}
 
   doctest Macaw.Live.Visit.Budget

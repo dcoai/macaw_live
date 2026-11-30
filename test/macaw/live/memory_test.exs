@@ -7,9 +7,9 @@ defmodule Macaw.Live.MemoryTest do
 
   alias Macaw.Data.Delivery
   alias Macaw.Data.Source.{Ranges, Request}
-  alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.Manager
-  alias Macaw.Live.Manager.Reader, as: Read
+  alias Macaw.Data.Clock.Manual
+  alias Macaw.Data.Manager
+  alias Macaw.Data.Manager.Reader, as: Read
   alias Macaw.Live.Test.{Fixtures, Series}
 
   defp flush(tag) do
@@ -62,14 +62,14 @@ defmodule Macaw.Live.MemoryTest do
 
     assert Task.await(read, :infinity)
     key = Manager.key("series", sources["series"], old, true)
-    {:ok, manager, _table} = Manager.lookup(context.live, key)
+    {:ok, manager, _table} = Manager.lookup(managers(context.live), key)
 
     # A process keeping that read's rows: its chunks, as the table held them.
     me = self()
 
     keeper =
       spawn(fn ->
-        {_status, %Delivery{} = kept} = Read.read(context.live, key, old)
+        {_status, %Delivery{} = kept} = Read.read(managers(context.live), key, old)
         send(me, :kept)
         receive do: (:stop -> kept)
       end)
@@ -79,7 +79,7 @@ defmodule Macaw.Live.MemoryTest do
     # The last hour subscribed: read, held, covered, its open chunk among it.
     recent = request(3_600, 0)
     :ok = Manager.subscribe(manager, {self(), :recent}, recent.window, nil)
-    await({:macaw_live, :source, ^key, _readers})
+    await({:macaw_data, :source, ^key, _readers})
     {:ok, info} = Manager.info(manager, :infinity)
 
     # Over the budget: the old slots evicted, the covered hour and its open chunk kept.
@@ -87,11 +87,11 @@ defmodule Macaw.Live.MemoryTest do
     assert info.memory.share != nil
     refute Ranges.covers?(info.held, {slot(4 * 3_600), slot(2 * 3_600 + 600)})
     assert Ranges.covers?(info.held, {slot(3_600), slot(0)})
-    assert {:live, %Delivery{}} = Read.read(context.live, key, recent)
-    assert {:loading, nil} = Read.read(context.live, key, old)
+    assert {:live, %Delivery{}} = Read.read(managers(context.live), key, recent)
+    assert {:loading, nil} = Read.read(managers(context.live), key, old)
 
     # The keeper is named: it holds the evicted chunks now that the table doesn't.
-    memory = Manager.memory(context.live)
+    memory = Manager.memory(managers(context.live))
     assert memory.budget == 50_000
     assert Map.has_key?(memory.managers, key)
     assert Enum.any?(memory.holders, &(&1.pid == keeper))
@@ -114,16 +114,25 @@ defmodule Macaw.Live.MemoryTest do
     await({:DOWN, ^watch, :process, ^keeper, :normal})
     :erlang.garbage_collect()
 
-    # The runtime's processes: the manager, the supervisor's children and its turns, and
-    # this test. (A tool tracing the run may hold a reference a moment; it is no reader.)
+    # The runtime's processes: the manager, the supervisor's children and its turns, the
+    # managers' supervisor's (macaw_data's) and theirs, and this test. (A tool tracing the
+    # run may hold a reference a moment; it is no reader.)
     tasks = Macaw.Live.Supervisor.child(context.live, :tasks)
+    managers = managers(context.live)
 
     runtime = [
       self(),
-      manager | Supervisor.which_children(context.live) |> Enum.map(&elem(&1, 1))
+      manager
+      | Enum.map(
+          Supervisor.which_children(context.live) ++ Supervisor.which_children(managers),
+          &elem(&1, 1)
+        )
     ]
 
-    runtime = runtime ++ Task.Supervisor.children(tasks)
+    runtime =
+      runtime ++
+        Task.Supervisor.children(tasks) ++
+        Task.Supervisor.children(Macaw.Data.Manager.Supervisor.child(managers, :tasks))
 
     holding =
       for pid <- runtime,
@@ -142,7 +151,7 @@ defmodule Macaw.Live.MemoryTest do
     {:ok, _info} = Manager.info(manager, :infinity)
     Manual.advance(context.clock, 5_000)
     await({:DOWN, ^down, :process, ^manager, :normal})
-    refute Map.has_key?(Manager.memory(context.live).managers, key)
+    refute Map.has_key?(Manager.memory(managers(context.live)).managers, key)
     _ = flush(:series)
   end
 
@@ -151,7 +160,9 @@ defmodule Macaw.Live.MemoryTest do
     assert {:error, [{[:memory], {:type, :pos_integer}}]} =
              Macaw.Live.Supervisor.start_link(name: :nope, memory: 0)
 
-    assert Macaw.Live.Manager.Budget.share(1_000, 300, 800) == 1_000
-    assert Macaw.Live.Manager.Budget.share(1_000, 300, 1_500) == 200
+    assert Macaw.Data.Manager.Budget.share(1_000, 300, 800) == 1_000
+    assert Macaw.Data.Manager.Budget.share(1_000, 300, 1_500) == 200
   end
+
+  defp managers(live), do: Macaw.Live.Supervisor.child(live, :managers)
 end

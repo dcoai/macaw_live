@@ -11,7 +11,7 @@ How a host mounts a surface in a LiveView (§2), what it renders (§3), which pr
 | `Macaw.Live.Surface` | the function component a template renders a mounted surface with (§3.1) | `Visualize.Components.Board` |
 | `Macaw.Live.CellComponent` | one `Phoenix.LiveComponent` per cell, so a cell's diff is its own (§3.2) | `Visualize.Components.Board.Cell` |
 | `Macaw.Live.Proof` | a cell's render, proved in a process of its own (§3.3) | `Visualize.Components.Chart` (its drawing process, D-206, D-216) |
-| `Macaw.Live.Clock`, `.System`, `.Manual` | the runtime's clock as a behavior, the system's and a manual one for tests (§7) | new |
+| macaw_data's `Macaw.Data.Clock`, `.System`, `.Manual` | the runtime's clock as a behavior, the system's and a manual one for tests (§7), moved to macaw_data with the managers | new |
 | `Macaw.Live.Navigation`, `.Message` | the navigation behavior and its default (§9) | new |
 
 ## 1. The supervisor {#live-proc-supervisor}
@@ -43,9 +43,9 @@ Its children, `:one_for_one`:
 | a `Registry` (`keys: :unique`), `<name>.Registry` | each page process by its transport, each region by its transport and name, and the default owners ([04](04-cross-process.md)) |
 | a `Registry` (`keys: :duplicate`), `<name>.Topics` | the default notification behavior's subscribers ([03 §7](03-live-data.md#live-data-notify)) |
 | a `DynamicSupervisor`, `<name>.Cells` | every contained cell, `:temporary` ([02](02-contained-cells.md)) |
-| a `DynamicSupervisor`, `<name>.Owners` | every `:shared` owner ([04](04-cross-process.md)) and source manager ([03 §2](03-live-data.md#live-data-monitor)), `:transient` |
+| a `DynamicSupervisor`, `<name>.Owners` | every `:shared` owner ([04](04-cross-process.md)) and derived process ([03 §3.1](03-live-data.md#live-data-derived)), `:transient` |
 | a `Task.Supervisor`, `<name>.Tasks` | turns ([03 §2.1](03-live-data.md#live-data-turns)) and proofs (§3.3) |
-| `Macaw.Live.Manager.Tables`, `<name>.Tables` | the heir of every source manager's table, which keeps it a grace past its manager's end ([03 §2](03-live-data.md#live-data-monitor)) |
+| macaw_data's `Macaw.Data.Manager.Supervisor`, `<name>.Managers` | the source managers, their registry, their turns and the heir of their tables, which keeps a table a grace past its manager's end, a derived process's as well; started with the host's `notify:`, `detectors:` and `memory:` ([03 §2](03-live-data.md#live-data-monitor)) |
 | `Macaw.Live.Assets.Store` | the asset store's process, when the store needs one ([06 §2](06-assets.md#live-assets-stylesheets)) |
 | `Macaw.Live.Proxy.Cache` | the proxy cache's process, when the cache needs one ([06 §1.5](06-assets.md#live-assets-proxy-cache)) |
 | `Macaw.Live.Renders` | the render memo's process, when the memo needs one (§3.4) |
@@ -91,7 +91,7 @@ end
 | `live:` | required | the `Macaw.Live.Supervisor`'s name (§1) |
 | `host:` | `%{}` | the host's values for `{:host, key}` initials, as `Macaw.State.new/2` takes them |
 | `persistence:` | `nil` | `nil` for none, or `[module: module, to: fun]`: a `Macaw.State.Persistence` module and, for `Url`, the host's function from params to a path, which the runtime `push_patch`es after a change (§5); it carries every held scope but `:session` and `:viewer`, which go through their own carriers ([04 §5](04-cross-process.md#live-edges-scopes)), so neither reaches a URL |
-| `clock:` | `{Macaw.Live.Clock.System, nil}` | the clock (§7) |
+| `clock:` | `{Macaw.Data.Clock.System, nil}` | the clock (§7) |
 | `debounce:` | `250` | milliseconds a data-driven pulse waits for more marks ([03 §3](03-live-data.md#live-data-pulses)) |
 | `tick:` | `1_000` | milliseconds between a manager's polls of a source that doesn't push, and between the page's moves of a sliding window; a failed read's first retry ([03 §2](03-live-data.md#live-data-monitor)) |
 | `stale_after:` | `nil` | milliseconds a live source unanswered is drawn `stale`, its manager's; `nil` never stale by age |
@@ -263,9 +263,11 @@ host's tree
  └ Macaw.Live.Supervisor               the host adds it (§1)
     ├ Registry                         pages and regions by transport; default owners
     ├ DynamicSupervisor  Cells         every contained cell, :temporary, restarted by its page
-    ├ DynamicSupervisor  Owners        :shared owners and source managers, :transient
+    ├ DynamicSupervisor  Owners        :shared owners and derived processes, :transient
     ├ Task.Supervisor    Tasks         turns and proofs
-    ├ Tables                           the heir of every manager's table
+    ├ Macaw.Data.Manager.Supervisor  Managers
+    │                                  macaw_data's: the source managers, :transient, their
+    │                                  registry, their turns and their tables' heir
     ├ the asset store                  when it has a process
     └ the render memo                  when it has a process (§3.4)
 
@@ -286,7 +288,7 @@ LiveView's own tree
 | **a proof** (§3.3) | one cell's assigns | one render | itself only: the cell is drawn `crashed` |
 | **a region** ([04 §3](04-cross-process.md#live-edges-regions)) | a `%Macaw.Live.Page{}` of its own surfaces | across live navigation | itself and its cells; LiveView rejoins it |
 | **a `:shared` owner** ([04 §4](04-cross-process.md#live-edges-shared)) | one surface instance's shared state | while viewers are joined, then `linger:` | itself; restarted by `Owners` at its initial values, its viewers rejoining |
-| **a source manager** ([03 §2](03-live-data.md#live-data-monitor)) | one source's chunks on the host, for one params, `as_of` and viewer, published in its ETS table | while a reader is subscribed, then `linger:` | itself; restarted by `Owners`, its pages subscribing again and keeping what their cells hold until it answers |
+| **a source manager** ([03 §2](03-live-data.md#live-data-monitor)) | one source's chunks on the host, for one params, `as_of` and viewer, published in its ETS table | while a reader is subscribed, then `linger:` | itself; restarted by the managers' supervisor, its pages subscribing again and keeping what their cells hold until it answers |
 | **a derived process** ([03 §3.1](03-live-data.md#live-data-derived)) | one engine of a surface's derived sources over its inputs' managers, its outputs published in its ETS table | while a page holds the surface, then 5,000 ms | itself; restarted by `Owners` with its engine as defined, its pages joining again, its outputs' managers keeping the last output they hold |
 
 **Nothing is linked to the page, and the page traps no exits.** A LiveView's process belongs to LiveView, and trapping exits there would change how it ends with its transport. So the page **monitors** every process it starts, and each contained cell and turn **monitors the page** and stops when it goes. A crash below the page is a `:DOWN` the page reads; the page's end is a `:DOWN` each of them reads.
@@ -352,7 +354,7 @@ two events arriving while a read runs apply in arrival order, each its own chang
 - **A token bucket, `Macaw.Live.Visit.Budget`, kept by the page process the visit's events arrive at.** It holds `burst` events and refills at `per_second`, in integer milli-events, so one spend is constant work: refill by the milliseconds since the last spend, then take one event.
 - **Set by the host,** as `event_budget:` (§2): `[per_second: 20, burst: 40]` unless given, either key alone taking the other's default, or `:unlimited`, which spends nothing. The page takes it from its first mount, as it takes its clock.
 - **Spent once per client event the runtime acts on,** before the event is read: `"mw-event"` (§5), `"mw-submit"` (§5.4), `"mw-request"`, `"mw-size"` and `"mw-shortcut"` ([05 §6, §7](05-client.md#live-client-wire)). A form's submit is spent before `Macaw.State.submit/4` reads it, so a row past the budget is never judged by the host's rules nor added. A host's `Macaw.Live.apply/3` is the host's own and spends nothing; an event the host's own clauses take is never the runtime's.
-- **Read on the page's clock** (§7): `Macaw.Live.Clock.monotonic_ms/1`, once per client event, so a test steps the refill with `Macaw.Live.Clock.Manual.advance/2` and never sleeps. A reading earlier than the last spend refills nothing.
+- **Read on the page's clock** (§7): `Macaw.Data.Clock.monotonic_ms/1`, once per client event, so a test steps the refill with `Macaw.Data.Clock.Manual.advance/2` and never sleeps. A reading earlier than the last spend refills nothing.
 - **Past the budget the event is dropped, never acted on and never a crash.** Its fault, `{[:event], {:over_budget, %{per_second: n, burst: n}}}`, is kept and counted, and `Macaw.Live.info/1` reports `budget: %{per_second:, burst:, dropped:, limited:, fault:}` (`:unlimited` for none). **The visit is told it was limited:** `@macaw.limited` (§3, `Macaw.Live.Mounted`) turns true at the first event dropped and false at the next one admitted, assigned only when it turns, so a template can say so and a flood re-renders nothing per dropped event.
 - **The bucket is the page's, not `Macaw.Live.Visit`'s process.** A live navigation's next page and a persistent region's process each keep their own: joining a channel is the transport's to bound, as `macaw_plug` bounds the socket's connects, and costs a visitor far more than the burst a fresh bucket admits.
 
@@ -458,7 +460,7 @@ apply/3 changes the state as a click would and renders only what it affects; put
 
 **A page reads the clock in one place, once per pulse** ([macaw_data 01 §6.2](https://github.com/dcoai/macaw_data/blob/main/spec/01-sources.md#sources-running-pages)). That instant is the surface's now: every request's `now`, every cell's context `now`, every event's `time`. **A source manager reads it once for the reads of a burst**, their `now`, since it serves every page of the host ([03 §2](03-live-data.md#live-data-monitor)). No source, component, cell or turn reads a clock.
 
-`Macaw.Live.Clock` is a behavior over an argument, so a test's clock can hold state without a global:
+**The clock is macaw_data's** (`Macaw.Data.Clock`, moved with the managers that read it, macaw_live#137), so a page, its turns and the managers read one clock a test steps. It is a behavior over an argument, so a test's clock can hold state without a global:
 
 ```elixir
 @callback now(arg) :: DateTime.t()                     # UTC
@@ -467,8 +469,8 @@ apply/3 changes the state as a click would and renders only what it affects; put
 @callback cancel(arg, reference()) :: :ok
 ```
 
-- **`Macaw.Live.Clock.System`** is the system's (`DateTime.utc_now/0`, `System.monotonic_time(:millisecond)`, `Process.send_after/3`).
-- **`Macaw.Live.Clock.Manual`**, shipped in `lib/` as test code the rules allowlist names: `start_link(at: datetime)`, `advance(clock, ms)` fires every timer due by then, in due order, and `set(clock, datetime)` moves the wall time. A test drives every debounce, tick, backoff and timeout with it and never sleeps ([macaw 00 §4.4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#core-tests-state) rule 1).
+- **`Macaw.Data.Clock.System`** is the system's (`DateTime.utc_now/0`, `System.monotonic_time(:millisecond)`, `Process.send_after/3`).
+- **`Macaw.Data.Clock.Manual`**, shipped in macaw_data's `lib/` as test code its rules allowlist names: `start_link(at: datetime)`, `advance(clock, ms)` fires every timer due by then, in due order, and `set(clock, datetime)` moves the wall time. A test drives every debounce, tick, backoff and timeout with it and never sleeps ([macaw 00 §4.4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#core-tests-state) rule 1).
 
 ```test:live-proc-clock
 in a pulse every request's now, every context's now and every event's time is one instant read once; with the manual clock, advancing fires debounces, ticks, backoffs and timeouts in due order and no test sleeps

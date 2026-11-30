@@ -292,7 +292,7 @@ defmodule Macaw.Live.RendersTest do
         {:ok, view, _html} = visit(context, mounts)
         settle(view)
         synced(context.live)
-        Macaw.Live.Clock.Manual.advance(context.clock, 1_000)
+        Macaw.Data.Clock.Manual.advance(context.clock, 1_000)
         rows_put(counts) - before
       end
 
@@ -313,7 +313,7 @@ defmodule Macaw.Live.RendersTest do
         {:ok, view, _html} = visit(context, [{{:big_table, s}, overrides}])
         settle(view)
         synced(context.live)
-        Macaw.Live.Clock.Manual.advance(context.clock, 1_000)
+        Macaw.Data.Clock.Manual.advance(context.clock, 1_000)
         rows_put(counts) - before
       end
 

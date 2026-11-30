@@ -77,8 +77,8 @@ vendored:
   script:
     - elixir ci/vendored.exs
 
-# The rules for tests and state (ci/rules.exs, dco-tek/macaw/macaw#280); the manual clock is
-# the test code lib/ ships.
+# The rules for tests and state (ci/rules.exs, dco-tek/macaw/macaw#280); lib/ ships no test
+# code (the manual clock is macaw_data's).
 rules:
   image: $ELIXIR_IMAGE
   stage: check

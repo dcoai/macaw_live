@@ -27,7 +27,7 @@ defmodule Macaw.Live.Page.Events do
     with {:ok, instance} <- Macaw.State.instance(params),
          {:ok, {surface, _cell}} <- Map.fetch(page.instances, instance),
          held = Map.fetch!(page.surfaces, surface),
-         now = Macaw.Live.Clock.now(held.env[:clock]),
+         now = Macaw.Data.Clock.now(held.env[:clock]),
          {:ok, event} <- Macaw.State.event(held.validated, params, now),
          {:ok, socket} <- apply_event(socket, surface, event, now) do
       socket
@@ -61,7 +61,7 @@ defmodule Macaw.Live.Page.Events do
     with {:ok, instance} <- Macaw.State.instance(params),
          {:ok, {surface, cell}} <- Map.fetch(page.instances, instance),
          held = Map.fetch!(page.surfaces, surface),
-         now = Macaw.Live.Clock.now(held.env[:clock]),
+         now = Macaw.Data.Clock.now(held.env[:clock]),
          {:ok, event} <- Macaw.State.event(held.validated, Map.take(params, ["mw"]), now),
          {:ok, legal, held} <- Legal.read(held, Legal.writes(held.state, event), now) do
       case Macaw.State.submit(held.state, held.validated, params, now: now, legal: legal) do
@@ -289,7 +289,7 @@ defmodule Macaw.Live.Page.Events do
             | surfaces: Map.put(page.surfaces, name, %{held | state: state})
           })
 
-        Pulse.event(socket, name, Enum.sort(changed), Macaw.Live.Clock.now(held.env[:clock]))
+        Pulse.event(socket, name, Enum.sort(changed), Macaw.Data.Clock.now(held.env[:clock]))
     end
   end
 

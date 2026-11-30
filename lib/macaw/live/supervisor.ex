@@ -109,11 +109,14 @@ defmodule Macaw.Live.Supervisor do
 
   @doc """
   The name of one of the supervisor's children, derived from the host's name:
-  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:tables`, `:assets`,
-  `:proxy_cache` or `:renders`.
+  `:registry`, `:topics`, `:cells`, `:owners`, `:tasks`, `:managers` (macaw_data's
+  `Macaw.Data.Manager.Supervisor`), `:tables` (its tables' heir, which a derived output's
+  table is handed to as well), `:assets`, `:proxy_cache` or `:renders`.
 
       iex> Macaw.Live.Supervisor.child(MyApp.Macaw, :tasks)
       MyApp.Macaw.Tasks
+      iex> Macaw.Live.Supervisor.child(MyApp.Macaw, :managers)
+      MyApp.Macaw.Managers
   """
   @spec child(
           atom(),
@@ -122,6 +125,7 @@ defmodule Macaw.Live.Supervisor do
           | :cells
           | :owners
           | :tasks
+          | :managers
           | :tables
           | :assets
           | :proxy_cache
@@ -132,7 +136,11 @@ defmodule Macaw.Live.Supervisor do
   def child(name, :cells), do: Module.concat(name, Cells)
   def child(name, :owners), do: Module.concat(name, Owners)
   def child(name, :tasks), do: Module.concat(name, Tasks)
-  def child(name, :tables), do: Module.concat(name, Tables)
+  def child(name, :managers), do: Module.concat(name, Managers)
+
+  def child(name, :tables),
+    do: Macaw.Data.Manager.Supervisor.child(child(name, :managers), :tables)
+
   def child(name, :assets), do: Module.concat(name, Assets)
   def child(name, :proxy_cache), do: Module.concat(name, ProxyCache)
   def child(name, :renders), do: Module.concat(name, Renders)
@@ -172,9 +180,18 @@ defmodule Macaw.Live.Supervisor do
         {DynamicSupervisor, name: child(name, :cells), strategy: :one_for_one},
         {DynamicSupervisor, name: child(name, :owners), strategy: :one_for_one},
         {Task.Supervisor, name: child(name, :tasks)},
-        # The heir of every source manager's table (spec/03 §2), started before any manager.
-        {Macaw.Live.Manager.Tables,
-         name: child(name, :tables), budget: Macaw.Live.Manager.Budget.table(name)}
+        # The source managers, macaw_data's (spec/03 §2, macaw_data#461, #137): their
+        # registry, the managers, their turns' tasks and their tables' heir. What they took
+        # from this supervisor is passed in: the change transport and each source's topic
+        # on it (spec/03 §7), whether a source's owner tells its manager when it has an
+        # answer (a derived output's), the change detectors and the memory budget.
+        {Macaw.Data.Manager.Supervisor,
+         name: child(name, :managers),
+         memory: Keyword.fetch!(opts, :memory),
+         detectors: Keyword.fetch!(opts, :detectors),
+         notify: transport(name, Keyword.fetch!(opts, :notify)),
+         topic: &Macaw.Live.Notify.topic(name, :source, &1),
+         told?: &Macaw.Live.Derived.Source.told?/1}
       ] ++
         store(name, :assets, opts[:assets]) ++
         store(name, :proxy_cache, opts[:proxy_cache]) ++ store(name, :renders, opts[:renders])
@@ -231,6 +248,13 @@ defmodule Macaw.Live.Supervisor do
       do: [Supervisor.child_spec({module, elem(store_arg(name, key, store), 1)}, [])],
       else: []
   end
+
+  # The change transport as the managers subscribe through it (`module.subscribe(arg,
+  # topic)`): the default's argument its Topics registry, as `Macaw.Live.Notify` reads it.
+  defp transport(name, {Macaw.Live.Notify.Local, nil}),
+    do: {Macaw.Live.Notify.Local, child(name, :topics)}
+
+  defp transport(_name, {module, arg}), do: {module, arg}
 
   # A store's argument as its callbacks take it: a store with a process is given its
   # options with its child's name, a keyword list (`arg: arg` for another term).

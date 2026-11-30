@@ -54,14 +54,14 @@ defmodule Macaw.Live.PubSubTest do
     await({:listening, ^node})
 
     assert Macaw.Live.notify(one, "services") == :ok
-    await({:heard, ^node, {:macaw_live, :changed, "services", :all}})
+    await({:heard, ^node, {:macaw_data, :changed, "services", :all}})
 
     # The other supervisor's topic of the same name is another topic.
     assert Notify.subscribe(two, Notify.topic(two, :source, "services")) == :ok
     assert Macaw.Live.notify(one, "services") == :ok
-    refute_receive {:macaw_live, :changed, "services", :all}, 100
+    refute_receive {:macaw_data, :changed, "services", :all}, 100
     assert Macaw.Live.notify(two, "services") == :ok
-    await({:macaw_live, :changed, "services", :all})
+    await({:macaw_data, :changed, "services", :all})
     :peer.stop(peer)
   end
 end

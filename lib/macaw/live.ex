@@ -47,7 +47,8 @@ defmodule Macaw.Live do
 
   import Kernel, except: [apply: 3]
 
-  alias Macaw.Live.{Clock, Env, Mounted, Page}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Env, Mounted, Page}
   alias Macaw.Surface
 
   @doc """
@@ -716,7 +717,7 @@ defmodule Macaw.Live do
       [] ->
         topic = Macaw.Live.Notify.topic(live, :source, name)
 
-        case Macaw.Live.Notify.broadcast(live, topic, {:macaw_live, :changed, name, what}) do
+        case Macaw.Live.Notify.broadcast(live, topic, {:macaw_data, :changed, name, what}) do
           :ok -> :ok
           {:error, reason} -> {:error, [{[:notify], {:broadcast, reason}}]}
         end

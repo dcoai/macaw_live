@@ -2,7 +2,7 @@ defmodule Macaw.Live.Data do
   @moduledoc """
   How a mounted surface's slots get their data on a connected page (spec/03 §1, §2, §5,
   §6, §8, §10): its readers, from `Macaw.Surface.readers/2`, subscribed to the source
-  managers that hold their sources (`Macaw.Live.Manager`), and each reader's window read
+  managers that hold their sources (macaw_data's `Macaw.Data.Manager`), and each reader's window read
   from what its manager published, handed back to the cells that read it. Adapted from
   visualize's `Visualize.Board.Server.Budgets`: the readers are the core's, the budgets
   clamped by the ceiling there.
@@ -13,10 +13,10 @@ defmodule Macaw.Live.Data do
   - **Each reader of a source subscribes its window to the source's manager** (§2): the
     manager of the source's name, its entry in the host's `sources:`, what its reads ask
     (`params`, `as_of`) and its viewer, none for a source that declares itself
-    `viewer_independent` (`Macaw.Live.Manager.key/4`). So readers of one source, on any
+    `viewer_independent` (`Macaw.Data.Manager.key/4`). So readers of one source, on any
     page, are one demand, one read of what their windows need, held once (§5, §6), and
     each reader finishes its own window from it.
-  - **A reader reads its window alone** (`Macaw.Live.Manager.Reader.read/3`), never
+  - **A reader reads its window alone** (`Macaw.Data.Manager.Reader.read/3`), never
     calling its manager: its delivery is its window finished for its request, reduced to
     its own budget.
   - **A state reader is delivered from the state,** never fetched, and an invalid reader
@@ -31,9 +31,10 @@ defmodule Macaw.Live.Data do
   alias Macaw.Data.Derived.Engine
   alias Macaw.Live.Derived
   alias Macaw.Data.Source.{Finish, Request}
-  alias Macaw.Live.{Manager, Owners}
+  alias Macaw.Data.Manager
+  alias Macaw.Data.Manager.Reader
+  alias Macaw.Live.Owners
   alias Macaw.Live.Manager.Read
-  alias Macaw.Live.Manager.Reader
 
   @doc """
   A reader's name (spec/03 §1): the cell's instance and the slot, `"<instance>/<slot>"`.
@@ -343,7 +344,7 @@ defmodule Macaw.Live.Data do
           stale_after: env[:stale_after]
         ]
 
-        case Manager.ensure(Keyword.fetch!(page.config, :live), key, opts) do
+        case Manager.ensure(managers(Keyword.fetch!(page.config, :live)), key, opts) do
           {:ok, pid} ->
             source = %{pid: pid, ref: Process.monitor(pid), readers: MapSet.new(), opts: opts}
             {:ok, %{page | sources: Map.put(page.sources, key, source)}, pid}
@@ -389,7 +390,7 @@ defmodule Macaw.Live.Data do
   end
 
   @doc false
-  # The key of a managed reader's manager (`Macaw.Live.Manager.key/4`), its entry's digest
+  # The key of a managed reader's manager (`Macaw.Data.Manager.key/4`), its entry's digest
   # computed once per surface and source: `{page, key}`.
   @spec key_of(struct(), String.t(), map(), map()) :: {struct(), Manager.key()}
   def key_of(page, surface, held, %{reader: {_kind, source, request}} = reader) do
@@ -471,7 +472,7 @@ defmodule Macaw.Live.Data do
         live = Keyword.fetch!(page.config, :live)
         names = MapSet.to_list(source.readers)
 
-        case Manager.ensure(live, key, source.opts) do
+        case Manager.ensure(managers(live), key, source.opts) do
           {:ok, pid} ->
             page = put_in(page.sources[key], %{source | pid: pid, ref: Process.monitor(pid)})
 
@@ -687,10 +688,13 @@ defmodule Macaw.Live.Data do
         cond do
           Map.has_key?(page.refused, name) -> Map.fetch!(page.refused, name)
           MapSet.member?(page.pending, name) -> :loading
-          true -> Reader.status(live, key)
+          true -> Reader.status(managers(live), key)
         end
 
       Map.update(acc, source, %{name => status}, &Map.put(&1, name, status))
     end)
   end
+
+  # The supervisor's source managers, macaw_data's (spec/03 §2, #137).
+  defp managers(live), do: Macaw.Live.Supervisor.child(live, :managers)
 end

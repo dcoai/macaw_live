@@ -21,7 +21,7 @@ defmodule Macaw.Live.Pulse do
   1. **State** (rank 0): the changed names, from an event; `Macaw.State.affected/2` names
      the slots to ask and the cells whose bound settings changed.
   2. **Requests:** each reader whose window or reads moved moves its subscription in its
-     source's manager (`Macaw.Live.Manager`), and waits for its answer.
+     source's manager (`Macaw.Data.Manager`), and waits for its answer.
   3. **Deliveries:** when a manager answers, or tells a reader its window changed, each
      reader's window is read from what the manager published and compared with the
      delivery its cell holds: an equal one marks nothing.
@@ -41,7 +41,8 @@ defmodule Macaw.Live.Pulse do
   at, and its timer.
   """
 
-  alias Macaw.Live.{Clock, Data, Page}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Data, Page}
   alias Macaw.Live.Page.{Legal, Reads}
 
   defstruct marks: %{}, due: nil, timer: nil, token: nil
@@ -359,7 +360,7 @@ defmodule Macaw.Live.Pulse do
           {:ok, page, _names} = Data.down(page, mref)
           awaited(page, token)
 
-        {:macaw_live, :source, source, statuses} when is_map_key(page.sources, source) ->
+        {:macaw_data, :source, source, statuses} when is_map_key(page.sources, source) ->
           {page, names} = Data.answered(page, source, statuses)
           awaited(Reads.read(page, names), token)
 

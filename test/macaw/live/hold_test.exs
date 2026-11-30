@@ -8,7 +8,7 @@ defmodule Macaw.Live.HoldTest do
   import Macaw.Live.Test.Host
 
   alias Macaw.Data.Delivery
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Manager.Read
   alias Macaw.Live.Test.Moves
 
@@ -23,7 +23,7 @@ defmodule Macaw.Live.HoldTest do
 
   # The delay of a cell's armed restart, from the clock's present.
   defp restart_in(context, instance) do
-    now = Macaw.Live.Clock.monotonic_ms({Manual, context.clock})
+    now = Macaw.Data.Clock.monotonic_ms({Manual, context.clock})
 
     [due] =
       for {due, _pid, {:macaw_live, :restart, ^instance, _token}} <- Manual.pending(context.clock),

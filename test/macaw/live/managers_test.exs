@@ -8,9 +8,9 @@ defmodule Macaw.Live.ManagersTest do
 
   alias Macaw.Data.{Delivery, Event}
   alias Macaw.Data.Source.Request
-  alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.Manager
-  alias Macaw.Live.Manager.Reader, as: Read
+  alias Macaw.Data.Clock.Manual
+  alias Macaw.Data.Manager
+  alias Macaw.Data.Manager.Reader, as: Read
   alias Macaw.Live.Test.{Fixtures, Series}
 
   setup :start_live
@@ -93,7 +93,10 @@ defmodule Macaw.Live.ManagersTest do
     {_from, request} = hd(asks)
 
     {:ok, pid, _table} =
-      Manager.lookup(context.live, Manager.key("series", sources["series"], request, true))
+      Manager.lookup(
+        managers(context.live),
+        Manager.key("series", sources["series"], request, true)
+      )
 
     {:ok, info} = Manager.info(pid, :infinity)
     # Held once: the union's ten-minute slots among the held ones.
@@ -111,7 +114,7 @@ defmodule Macaw.Live.ManagersTest do
     window(view, s, minutes({60, 0}))
     flush(:series)
     [{manager, _info}] = managers(view, "series")
-    {:ok, index, :live} = Read.index(context.live, manager_key(view))
+    {:ok, index, :live} = Read.index(managers(context.live), manager_key(view))
     before = Map.new(index.chunks, fn {k, id, seq} -> {k, {id, seq}} end)
 
     Manual.advance(context.clock, 1_000)
@@ -122,7 +125,7 @@ defmodule Macaw.Live.ManagersTest do
     assert rows <= 10 * 60 + 2
     assert DateTime.diff(Fixtures.now(), from, :second) in 0..(10 * 60)
 
-    {:ok, index, :live} = Read.index(context.live, manager_key(view))
+    {:ok, index, :live} = Read.index(managers(context.live), manager_key(view))
     after_ = Map.new(index.chunks, fn {k, id, seq} -> {k, {id, seq}} end)
     open = after_ |> Map.keys() |> Enum.max()
     for {k, kept} <- before, k < open - 1, do: assert(after_[k] == kept)
@@ -151,7 +154,7 @@ defmodule Macaw.Live.ManagersTest do
 
     # Suspended, as a manager is while it drains a large write.
     :ok = :sys.suspend(manager, :infinity)
-    assert {:live, %Delivery{} = delivery} = Read.read(context.live, key, request)
+    assert {:live, %Delivery{} = delivery} = Read.read(managers(context.live), key, request)
     assert length(Delivery.rows!(delivery)) == 601
 
     reader =
@@ -198,7 +201,7 @@ defmodule Macaw.Live.ManagersTest do
     assert {:ok, ^delivery} = Macaw.Live.Reader.window(reader, "series", request)
     assert flush(:series) == []
     key = Manager.key("series", sources["series"], request, true)
-    {:ok, pid, _table} = Manager.lookup(context.live, key)
+    {:ok, pid, _table} = Manager.lookup(managers(context.live), key)
     until(fn -> match?({:ok, %{readers: r}} when r == %{}, Manager.info(pid, :infinity)) end)
 
     assert Macaw.Live.Reader.window(reader, "nope", request) ==
@@ -219,7 +222,7 @@ defmodule Macaw.Live.ManagersTest do
     window(view, s, minutes({60, 0}))
     key = manager_key(view)
     [{manager, _info}] = managers(view, "series")
-    {:ok, _pid, table} = Manager.lookup(context.live, key)
+    {:ok, _pid, table} = Manager.lookup(managers(context.live), key)
     now = Fixtures.now()
 
     request =
@@ -236,7 +239,7 @@ defmodule Macaw.Live.ManagersTest do
       for i <- 1..8 do
         spawn_link(fn ->
           receive do
-            :go -> send(me, {:read, i, Read.read(context.live, key, request)})
+            :go -> send(me, {:read, i, Read.read(managers(context.live), key, request)})
           end
         end)
       end
@@ -257,7 +260,7 @@ defmodule Macaw.Live.ManagersTest do
     # One asker: finished here, its reductions this process's, no message left behind.
     one = %{request | budget: 50}
     {:reductions, mine} = Process.info(self(), :reductions)
-    assert {:live, %Delivery{}} = Read.read(context.live, key, one)
+    assert {:live, %Delivery{}} = Read.read(managers(context.live), key, one)
     {:reductions, mine_after} = Process.info(self(), :reductions)
     {:ok, %{finished: alone}} = Manager.info(manager, :infinity)
     assert alone.count - shared.count == 1
@@ -281,7 +284,7 @@ defmodule Macaw.Live.ManagersTest do
   @tag verifies: ["spec/03-live-data.md#live-data-finished-rule"]
   test "an ask's claimer answers every asker waiting for it, and one that ends before finishing leaves the ask to the next asker",
        _context do
-    alias Macaw.Live.Manager.Finished
+    alias Macaw.Data.Manager.Finished
     table = :ets.new(:finished_test, [:set, :public])
     :ok = Finished.counting(table)
     true = :ets.insert(table, {{1, 1}, :chunk})
@@ -370,4 +373,50 @@ defmodule Macaw.Live.ManagersTest do
     assert {"metrics", ^digest, _reads, nil} = Manager.key("metrics", entry, request, true)
     assert written * 5 < walked, "written out #{written}, walked #{walked}"
   end
+
+  @tag verifies: ["spec/03-live-data.md#live-data-monitor-data"]
+  test "the managers are macaw_data's: macaw_live defines none of its own, and its supervisor starts macaw_data's with the host's transport, topics, told?, detectors and budget",
+       context do
+    # The copies that moved to macaw_data (macaw_live#137) are gone, so a manager or a
+    # clock of macaw_live's own can't come back beside macaw_data's.
+    for gone <- [
+          Macaw.Live.Manager,
+          Macaw.Live.Manager.Budget,
+          Macaw.Live.Manager.Finished,
+          Macaw.Live.Manager.Tables,
+          Macaw.Live.Clock,
+          Macaw.Live.Clock.System,
+          Macaw.Live.Clock.Manual
+        ] do
+      refute Code.ensure_loaded?(gone), "#{inspect(gone)} is macaw_data's now"
+    end
+
+    live = context.live
+    managers = managers(live)
+
+    assert {^managers, pid, :supervisor, [Macaw.Data.Manager.Supervisor]} =
+             List.keyfind(Supervisor.which_children(live), managers, 0)
+
+    assert is_pid(pid)
+    option = &Macaw.Data.Manager.Supervisor.option(managers, &1)
+
+    assert option.(:notify) ==
+             {Macaw.Live.Notify.Local, Macaw.Live.Supervisor.child(live, :topics)}
+
+    assert option.(:topic).("services") == Macaw.Live.Notify.topic(live, :source, "services")
+    assert option.(:told?) == (&Macaw.Live.Derived.Source.told?/1)
+    assert option.(:detectors) == %{}
+    assert option.(:memory) == nil
+
+    # A host's own transport, detectors and budget reach the managers as given.
+    other = start_live_with(notify: {Macaw.Live.Test.Notify, nil}, memory: 1_000_000)
+    managers = managers(other.live)
+
+    assert Macaw.Data.Manager.Supervisor.option(managers, :notify) ==
+             {Macaw.Live.Test.Notify, nil}
+
+    assert Macaw.Data.Manager.Supervisor.option(managers, :memory) == 1_000_000
+  end
+
+  defp managers(live), do: Macaw.Live.Supervisor.child(live, :managers)
 end

@@ -36,7 +36,8 @@ defmodule Macaw.Live.Page.Edges do
   # waiting; `gone`, the states of surfaces a refill took out of a region; `dropped`, the
   # faults of mirror values a reader's declaration refused.
 
-  alias Macaw.Live.{Clock, Edge, Page, Pulse}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Edge, Page, Pulse}
   alias Macaw.Live.Edge.Mirror
   alias Macaw.Page.Graph
 

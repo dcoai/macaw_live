@@ -10,7 +10,7 @@ defmodule Macaw.Live.DataTest do
   import ExUnit.CaptureLog
 
   alias Macaw.Live.{Data, Page}
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.{Fixtures, Gate}
   alias Macaw.Surface
 
@@ -283,7 +283,7 @@ defmodule Macaw.Live.DataTest do
         types: %{"t" => :time, "v" => :number, "host" => :category}
       )
 
-    {:ok, info} = Macaw.Live.Manager.info(held, :infinity)
+    {:ok, info} = Macaw.Data.Manager.info(held, :infinity)
     send(held, Macaw.Data.Source.Push.increment_message(info.ref, 1, increment))
     Gate.release(gate)
     settle(view)
@@ -308,7 +308,7 @@ defmodule Macaw.Live.DataTest do
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     [{pid, _info}] = managers(view, "metrics")
     Manual.advance(clock, 4_000)
-    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(pid, :infinity)) end)
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Data.Manager.info(pid, :infinity)) end)
     settle(view)
     assert page(view).surfaces[s].cells["count_metrics"].assigns.drawn == :loading
     Manual.advance(clock, 1_000)

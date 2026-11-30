@@ -13,9 +13,9 @@ defmodule Macaw.Live.Notify do
   A host chooses it with the supervisor's `notify:` option, `{module, arg}`. **Topics are
   prefixed by the supervisor's name,** so two hosts sharing a PubSub never hear each other:
   `"macaw:<live>:source:<name>"` and `"macaw:<live>:shared:<digest>"` (`topic/3`). Each
-  source manager subscribes, when it starts, to the topic of its source's name (spec/03
-  §7); a notification is `{:macaw_live, :changed, name, what}` on it, `what` a change
-  notice's (`Macaw.Live.notify/3`).
+  source manager (macaw_data's `Macaw.Data.Manager`) subscribes, when it starts, to the
+  topic of its source's name (spec/03 §7); a notification is `{:macaw_data, :changed,
+  name, what}` on it, `what` a change notice's (`Macaw.Live.notify/3`).
   """
 
   @doc "Subscribes the calling process to `topic`."

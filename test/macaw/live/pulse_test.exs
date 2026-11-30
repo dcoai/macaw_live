@@ -9,7 +9,7 @@ defmodule Macaw.Live.PulseTest do
   alias Macaw.Data.Delivery
   alias Macaw.Data.Derived.Engine
   alias Macaw.Data.Source.Push
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Pulse
   alias Macaw.Live.Test.{Diffs, Fixtures, Gate, Reports}
 
@@ -145,7 +145,7 @@ defmodule Macaw.Live.PulseTest do
     {manager, ref, _seq} = subscription(view, "services")
     {:ok, description} = Macaw.Data.Source.describe(%Macaw.Live.Test.Rows{}, nil)
     send(manager, Push.schema_message(ref, description.schema))
-    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, _info} = Macaw.Data.Manager.info(manager, :infinity)
     _ = :sys.get_state(pid, :infinity)
     Manual.advance(clock, 250)
     settle(view)
@@ -263,8 +263,8 @@ defmodule Macaw.Live.PulseTest do
     Agent.update(held, &(&1 ++ rows(for i <- 0..49, do: "n#{i}")), :infinity)
     Agent.update(stream, fn _ -> seq + 49 end, :infinity)
 
-    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
-    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, _info} = Macaw.Data.Manager.info(manager, :infinity)
+    {:ok, _info} = Macaw.Data.Manager.info(manager, :infinity)
     _ = page(view)
     assert page(view).reading == %{}
     Manual.advance(clock, 250)
@@ -310,7 +310,7 @@ defmodule Macaw.Live.PulseTest do
       end)
 
     send(manager, Push.increment_message(ref, seq + 1, increment(["gone"])))
-    {:ok, info} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, info} = Macaw.Data.Manager.info(manager, :infinity)
     _ = page(view)
     assert Process.alive?(pid)
     assert info.readers == %{}

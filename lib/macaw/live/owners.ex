@@ -2,8 +2,8 @@ defmodule Macaw.Live.Owners do
   @moduledoc false
   # Where the owners shared across viewers live (spec/04 §1, spec/01 §1): each `:shared`
   # owner is registered by its key through the supervisor's `owners:` (a source manager,
-  # per node, in the supervisor's own `Registry` always, `Macaw.Live.Manager`),
-  # and started under `<live>.Owners`, `:transient`. The default is the supervisor's own
+  # per node, in macaw_data's `Macaw.Data.Manager.Supervisor` under `<live>.Managers`
+  # always), and started under `<live>.Owners`, `:transient`. The default is the supervisor's own
   # `Registry`; `{module, prefix}` is a module of the `:via` protocol, each owner named
   # `{prefix, key}` there, so a host of several nodes names `:global` or its own.
   #

@@ -6,13 +6,13 @@ defmodule Macaw.Live.Derived do
 
   - **Keyed** (`key/4`) by the digest of the engine's definitions (its derived sources,
     the sources they may read, its functions, debounce and bounds) and the key of each
-    input's source manager (`Macaw.Live.Manager.key/4`), so a viewer-dependent input
+    input's source manager (`Macaw.Data.Manager.key/4`), so a viewer-dependent input
     makes the engine its viewer's. Started under `<live>.Owners` by the first page that
     finds none (`ensure/3`), registered in the supervisor's `Registry` with its table,
     and lingering `linger:` (5,000 ms) after the last page leaves, as a manager does.
   - **Its inputs are managed:** it subscribes each source its engine reads, whole, to that
     source's manager as a reader of its own, and reads each from the manager's table
-    (`Macaw.Live.Manager.Reader.read/3`), so an input read by pages and by the engine is
+    (`Macaw.Data.Manager.Reader.read/3`), so an input read by pages and by the engine is
     one holding and one finish.
   - **A writer only, its work in turns.** A manager's message that an input changed arms
     a read `debounce:` later, so changes within it are one pulse; the read, the engine's
@@ -35,8 +35,9 @@ defmodule Macaw.Live.Derived do
   alias Macaw.Data.Delivery
   alias Macaw.Data.Derived.Engine
   alias Macaw.Data.Source.Request
-  alias Macaw.Live.{Clock, Edge, Manager, Notify, Owners}
-  alias Macaw.Live.Manager.Reader
+  alias Macaw.Data.{Clock, Manager}
+  alias Macaw.Data.Manager.Reader
+  alias Macaw.Live.{Edge, Notify, Owners}
 
   @linger 5_000
 
@@ -180,7 +181,7 @@ defmodule Macaw.Live.Derived do
       table: table,
       engine: engine,
       viewer: Keyword.get(opts, :viewer),
-      clock: Keyword.get(opts, :clock, {Macaw.Live.Clock.System, nil}),
+      clock: Keyword.get(opts, :clock, {Macaw.Data.Clock.System, nil}),
       timeout: Keyword.get(opts, :timeout, 5_000),
       debounce: Keyword.get(opts, :debounce, engine.debounce),
       linger: Keyword.get(opts, :linger, @linger),
@@ -208,7 +209,7 @@ defmodule Macaw.Live.Derived do
 
   # An input subscribed whole to its source's manager, as a reader of this process.
   defp subscribed(state, source, manager_key, manager_opts) do
-    case Manager.ensure(state.live, manager_key, manager_opts) do
+    case Manager.ensure(managers(state.live), manager_key, manager_opts) do
       {:ok, pid} ->
         :ok = Manager.subscribe(pid, {self(), {:input, source}}, nil, nil)
         input = %{key: manager_key, opts: manager_opts, pid: pid, ref: Process.monitor(pid)}
@@ -221,7 +222,7 @@ defmodule Macaw.Live.Derived do
 
   @impl true
   # An input's manager published a change of its window, or its status moved.
-  def handle_info({:macaw_live, :source, manager_key, _readers}, state) do
+  def handle_info({:macaw_data, :source, manager_key, _readers}, state) do
     case Enum.find(state.inputs, fn {_source, input} -> input.key == manager_key end) do
       {source, _input} -> {:noreply, asked(%{state | changed: MapSet.put(state.changed, source)})}
       nil -> {:noreply, state}
@@ -361,8 +362,8 @@ defmodule Macaw.Live.Derived do
     {deliveries, schemas} =
       Enum.reduce(reads, {%{}, %{}}, fn {source, manager_key}, {deliveries, schemas} ->
         with {_status, %Delivery{} = delivery} <-
-               Reader.read(live, manager_key, Request.new!(now: now, viewer: viewer)),
-             {:ok, index, _status} <- Reader.index(live, manager_key) do
+               Reader.read(managers(live), manager_key, Request.new!(now: now, viewer: viewer)),
+             {:ok, index, _status} <- Reader.index(managers(live), manager_key) do
           {Map.put(deliveries, source, delivery), Map.put(schemas, source, index.schema)}
         else
           _not_held -> {deliveries, schemas}
@@ -425,7 +426,7 @@ defmodule Macaw.Live.Derived do
   defp put(state, [name] = path, {delivery, status}) do
     true = :ets.insert(state.table, {path, delivery, status})
     topic = Notify.topic(state.live, :source, name)
-    _ = Notify.broadcast(state.live, topic, {:macaw_live, :changed, name, :all})
+    _ = Notify.broadcast(state.live, topic, {:macaw_data, :changed, name, :all})
     %{state | published: Map.put(state.published, path, {delivery, status})}
   end
 
@@ -458,4 +459,7 @@ defmodule Macaw.Live.Derived do
     timer = Clock.send_after(state.clock, self(), {:macaw_live, :timer, kind, token}, ms)
     %{state | timers: Map.put(state.timers, kind, {timer, token})}
   end
+
+  # The supervisor's source managers, macaw_data's (spec/03 §2, #137).
+  defp managers(live), do: Macaw.Live.Supervisor.child(live, :managers)
 end

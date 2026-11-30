@@ -8,7 +8,7 @@ defmodule Macaw.Live.NavigationTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Page
   alias Macaw.Live.Test.Work
 

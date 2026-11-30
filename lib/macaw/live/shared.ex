@@ -30,7 +30,8 @@ defmodule Macaw.Live.Shared do
 
   use GenServer, restart: :transient
 
-  alias Macaw.Live.{Clock, Edge, Notify, Owners}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Edge, Notify, Owners}
 
   @linger 60_000
 
@@ -123,7 +124,7 @@ defmodule Macaw.Live.Shared do
          state: state,
          names: names,
          edge: Edge.new(key, Map.take(Macaw.State.values(state), names)),
-         clock: Keyword.get(opts, :clock, {Macaw.Live.Clock.System, nil}),
+         clock: Keyword.get(opts, :clock, {Macaw.Data.Clock.System, nil}),
          linger: Keyword.get(opts, :linger, @linger),
          lingering: nil,
          viewers: %{},

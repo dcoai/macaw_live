@@ -38,13 +38,17 @@ defmodule Macaw.Live.SupervisorTest do
           :cells,
           :owners,
           :tasks,
-          :tables,
+          :managers,
           :assets,
           :proxy_cache,
           :renders
         ] do
       assert is_pid(Process.whereis(Live.child(a, child))), "#{child} runs under #{inspect(a)}"
     end
+
+    # The managers' tables' heir, which a derived output's table is handed to as well,
+    # runs under macaw_data's supervisor of the managers.
+    assert is_pid(Process.whereis(Live.child(a, :tables)))
 
     assert Enum.sort(children) ==
              Enum.sort(
@@ -54,7 +58,7 @@ defmodule Macaw.Live.SupervisorTest do
                      :cells,
                      :owners,
                      :tasks,
-                     :tables,
+                     :managers,
                      :assets,
                      :proxy_cache,
                      :renders

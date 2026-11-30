@@ -9,7 +9,7 @@ defmodule Macaw.Live.RegionTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.Regions
   alias Macaw.Page.Graph
 

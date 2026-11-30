@@ -36,7 +36,7 @@ over generated interleavings of publications, losses, repeats, joins and owner r
 | an export of a page's surface, read by a region | the page | each region | direct |
 | `:region` state and a region's exports, read by the page | the region | the page | direct |
 | `:shared` state of a surface instance | its `Macaw.Live.Shared` | every viewer's page or region mounting it | notification |
-| a source's chunks | its `Macaw.Live.Manager` | every reader subscribed to it, on any page | its ETS table, and a message to each page of a reader a change concerns ([03 §2](03-live-data.md#live-data-monitor)) |
+| a source's chunks | its `Macaw.Data.Manager` (macaw_data's) | every reader subscribed to it, on any page | its ETS table, and a message to each page of a reader a change concerns ([03 §2](03-live-data.md#live-data-monitor)) |
 | `:session` state | the visit's `Macaw.Live.Visit` | the page and its regions | direct |
 
 **The runtime creates no edge the validated page doesn't declare.** Each edge is a binding of the page's DAG whose two ends the runtime placed in different processes; which bindings those are follows from the page document and the scopes, never from a component.

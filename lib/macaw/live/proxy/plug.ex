@@ -38,7 +38,7 @@ defmodule Macaw.Live.Proxy.Plug do
   # upstream's freshness (spec/06 §1.5).
   defp serve(conn, config, upstream) do
     {cache, arg} = Macaw.Live.Proxy.Cache.cache(config.live)
-    now = Macaw.Live.Clock.now(config.clock) |> DateTime.to_unix(:millisecond)
+    now = Macaw.Data.Clock.now(config.clock) |> DateTime.to_unix(:millisecond)
 
     {status, headers, body} =
       case cache.get(arg, upstream.url, now) do

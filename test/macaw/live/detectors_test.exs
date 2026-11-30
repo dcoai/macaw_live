@@ -7,8 +7,8 @@ defmodule Macaw.Live.DetectorsTest do
 
   alias Macaw.Data.Event
   alias Macaw.Data.Source.Change
-  alias Macaw.Live.Clock.Manual
-  alias Macaw.Live.Manager
+  alias Macaw.Data.Clock.Manual
+  alias Macaw.Data.Manager
   alias Macaw.Live.Test.{Detected, Fixtures}
 
   defp unique(prefix), do: "#{prefix}#{System.unique_integer([:positive])}"

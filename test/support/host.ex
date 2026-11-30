@@ -10,7 +10,7 @@ defmodule Macaw.Live.Test.Host do
 
   @endpoint Macaw.Live.Test.Endpoint
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.{Fixtures, Pages}
 
   @doc false
@@ -257,11 +257,11 @@ defmodule Macaw.Live.Test.Host do
     until(fn ->
       left? =
         Enum.all?(managers, fn pid ->
-          match?({:ok, %{readers: r}} when r == %{}, Macaw.Live.Manager.info(pid, :infinity))
+          match?({:ok, %{readers: r}} when r == %{}, Macaw.Data.Manager.info(pid, :infinity))
         end)
 
       armed =
-        for {_due, pid, {:macaw_live, :timer, :linger, _token}} <- Manual.pending(clock), do: pid
+        for {_due, pid, {:macaw_data, :timer, :linger, _token}} <- Manual.pending(clock), do: pid
 
       left? and Enum.all?(managers, &(&1 in armed))
     end)
@@ -281,7 +281,9 @@ defmodule Macaw.Live.Test.Host do
   @doc false
   # The pids of every source manager the test's supervisor `live` has registered.
   def source_managers(live) do
-    Registry.select(Macaw.Live.Supervisor.child(live, :registry), [
+    managers = Macaw.Live.Supervisor.child(live, :managers)
+
+    Registry.select(Macaw.Data.Manager.Supervisor.child(managers, :registry), [
       {{{:manager, :_}, :"$1", :_}, [], [:"$1"]}
     ])
   end
@@ -356,7 +358,7 @@ defmodule Macaw.Live.Test.Host do
   # Each manager the page reads that is busy: its turns, or itself while work waits.
   defp managers(sources) do
     for {_key, %{pid: pid}} <- sources,
-        {:ok, info} <- [Macaw.Live.Manager.info(pid, :infinity)],
+        {:ok, info} <- [Macaw.Data.Manager.info(pid, :infinity)],
         busy <-
           if(info.turns != [],
             do: Enum.map(info.turns, &{:turn, &1}),
@@ -407,7 +409,7 @@ defmodule Macaw.Live.Test.Host do
 
   # A manager's work taken: its info asked again, after the work in its mailbox.
   defp finished({:manager, pid}) do
-    _ = Macaw.Live.Manager.info(pid, :infinity)
+    _ = Macaw.Data.Manager.info(pid, :infinity)
     :ok
   end
 
@@ -493,7 +495,7 @@ defmodule Macaw.Live.Test.Host do
 
     for pid <-
           Enum.uniq(for({{^source, _, _, _}, %{pid: pid}} <- page.sources, do: pid) ++ inputs),
-        {:ok, info} <- [Macaw.Live.Manager.info(pid, :infinity)],
+        {:ok, info} <- [Macaw.Data.Manager.info(pid, :infinity)],
         do: {pid, info}
   end
 
@@ -509,8 +511,8 @@ defmodule Macaw.Live.Test.Host do
       )
 
       # The push, then the work it asked, then this.
-      {:ok, _info} = Macaw.Live.Manager.info(pid, :infinity)
-      {:ok, _info} = Macaw.Live.Manager.info(pid, :infinity)
+      {:ok, _info} = Macaw.Data.Manager.info(pid, :infinity)
+      {:ok, _info} = Macaw.Data.Manager.info(pid, :infinity)
     end
 
     _ = :sys.get_state(view.pid, :infinity)

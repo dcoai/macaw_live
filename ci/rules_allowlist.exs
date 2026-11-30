@@ -6,10 +6,7 @@
 #   %{test_code: "lib/x/conformance.ex", reason: "..."}
 #
 # More or fewer sites than `count` fail the check, so the list shrinks as uses go.
-[
-  %{
-    test_code: "lib/macaw/live/clock/manual.ex",
-    reason:
-      "the manual clock (spec/01 §7) ships in lib/ so a host's tests drive every debounce, tick, backoff and timeout without sleeping"
-  }
-]
+#
+# None: the manual clock that shipped in lib/ is macaw_data's now (`Macaw.Data.Clock.Manual`,
+# macaw_live#137), allowed by macaw_data's own list.
+[]

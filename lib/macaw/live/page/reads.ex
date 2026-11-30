@@ -27,7 +27,8 @@ defmodule Macaw.Live.Page.Reads do
   # running by manager key. Every function takes and answers the page.
 
   alias Macaw.Data.{Delivery, Table}
-  alias Macaw.Live.{Clock, Page}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.Page
   alias Macaw.Live.Manager.Reader, as: Read
 
   @doc false

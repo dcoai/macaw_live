@@ -5,7 +5,7 @@ defmodule Macaw.Live.NotifyTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Notify
   alias Macaw.Live.Test.Fixtures
 
@@ -124,7 +124,7 @@ defmodule Macaw.Live.NotifyTest do
     :ok = :sys.suspend(manager, :infinity)
     for _write <- 1..3, do: assert(Macaw.Live.notify(context.live, "services") == :ok)
     :ok = :sys.resume(manager, :infinity)
-    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, _info} = Macaw.Data.Manager.info(manager, :infinity)
     settle(one)
     settle(two)
     fetched = for {:fetched, "services", _params, _now} <- flush(:fetched), do: :services
@@ -144,7 +144,7 @@ defmodule Macaw.Live.NotifyTest do
     refute topic in Registry.keys(topics, one.pid)
     assert topic in Registry.keys(topics, manager)
     Macaw.Live.notify(context.live, "services")
-    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, _info} = Macaw.Data.Manager.info(manager, :infinity)
     settle(one)
     Manual.advance(clock, 250)
     settle(one)

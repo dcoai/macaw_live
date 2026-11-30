@@ -119,18 +119,18 @@ defmodule Macaw.Live.Page do
 
   @type t :: %__MODULE__{
           surfaces: %{String.t() => surface()},
-          sources: %{Macaw.Live.Manager.key() => map()},
+          sources: %{Macaw.Data.Manager.key() => map()},
           readers: %{String.t() => map()},
           pending: MapSet.t(),
-          refused: %{String.t() => Macaw.Live.Manager.status()},
+          refused: %{String.t() => Macaw.Data.Manager.status()},
           sliding: MapSet.t(),
           digests: %{{String.t(), String.t()} => String.t()},
           reads: %{
             String.t() =>
-              {Macaw.Live.Manager.status(),
+              {Macaw.Data.Manager.status(),
                Macaw.Live.Manager.Read.t() | Macaw.Data.Delivery.t() | nil}
           },
-          reading: %{Macaw.Live.Manager.key() => map()},
+          reading: %{Macaw.Data.Manager.key() => map()},
           derived: map(),
           mirrors: map(),
           scopes: map(),
@@ -311,7 +311,7 @@ defmodule Macaw.Live.Page do
 
   # A source manager's answer to the page's readers, or its change to their windows
   # (spec/03 §2).
-  def handle_info({:macaw_live, :source, key, statuses}, socket) when is_map(statuses) do
+  def handle_info({:macaw_data, :source, key, statuses}, socket) when is_map(statuses) do
     case get(socket) do
       %__MODULE__{} -> {:halt, Pulse.answered_source(socket, key, statuses)}
       nil -> {:cont, socket}

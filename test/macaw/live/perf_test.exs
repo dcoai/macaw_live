@@ -192,7 +192,7 @@ defmodule Macaw.Live.PerfTest do
     # A tick with nothing due ticks no monitor: ten minutes of the clock, no turn.
     turned = page(view).turned
     flush()
-    Macaw.Live.Clock.Manual.advance(context.clock, 600_000)
+    Macaw.Data.Clock.Manual.advance(context.clock, 600_000)
     settle(view)
     assert page(view).turned == turned
     assert flush() == []
@@ -330,12 +330,12 @@ defmodule Macaw.Live.PerfTest do
     clock = context.clock
     {:ok, view, _html} = visit(context, [{{:status, "idle"}, [debounce: 0]}])
     settle(view)
-    Macaw.Live.Clock.Manual.advance(clock, 60_000)
+    Macaw.Data.Clock.Manual.advance(clock, 60_000)
     settle(view)
     pid = view.pid
-    assert for({_due, ^pid, message} <- Macaw.Live.Clock.Manual.pending(clock), do: message) == []
+    assert for({_due, ^pid, message} <- Macaw.Data.Clock.Manual.pending(clock), do: message) == []
     {:reductions, before} = Process.info(pid, :reductions)
-    Macaw.Live.Clock.Manual.advance(clock, 600_000)
+    Macaw.Data.Clock.Manual.advance(clock, 600_000)
     {:reductions, after_idle} = Process.info(pid, :reductions)
     assert after_idle - before == 0
     assert page(view).due == %{}
@@ -352,10 +352,10 @@ defmodule Macaw.Live.PerfTest do
     [{held, _info}] = managers(busy, "metrics")
     label(busy, %{"label" => "two", "agg" => "mean"})
     assert render(busy) =~ "<p>two</p>"
-    assert {:ok, %{turns: [_read]}} = Macaw.Live.Manager.info(held, :infinity)
+    assert {:ok, %{turns: [_read]}} = Macaw.Data.Manager.info(held, :infinity)
     Macaw.Live.Test.Gate.release(gate)
     settle(busy)
-    until(fn -> match?({:ok, %{turns: []}}, Macaw.Live.Manager.info(held, :infinity)) end)
+    until(fn -> match?({:ok, %{turns: []}}, Macaw.Data.Manager.info(held, :infinity)) end)
   end
 
   # live-perf-wire-rule

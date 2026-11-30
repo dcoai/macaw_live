@@ -7,7 +7,7 @@ defmodule Macaw.Live.EventsTest do
   import Macaw.Live.Test.Host
   import ExUnit.CaptureLog
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Page
   alias Macaw.Live.Test.{Diffs, Fixtures, Gate, Reports}
 

@@ -11,7 +11,7 @@ defmodule Macaw.Live.Visit.Budget do
     * **Spent once per event the runtime acts on:** each of the page's client events,
       `"mw-event"`, `"mw-request"`, `"mw-size"` and `"mw-shortcut"`, before it is read. The
       bucket holds `burst` events and refills at `per_second`, read on the page's clock
-      (`Macaw.Live.Clock.monotonic_ms/1`), so a test steps it with the manual clock.
+      (`Macaw.Data.Clock.monotonic_ms/1`), so a test steps it with the manual clock.
     * **Past the budget** the event is dropped, never acted on and never a crash: the page
       counts it and keeps its fault, `{[:event], {:over_budget, %{per_second: n, burst:
       n}}}`, for `Macaw.Live.info/1`, and sets `@macaw.limited` so its template can say so.
@@ -21,7 +21,8 @@ defmodule Macaw.Live.Visit.Budget do
   milliseconds since the last spend and takes one event from it, in constant work.
   """
 
-  alias Macaw.Live.{Clock, Mounted, Page}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Mounted, Page}
 
   @per_second 20
   @burst 40

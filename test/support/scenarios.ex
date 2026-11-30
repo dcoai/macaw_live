@@ -6,7 +6,7 @@ defmodule Macaw.Live.Test.Scenarios do
   # endpoint and the reports registry when no suite has, so `mix macaw_live.bench` runs
   # them outside ExUnit's run.
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.{Endpoint, Fixtures, Moves, Reports}
 
   @doc false
@@ -281,7 +281,7 @@ defmodule Macaw.Live.Test.Scenarios do
         Enum.all?(managers, fn pid ->
           match?(
             {:ok, %{turns: [], work: false}},
-            Macaw.Live.Manager.info(pid, :infinity)
+            Macaw.Data.Manager.info(pid, :infinity)
           )
         end)
     end)
@@ -292,7 +292,7 @@ defmodule Macaw.Live.Test.Scenarios do
   defp calls(managers) do
     Enum.sum(
       for pid <- managers do
-        {:ok, %{calls: calls}} = Macaw.Live.Manager.info(pid, :infinity)
+        {:ok, %{calls: calls}} = Macaw.Data.Manager.info(pid, :infinity)
         calls
       end
     )
@@ -313,7 +313,7 @@ defmodule Macaw.Live.Test.Scenarios do
   # The asks the managers' readers finished, and what finishing them cost, summed.
   defp finished(managers) do
     Enum.reduce(managers, %{count: 0, reductions: 0}, fn pid, acc ->
-      {:ok, %{finished: f}} = Macaw.Live.Manager.info(pid, :infinity)
+      {:ok, %{finished: f}} = Macaw.Data.Manager.info(pid, :infinity)
       %{count: acc.count + f.count, reductions: acc.reductions + f.reductions}
     end)
   end
@@ -485,7 +485,7 @@ defmodule Macaw.Live.Test.Scenarios do
     @impl true
     def measure(%{view: view, clock: clock}) do
       {:reductions, before} = Process.info(view.pid, :reductions)
-      Macaw.Live.Clock.Manual.advance(clock, 600_000)
+      Macaw.Data.Clock.Manual.advance(clock, 600_000)
       {:reductions, after_idle} = Process.info(view.pid, :reductions)
       %{reductions: %{page: after_idle - before}}
     end

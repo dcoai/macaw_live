@@ -1,8 +1,8 @@
 defmodule Macaw.Live.ClockTest do
   use ExUnit.Case, async: true
 
-  alias Macaw.Live.Clock
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock
+  alias Macaw.Data.Clock.Manual
 
   @at ~U[2026-11-16 12:00:00Z]
 

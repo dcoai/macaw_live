@@ -20,15 +20,15 @@ defmodule Macaw.Live.Reader do
       present values, each spelled as `Macaw.Surface.Reader.spelled/1` spells it.
 
   Both run in the caller and never call a manager: they read its table
-  (`Macaw.Live.Manager.Reader`).
+  (`Macaw.Data.Manager.Reader`).
   """
 
   @behaviour Macaw.Surface.Reader
 
   alias Macaw.Data.{Delivery, Table}
   alias Macaw.Data.Source.Request
-  alias Macaw.Live.Manager
-  alias Macaw.Live.Manager.Reader, as: Read
+  alias Macaw.Data.Manager
+  alias Macaw.Data.Manager.Reader, as: Read
 
   defstruct [:live, sources: %{}, independent: MapSet.new(), timeout: 5_000, env: []]
 
@@ -60,7 +60,7 @@ defmodule Macaw.Live.Reader do
   @impl true
   def window(%__MODULE__{} = reader, source, %Request{} = request) do
     with {:ok, key, entry} <- key(reader, source, request) do
-      case Read.read(reader.live, key, request) do
+      case Read.read(managers(reader), key, request) do
         {{:down, reason}, _delivery} -> released(reader, key, {:error, reason})
         {_status, %Delivery{} = delivery} -> released(reader, key, {:ok, delivery})
         {_status, nil} -> waited(reader, key, entry, source, request)
@@ -70,13 +70,16 @@ defmodule Macaw.Live.Reader do
 
   # A window answered: a prefetch's subscription of it left, so the caller holds none.
   defp released(reader, key, answer) do
-    case Manager.lookup(reader.live, key) do
+    case Manager.lookup(managers(reader), key) do
       {:ok, pid, _table} -> Manager.unsubscribe(pid, {self(), {__MODULE__, key}})
       :error -> :ok
     end
 
     answer
   end
+
+  # The supervisor's source managers, macaw_data's (spec/03 §2, #137).
+  defp managers(reader), do: Macaw.Live.Supervisor.child(reader.live, :managers)
 
   @impl true
   def distinct(%__MODULE__{} = reader, source, field, %Request{} = request) do
@@ -140,7 +143,7 @@ defmodule Macaw.Live.Reader do
 
         ended? =
           receive do
-            {:macaw_live, :source, ^key, %{^name => _status}} -> false
+            {:macaw_data, :source, ^key, %{^name => _status}} -> false
             {:DOWN, ^watch, :process, ^pid, _reason} -> true
           after
             left -> false
@@ -152,7 +155,7 @@ defmodule Macaw.Live.Reader do
           waited(reader, key, entry, source, request, deadline)
         else
           answer =
-            case Read.read(reader.live, key, request) do
+            case Read.read(managers(reader), key, request) do
               {{:down, reason}, _delivery} -> {:error, reason}
               {_status, %Delivery{} = delivery} -> {:ok, delivery}
               {_status, nil} -> :loading
@@ -179,7 +182,7 @@ defmodule Macaw.Live.Reader do
 
     name = {__MODULE__, key}
 
-    case Manager.ensure(reader.live, key, opts) do
+    case Manager.ensure(managers(reader), key, opts) do
       {:ok, pid} ->
         :ok = Manager.subscribe(pid, {self(), name}, request.window, request.budget)
         {:ok, pid, name}

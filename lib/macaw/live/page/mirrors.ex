@@ -11,7 +11,8 @@ defmodule Macaw.Live.Page.Mirrors do
   # and monitor, its topic, the `Macaw.Live.Edge.Mirror`, its sequence (for `info/1`'s
   # edges) and the options an owner is started with.
 
-  alias Macaw.Live.{Clock, Edge, Notify, Page, Pulse, Shared}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Edge, Notify, Page, Pulse, Shared}
   alias Macaw.Live.Edge.Mirror
 
   @doc false

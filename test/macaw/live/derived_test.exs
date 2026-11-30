@@ -9,8 +9,9 @@ defmodule Macaw.Live.DerivedTest do
 
   alias Macaw.Data.Delivery
   alias Macaw.Data.Derived.Engine
-  alias Macaw.Live.{Derived, Manager}
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Manager
+  alias Macaw.Live.Derived
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Manager.Read
   alias Macaw.Live.Test.{Fixtures, Moves}
 
@@ -84,7 +85,10 @@ defmodule Macaw.Live.DerivedTest do
     for {_source, manager} <- info.inputs do
       {:ok, %{key: key}} = Manager.info(manager, :infinity)
       request = Macaw.Data.Source.Request.new!(now: Fixtures.now())
-      {status, %Delivery{} = whole} = Manager.Reader.read(context.live, key, request)
+
+      {status, %Delivery{} = whole} =
+        Manager.Reader.read(Macaw.Live.Supervisor.child(context.live, :managers), key, request)
+
       input = Read.of(context.live, key, request, false, status, whole)
       assert holds(one.pid, Moves.chunk_binaries(input)) == []
     end

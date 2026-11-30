@@ -9,7 +9,7 @@ defmodule Macaw.Live.FlakesTest do
   import Phoenix.LiveViewTest
   import Macaw.Live.Test.Host
 
-  alias Macaw.Live.Clock.Manual
+  alias Macaw.Data.Clock.Manual
   alias Macaw.Live.Test.{Fixtures, Gate, Reports, Streams}
 
   setup :start_live
@@ -22,7 +22,7 @@ defmodule Macaw.Live.FlakesTest do
   # (macaw_live#118).
   defmodule Arming do
     @moduledoc false
-    @behaviour Macaw.Live.Clock
+    @behaviour Macaw.Data.Clock
 
     @impl true
     def now({clock, _owner, _tasks}), do: Manual.now(clock)
@@ -197,7 +197,7 @@ defmodule Macaw.Live.FlakesTest do
     clock = {Arming, {context.clock, self(), tasks}}
     entry = Map.fetch!(Fixtures.sources([]), "services")
     request = Macaw.Data.Source.Request.new!(now: Fixtures.now())
-    manager = Macaw.Live.Manager.key("services", entry, request, false)
+    manager = Macaw.Data.Manager.key("services", entry, request, false)
     inputs = [{"services", {manager, [entry: entry, clock: {Manual, context.clock}]}}]
     key = Macaw.Live.Derived.key(Fixtures.engine(), [{"services", manager}])
 
@@ -417,13 +417,13 @@ defmodule Macaw.Live.FlakesTest do
     # runs still: a mount now would read it warm.
     for manager <- managers do
       until(fn ->
-        match?({:ok, %{readers: r}} when r == %{}, Macaw.Live.Manager.info(manager, :infinity))
+        match?({:ok, %{readers: r}} when r == %{}, Macaw.Data.Manager.info(manager, :infinity))
       end)
 
       assert Process.alive?(manager)
 
       assert manager in for(
-               {_due, pid, {:macaw_live, :timer, :linger, _}} <- Manual.pending(context.clock),
+               {_due, pid, {:macaw_data, :timer, :linger, _}} <- Manual.pending(context.clock),
                do: pid
              )
     end
@@ -444,7 +444,7 @@ defmodule Macaw.Live.FlakesTest do
     {:ok, view, _html} = visit(context, [{{:status, unique("once")}, []}])
     settle(view)
     [manager | _] = source_managers(context.live) -- running
-    {:ok, %{readers: readers}} = Macaw.Live.Manager.info(manager, :infinity)
+    {:ok, %{readers: readers}} = Macaw.Data.Manager.info(manager, :infinity)
     [{page, [name | _]}] = Map.to_list(readers)
 
     # The page ends: its readers leave and the linger is armed.
@@ -454,7 +454,7 @@ defmodule Macaw.Live.FlakesTest do
     await({:DOWN, ^ended, :process, ^page, :killed})
 
     armed = fn ->
-      for {due, ^manager, {:macaw_live, :timer, :linger, _}} <- Manual.pending(context.clock),
+      for {due, ^manager, {:macaw_data, :timer, :linger, _}} <- Manual.pending(context.clock),
           do: due
     end
 
@@ -463,8 +463,8 @@ defmodule Macaw.Live.FlakesTest do
 
     # A second leave of a reader already gone, the clock moved meanwhile: the linger stays.
     Manual.advance(context.clock, 1_000)
-    :ok = Macaw.Live.Manager.unsubscribe(manager, {page, name})
-    {:ok, _info} = Macaw.Live.Manager.info(manager, :infinity)
+    :ok = Macaw.Data.Manager.unsubscribe(manager, {page, name})
+    {:ok, _info} = Macaw.Data.Manager.info(manager, :infinity)
     assert armed.() == [due]
 
     watched = Process.monitor(manager)

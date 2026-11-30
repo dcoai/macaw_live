@@ -28,7 +28,8 @@ defmodule Macaw.Live.Page.Contained do
   #
   # Every function takes and answers a cell; the page keeps its index of monitors.
 
-  alias Macaw.Live.{Cell, Clock}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.Cell
   alias Macaw.Live.Stream.Carrier
 
   @doc false

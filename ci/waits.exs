@@ -24,15 +24,15 @@
 # call below is refused under test/ unless its timeout is the literal `:infinity`: with
 # its default, or with any other timeout, a literal or a variable, since a variable's
 # value can't be read here. A `receive`'s `after` is refused too, unless it is `after 0`,
-# which reads the mailbox as it is and never waits. The manual clock, the test code lib/
-# ships (`lib/macaw/live/clock/manual.ex`, as ci/rules_allowlist.exs names it), is checked
-# as test/ is: every test's clock call goes through it.
+# which reads the mailbox as it is and never waits. The manual clock is macaw_data's
+# (`Macaw.Data.Clock.Manual`, macaw_live#137), checked by its own rules there; macaw_live
+# ships no test code in lib/.
 #
 # Exit 0 when the check holds, 1 with one line per finding, 2 on bad arguments.
 
 defmodule Waits do
   # Each clocked call: `{module, function}` (a module as its alias's last part, so `Manager`
-  # and `Macaw.Live.Manager` are one), the arity whose timeout is the default, and the
+  # and `Macaw.Data.Manager` are one), the arity whose timeout is the default, and the
   # arity whose last argument is the timeout.
   @clocked [
     {{:sys, :get_state}, 1, 2},
@@ -51,9 +51,6 @@ defmodule Waits do
     {{:Derived, :info}, 1, 2}
   ]
 
-  # The test code lib/ ships, checked as test/ is.
-  @test_code "lib/macaw/live/clock/manual.ex"
-
   def main(["--self-test"]), do: self_test()
   def main([dir]), do: report(check(dir))
   def main([]), do: main(["."])
@@ -64,14 +61,13 @@ defmodule Waits do
   end
 
   @doc """
-  Every clocked wait under `dir/test` and in `dir`'s manual clock: `[{file, line, what}]`
+  Every clocked wait under `dir/test`: `[{file, line, what}]`
   in file and line order,
   `what` the form found (`"assert_receive"`, `":sys.get_state/1"`, `"after"`), with a file
   that doesn't parse as `{file, line, :unparsed}`.
   """
   def check(dir) do
-    (Path.wildcard(Path.join(dir, "test/**/*.{ex,exs}")) ++
-       Path.wildcard(Path.join(dir, @test_code)))
+    Path.wildcard(Path.join(dir, "test/**/*.{ex,exs}"))
     |> Enum.flat_map(fn file ->
       relative = Path.relative_to(file, dir)
 
@@ -156,7 +152,7 @@ defmodule Waits do
   defp name({:__aliases__, _meta, parts}, fun), do: "#{Enum.join(parts, ".")}.#{fun}"
   defp name(atom, fun), do: "#{inspect(atom)}.#{fun}"
 
-  defp report([]), do: IO.puts("waits: no clocked wait under test/ or in the manual clock")
+  defp report([]), do: IO.puts("waits: no clocked wait under test/")
 
   defp report(findings) do
     for finding <- findings do
@@ -197,7 +193,7 @@ defmodule Waits do
     test = """
     defmodule PlantedTest do
       use ExUnit.Case
-      alias Macaw.Live.Manager
+      alias Macaw.Data.Manager
       test "waits" do
         assert_receive :bare
         assert_receive {:given, _}, 5_000
@@ -244,30 +240,21 @@ defmodule Waits do
     end
     """
 
-    clock = """
-    defmodule Planted.Clock do
-      def advance(clock, ms), do: GenServer.call(clock, {:advance, ms})
-      def now(clock), do: GenServer.call(clock, :now, :infinity)
-    end
-    """
-
-    # Another lib/ file is the runtime's, never checked.
+    # A lib/ file is the runtime's, never checked.
     runtime = """
     defmodule Planted.Runtime do
       def info(pid), do: GenServer.call(pid, :info)
     end
     """
 
-    File.mkdir_p!(Path.join(dir, Path.dirname(@test_code)))
+    File.mkdir_p!(Path.join(dir, "lib/macaw/live"))
     File.write!(Path.join(dir, "test/planted_test.exs"), test)
     File.write!(Path.join(dir, "test/support/planted.ex"), support)
-    File.write!(Path.join(dir, @test_code), clock)
     File.write!(Path.join(dir, "lib/macaw/live/planted.ex"), runtime)
     found = check(dir)
     File.rm_rf!(dir)
 
     expected = [
-      {@test_code, 2, "GenServer.call/2"},
       {"test/planted_test.exs", 5, "assert_receive"},
       {"test/planted_test.exs", 6, "assert_receive"},
       {"test/planted_test.exs", 7, "assert_receive"},

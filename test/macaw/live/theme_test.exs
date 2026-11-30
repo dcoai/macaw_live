@@ -123,7 +123,7 @@ defmodule Macaw.Live.ThemeTest do
   )
 
   defp panes(context) do
-    overrides = [clock: {Macaw.Live.Clock.Manual, context.clock}]
+    overrides = [clock: {Macaw.Data.Clock.Manual, context.clock}]
     session = %{"live" => context.live, "page" => {:themed, overrides}, "test" => self()}
     {:ok, view, html} = visit_with(session, "/page")
     settle(view)

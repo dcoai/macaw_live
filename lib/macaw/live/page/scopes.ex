@@ -40,7 +40,8 @@ defmodule Macaw.Live.Page.Scopes do
   # joined reader's monitor and surfaces; `carriers`, each surface's viewer carrier; and
   # `faults`, the faults of the readers' writes the page refused.
 
-  alias Macaw.Live.{Clock, Edge, Page, Pulse, Scopes, Visit}
+  alias Macaw.Data.Clock
+  alias Macaw.Live.{Edge, Page, Pulse, Scopes, Visit}
   alias Macaw.Live.Edge.Mirror
 
   @doc false
