@@ -24,7 +24,7 @@ defmodule Macaw.Live.Proxy do
   freshness (`freshness/1`). `Macaw.Live.Proxy.Plug` runs them.
   """
 
-  alias Macaw.Layers.Fault
+  alias Macaw.Base.Fault
 
   @defaults [origins: %{}, at: "/macaw/proxy", max_bytes: 1_048_576, timeout: 10_000]
   @keys [:live, :origins, :at, :max_bytes, :timeout, :fetcher, :clock]
@@ -136,7 +136,9 @@ defmodule Macaw.Live.Proxy do
       {:error, faults} ->
         raise ArgumentError,
               "Macaw.Live.Proxy.config!/1: " <>
-                Enum.map_join(faults, "; ", &Fault.format(&1, root: "options"))
+                Enum.map_join(faults, "; ", fn fault ->
+                  Fault.format(fault, root: "options", words: &Macaw.Layers.Words.words/1)
+                end)
     end
   end
 
@@ -153,7 +155,7 @@ defmodule Macaw.Live.Proxy do
   defp pos_integer(key, _value), do: [{[key], {:type, :pos_integer}}]
 
   defp fetcher({module, _arg}) when is_atom(module) do
-    if Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :fetch, 4),
+    if Code.ensure_loaded?(module) and Macaw.Base.Callback.exported?(module, :fetch, 4),
       do: [],
       else: [{[:fetcher], {:type, :fetcher}}]
   end

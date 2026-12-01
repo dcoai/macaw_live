@@ -12,10 +12,10 @@ defmodule Macaw.Live.GuardsTest do
 
   # The Macaw namespaces lib/ may name: its own, the core's surfaces, state (a visitor's
   # overlay among it, macaw spec/13 §3), registry, pages and regions, and the libraries
-  # under it. A component's or a source's package is never named
+  # under it, macaw_base among them. A component's or a source's package is never named
   # (spec/00 §1); the core's built-ins are components too.
   @allowed ~w(Macaw.Live Macaw.Surface Macaw.State Macaw.Overlay Macaw.Registry Macaw.Page Macaw.Region
-              Macaw.Container Macaw.Component Macaw.Data Macaw.Layers)
+              Macaw.Container Macaw.Component Macaw.Data Macaw.Layers Macaw.Base)
 
   # Every module a source file names, by alias or remote call: [Macaw.Data.Table, ...].
   defp modules(file) do
@@ -94,9 +94,19 @@ defmodule Macaw.Live.GuardsTest do
       refute under?(mod, "Macaw.Builtin"), "#{file} names #{inspect(mod)}"
     end
 
-    # The suite's only component packages are test/support's and macaw's built-ins.
+    # The suite's only component packages are test/support's and macaw's built-ins: the
+    # family it reaches is the core and the libraries under it (spec/00 §3).
     family = reached() |> Enum.filter(&(Atom.to_string(&1) =~ ~r/\Amacaw/)) |> Enum.uniq()
-    assert Enum.sort(family) == [:macaw, :macaw_component, :macaw_data, :macaw_layers]
+
+    assert Enum.sort(family) == [
+             :macaw,
+             :macaw_base,
+             :macaw_component,
+             :macaw_data,
+             :macaw_format,
+             :macaw_layers,
+             :macaw_units
+           ]
   end
 
   @tag verifies: ["spec/08-not-carried-over.md#live-carried-none"]

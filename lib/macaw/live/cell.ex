@@ -277,8 +277,8 @@ defmodule Macaw.Live.Cell do
 
   # A component ticks only with both tick callbacks (macaw_component spec/02 §7.2).
   defp ticks?(module) do
-    Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :tick_interval, 1) and
-      Macaw.Layers.Callback.exported?(module, :tick, 2)
+    Code.ensure_loaded?(module) and Macaw.Base.Callback.exported?(module, :tick_interval, 1) and
+      Macaw.Base.Callback.exported?(module, :tick, 2)
   end
 
   @impl true

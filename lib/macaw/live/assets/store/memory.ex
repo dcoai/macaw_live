@@ -29,7 +29,7 @@ defmodule Macaw.Live.Assets.Store.Memory do
   given. `{:ok, pid}`, or `{:error, faults}`: `{[:name], :required}`, `{[:limit], {:type,
   :pos_integer}}`.
   """
-  @spec start_link(keyword()) :: GenServer.on_start() | {:error, [Macaw.Layers.Fault.t(), ...]}
+  @spec start_link(keyword()) :: GenServer.on_start() | {:error, [Macaw.Base.Fault.t(), ...]}
   def start_link(opts) when is_list(opts) do
     limit = Keyword.get(opts, :limit, @limit)
 

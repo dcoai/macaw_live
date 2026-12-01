@@ -78,7 +78,7 @@ defmodule Macaw.Live.Supervisor do
   Macaw.Data.Source.Detector}}` for a detector it can't use, and `{[:memory], {:type,
   :pos_integer}}`. Options that aren't a keyword list are `{[], {:type, :keyword}}`.
   """
-  @spec start_link(term()) :: {:ok, pid()} | {:error, [Macaw.Layers.Fault.t(), ...] | term()}
+  @spec start_link(term()) :: {:ok, pid()} | {:error, [Macaw.Base.Fault.t(), ...] | term()}
   def start_link(opts) do
     with {:ok, opts} <- options(opts) do
       Supervisor.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
@@ -268,7 +268,7 @@ defmodule Macaw.Live.Supervisor do
   end
 
   defp process?(module),
-    do: Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :child_spec, 1)
+    do: Code.ensure_loaded?(module) and Macaw.Base.Callback.exported?(module, :child_spec, 1)
 
   # The options with their defaults, or every fault at once.
   defp options(opts) do
@@ -304,7 +304,7 @@ defmodule Macaw.Live.Supervisor do
           _other -> [{[:memory], {:type, :pos_integer}}]
         end
 
-      case Macaw.Layers.Fault.sort(name ++ unknown ++ behaviors ++ detectors ++ memory) do
+      case Macaw.Base.Fault.sort(name ++ unknown ++ behaviors ++ detectors ++ memory) do
         [] -> {:ok, Keyword.merge(@defaults, opts)}
         faults -> {:error, faults}
       end
@@ -339,7 +339,7 @@ defmodule Macaw.Live.Supervisor do
   defp detector_module?(module) do
     is_atom(module) and Code.ensure_loaded?(module) and
       Enum.all?([init: 3, detect: 2, sees: 1], fn {fun, arity} ->
-        Macaw.Layers.Callback.exported?(module, fun, arity)
+        Macaw.Base.Callback.exported?(module, fun, arity)
       end)
   end
 
@@ -352,7 +352,7 @@ defmodule Macaw.Live.Supervisor do
 
     Code.ensure_loaded?(module) and
       Enum.all?(callbacks, fn {fun, arity} ->
-        Macaw.Layers.Callback.exported?(module, fun, arity)
+        Macaw.Base.Callback.exported?(module, fun, arity)
       end)
   end
 
@@ -360,7 +360,9 @@ defmodule Macaw.Live.Supervisor do
 
   defp message(faults) when is_list(faults) do
     "Macaw.Live.Supervisor: " <>
-      Enum.map_join(faults, "; ", &Macaw.Layers.Fault.format(&1, root: "options"))
+      Enum.map_join(faults, "; ", fn fault ->
+        Macaw.Base.Fault.format(fault, root: "options", words: &Macaw.Layers.Words.words/1)
+      end)
   end
 
   defp message(reason), do: "Macaw.Live.Supervisor: #{inspect(reason)}"

@@ -50,7 +50,7 @@ defmodule Macaw.Live.Visit.Budget do
           at: integer() | nil,
           dropped: non_neg_integer(),
           limited: boolean(),
-          fault: Macaw.Layers.Fault.t() | nil
+          fault: Macaw.Base.Fault.t() | nil
         }
 
   @typedoc "The host's option: the rate and burst, either defaulting, or `:unlimited`."
@@ -71,7 +71,7 @@ defmodule Macaw.Live.Visit.Budget do
       iex> Macaw.Live.Visit.Budget.faults(per_second: 0, every: 1)
       [{[:event_budget, :every], :unknown_key}, {[:event_budget, :per_second], {:type, :pos_integer}}]
   """
-  @spec faults(term()) :: [Macaw.Layers.Fault.t()]
+  @spec faults(term()) :: [Macaw.Base.Fault.t()]
   def faults(:unlimited), do: []
 
   def faults(option) when is_list(option) do
@@ -127,7 +127,7 @@ defmodule Macaw.Live.Visit.Budget do
       iex> {bucket.dropped, bucket.limited}
       {1, false}
   """
-  @spec spend(t(), integer()) :: {:ok, t()} | {:error, Macaw.Layers.Fault.t(), t()}
+  @spec spend(t(), integer()) :: {:ok, t()} | {:error, Macaw.Base.Fault.t(), t()}
   def spend(%__MODULE__{} = bucket, ms) when is_integer(ms) do
     elapsed = if bucket.at, do: max(ms - bucket.at, 0), else: 0
     tokens = min(bucket.tokens + elapsed * bucket.per_second, bucket.burst * @event)

@@ -63,10 +63,17 @@ for every fixture surface, the first render of Macaw.Live.mount/3 with the liste
 ## 3. Layering and dependencies {#live-overview-layering}
 
 ```
-macaw_layers ← macaw_data ← macaw_component ← macaw ← macaw_live ← macaw_edit
+macaw_base ← macaw_layers                ┐
+macaw_base ← macaw_units ← macaw_data    ┼ macaw_component ← macaw ← macaw_live ← macaw_edit
+             macaw_units ← macaw_format  ┘
 ```
 
-- **`macaw_live` depends on `macaw` and Phoenix LiveView**, and through them on `macaw_component`, `macaw_data` and `macaw_layers`. It uses Plug for its plugs and OTP's `:httpc` for the proxy's default fetcher. It takes no other dependency.
+- **`macaw_live` depends on `macaw` and Phoenix LiveView**, and through them on `macaw_component`, `macaw_data`, `macaw_layers`, `macaw_units`, `macaw_format` and `macaw_base`. It names directly only what it calls: `macaw_base`, `macaw_layers`, `macaw_data` and `macaw_component` beside `macaw`, never `macaw_units` or `macaw_format`. It uses Plug for its plugs and OTP's `:httpc` for the proxy's default fetcher. It takes no other dependency.
+- **What every package shares is macaw_base's** ([macaw 00 §4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-packaging), dco-tek/macaw/macaw#478 step 3, #140). A fault is macaw_base's `{path, reason}`, typed, sorted and formatted by `Macaw.Base.Fault`; an optional callback is checked by `Macaw.Base.Callback`; and a digest is `Macaw.Base.Encoding.digest/1`. Base words only the general reasons, so wherever the runtime words a fault that may carry one of macaw_layers' reasons (a `!` twin's message), it passes `Macaw.Layers.Words.words/1` as `words:`; every message reads as it did before the split. None of their old names under macaw_layers (its `Fault`, `Names`, `Vocabulary`, `Version`, `Digest` and `Callback`, and its document's digest and encoding) remains in the runtime.
+
+```test:live-overview-base-names
+no file of lib/ or test/ names macaw_layers' Names, Vocabulary, Fault, Version, Digest or Callback, or its document's digest or encode: what every package shares is macaw_base's
+```
 - **Nothing in the core depends on it.** `macaw` renders, validates, fetches and holds state without a process ([macaw 03 §1](https://github.com/dcoai/macaw/blob/main/spec/03-state.md#state-sources)). A host that never connects a socket needs only `macaw`.
 - **No dependency on an adopter** ([macaw 00 goal 6](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals)): not visualize, metresis, Collpa or `macaw_frame`. The CI dependency check forbids it.
 - **It is built as every Macaw library is** ([macaw 00 §4.1](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-library-rule)): its own spec, surfex as a gate, depdep, and **extla models** for the processes whose correctness depends on message orderings: the contained cell's batch protocol ([02 §3](02-contained-cells.md#live-cells-batches)), the turn's replay ([03 §2.1](03-live-data.md#live-data-turns)) and the edge protocol ([04 §1](04-cross-process.md#live-edges-protocol)). Nothing else is modeled.

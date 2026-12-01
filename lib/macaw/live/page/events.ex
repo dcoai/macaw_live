@@ -298,7 +298,7 @@ defmodule Macaw.Live.Page.Events do
   # state's change, persisted, and its pulse. `{:ok, socket}`, or the state's faults with
   # nothing changed. A change of nothing stops here: nothing is fetched, rendered or sent.
   @spec apply_event(Phoenix.LiveView.Socket.t(), String.t(), Macaw.Data.Event.t(), DateTime.t()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def apply_event(socket, surface, event, now) do
     page = Page.get(socket)
     held = Map.fetch!(page.surfaces, surface)

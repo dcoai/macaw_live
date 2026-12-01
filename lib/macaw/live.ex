@@ -104,7 +104,7 @@ defmodule Macaw.Live do
   source map or an env value.
   """
   @spec mount(Phoenix.LiveView.Socket.t(), surface, keyword()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
         when surface: Surface.t() | {:ok, Surface.t()} | {:error, list()} | keyword() | map()
   def mount(%Phoenix.LiveView.Socket{} = socket, surface, env),
     do: mount_surface(socket, surface, env, [])
@@ -222,7 +222,7 @@ defmodule Macaw.Live do
   already; then each surface's `mount/3` faults at `[:regions, region, i | path]`.
   """
   @spec mount_page(Phoenix.LiveView.Socket.t(), term(), term()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def mount_page(%Phoenix.LiveView.Socket{} = socket, page, env) do
     with {:ok, page, given, judged, env, pages} <- page_env(page, env),
          {:ok, validated} <- Macaw.Page.validate(page, judged[:registry], given),
@@ -323,7 +323,7 @@ defmodule Macaw.Live do
   """
   @spec validate_pages(term()) ::
           {:ok, %{String.t() => Macaw.Page.Validated.t()}}
-          | {:error, [Macaw.Layers.Fault.t(), ...]}
+          | {:error, [Macaw.Base.Fault.t(), ...]}
   def validate_pages(env) do
     with {:ok, pages, given, registry} <- pages_env(env) do
       Enum.reduce(Enum.sort(pages), {%{}, []}, fn {name, page}, {done, faults} ->
@@ -362,10 +362,10 @@ defmodule Macaw.Live do
           {:ok, env[:pages], given, registry}
 
         {faults, {:ok, _registry}} ->
-          {:error, Macaw.Layers.Fault.sort(faults)}
+          {:error, Macaw.Base.Fault.sort(faults)}
 
         {faults, {:error, more}} ->
-          {:error, Macaw.Layers.Fault.sort(faults ++ more)}
+          {:error, Macaw.Base.Fault.sort(faults ++ more)}
       end
     else
       {:error, [{[], {:type, :keyword}}]}
@@ -494,7 +494,7 @@ defmodule Macaw.Live do
   # container's cell (spec/01 §8). The page's own regions and a persistent region's
   # content mount by it.
   @spec mount_entry(Phoenix.LiveView.Socket.t(), map(), keyword(), map()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def mount_entry(socket, entry, env, containers) do
     page = Page.get(socket)
     name = entry.surface
@@ -534,7 +534,9 @@ defmodule Macaw.Live do
       {:error, faults} ->
         raise ArgumentError,
               "Macaw.Live.mount!/3: " <>
-                Enum.map_join(faults, "; ", &Macaw.Layers.Fault.format(&1, root: "env"))
+                Enum.map_join(faults, "; ", fn fault ->
+                  Macaw.Base.Fault.format(fault, root: "env", words: &Macaw.Layers.Words.words/1)
+                end)
     end
   end
 
@@ -586,7 +588,7 @@ defmodule Macaw.Live do
   for what isn't an event, and the state's faults.
   """
   @spec apply(Phoenix.LiveView.Socket.t(), String.t(), term()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def apply(%Phoenix.LiveView.Socket{} = socket, surface, event) do
     with {:ok, held} <- mounted(socket, surface),
          {:ok, event} <- event(event) do
@@ -604,7 +606,7 @@ defmodule Macaw.Live do
   `{:error, faults}`: `{[:surface], {:not_mounted, name}}`, `{[:sources], {:type, :map}}`.
   """
   @spec put_sources(Phoenix.LiveView.Socket.t(), String.t(), term()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def put_sources(%Phoenix.LiveView.Socket{} = socket, surface, sources) do
     with {:ok, held} <- mounted(socket, surface),
          :ok <- sources(sources) do
@@ -661,7 +663,7 @@ defmodule Macaw.Live do
   `{:error, [{[:surface], {:not_mounted, name}}]}`; every other surface runs on.
   """
   @spec unmount(Phoenix.LiveView.Socket.t(), String.t()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def unmount(%Phoenix.LiveView.Socket{} = socket, surface) do
     with {:ok, _held} <- mounted(socket, surface) do
       page = Page.drop_surface(Page.get(socket), surface)
@@ -703,7 +705,7 @@ defmodule Macaw.Live do
   `{[:notify], {:broadcast, reason}}` for a transport that answered an error.
   """
   @spec notify(atom(), String.t(), Macaw.Data.Source.Change.what()) ::
-          :ok | {:error, [Macaw.Layers.Fault.t(), ...]}
+          :ok | {:error, [Macaw.Base.Fault.t(), ...]}
   def notify(live, name, what \\ :all) do
     faults =
       if(Macaw.Live.Supervisor.running?(live), do: [], else: [{[:live], {:not_running, live}}]) ++
@@ -751,7 +753,7 @@ defmodule Macaw.Live do
   pushed as `"mw:announce"`. `Macaw.Live.Client.announce/3`, whose faults it answers.
   """
   @spec announce(Phoenix.LiveView.Socket.t(), String.t(), keyword() | map()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   defdelegate announce(socket, instance, attrs), to: Macaw.Live.Client
 
   @doc """
@@ -759,7 +761,7 @@ defmodule Macaw.Live do
   `Macaw.Live.Client.focus/2`, whose faults it answers.
   """
   @spec focus(Phoenix.LiveView.Socket.t(), String.t()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   defdelegate focus(socket, id), to: Macaw.Live.Client
 
   defp mounted(socket, surface) do

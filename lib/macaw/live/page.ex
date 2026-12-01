@@ -159,8 +159,8 @@ defmodule Macaw.Live.Page do
               ref: reference() | nil
             }
             | nil,
-          navigation: %{String.t() => [Macaw.Layers.Fault.t(), ...]},
-          themes: %{String.t() => [Macaw.Layers.Fault.t(), ...]},
+          navigation: %{String.t() => [Macaw.Base.Fault.t(), ...]},
+          themes: %{String.t() => [Macaw.Base.Fault.t(), ...]},
           budget: Macaw.Live.Visit.Budget.t() | nil
         }
 

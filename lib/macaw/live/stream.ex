@@ -57,9 +57,9 @@ defmodule Macaw.Live.Stream do
   one answering a request of no allowed shape does (spec/02 §5).
   """
   @spec segments(module(), term()) ::
-          {:ok, drawing()} | :none | {:error, {:segments, [Macaw.Layers.Fault.t(), ...]}}
+          {:ok, drawing()} | :none | {:error, {:segments, [Macaw.Base.Fault.t(), ...]}}
   def segments(module, value) when is_atom(module) do
-    if Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :segments, 1),
+    if Code.ensure_loaded?(module) and Macaw.Base.Callback.exported?(module, :segments, 1),
       do: drawing(module.segments(value)),
       else: :none
   end

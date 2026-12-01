@@ -115,7 +115,7 @@ defmodule Macaw.Live.Scopes do
   overlay of a source the state doesn't change is left out, as an undeclared name is.
   """
   @spec land(Macaw.State.t(), map()) ::
-          {:ok, Macaw.State.t(), list(), [Macaw.Layers.Fault.t()]}
+          {:ok, Macaw.State.t(), list(), [Macaw.Base.Fault.t()]}
   def land(%Macaw.State{overlays: overlays} = state, values)
       when is_map(values) and map_size(overlays) == 0,
       do: Macaw.State.put(state, values)
@@ -248,7 +248,7 @@ defmodule Macaw.Live.Scopes do
   surface never registered.
   """
   @spec apply(t(), String.t(), Macaw.Data.Event.t(), map()) ::
-          {:ok, t(), map(), Edge.publication() | nil} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, t(), map(), Edge.publication() | nil} | {:error, [Macaw.Base.Fault.t(), ...]}
   def apply(%__MODULE__{} = owner, surface, %Macaw.Data.Event{} = event, legal \\ %{}) do
     with {:ok, state} <- registered(owner, surface),
          {:ok, state, changed} <-
@@ -324,7 +324,7 @@ defmodule Macaw.Live.Scopes do
   the changes a host's policy holds `:session`, which a URL never carries.
   """
   @spec restore(Macaw.State.t(), [atom()], module(), term()) ::
-          {Macaw.State.t(), [Macaw.Layers.Fault.t()]}
+          {Macaw.State.t(), [Macaw.Base.Fault.t()]}
   def restore(%Macaw.State{} = state, scopes, module, carrier)
       when is_list(scopes) and is_atom(module) do
     {:ok, restored, dropped} = Macaw.State.restore(state, module, carrier)

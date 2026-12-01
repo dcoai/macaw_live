@@ -57,7 +57,7 @@ defmodule Macaw.Live.Shortcuts do
   for entries of another shape.
   """
   @spec build([{String.t(), [map()]}] | %{String.t() => [map()]}) ::
-          {:ok, t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def build(entries) when is_map(entries) and not is_struct(entries),
     do: build(Enum.to_list(entries))
 
@@ -145,7 +145,7 @@ defmodule Macaw.Live.Shortcuts do
   onto a key another active entry has.
   """
   @spec change(t(), preference(), String.t(), String.t() | nil) ::
-          {:ok, preference()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, preference()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def change(%__MODULE__{} = registry, preference, id, key) when is_map(preference) do
     with {:ok, entry} <- fetch(registry, id),
          :ok <- controlled(entry),

@@ -52,7 +52,8 @@ defmodule Macaw.Live.MixProject do
   end
 
   # Pure Elixir (spec/00 §3): no native dependency, no native-build switch; macaw_data runs
-  # its Elixir path here. macaw brings macaw_component, macaw_data and macaw_layers.
+  # its Elixir path here. macaw brings macaw_units and macaw_format, which this project does
+  # not call.
   defp deps do
     [
       # git until macaw releases readers/2, cells/3, cell/4, affected/2 indexed, the
@@ -71,32 +72,40 @@ defmodule Macaw.Live.MixProject do
       # changes, the overlay, `submit/4` and `overlays:` (macaw#462, for macaw_live#94), and
       # the table taking the rows a runtime holds, by macaw_component's `held` assign
       # (macaw#465, #466, for macaw_live#103), and the package split's moves: `:color` its
-      # own type, a surface's `colors:` and the definition readers (macaw#479, #480, #483,
-      # at d017d5f); Hex `~>` then.
+      # own type, a surface's `colors:`, the definition readers, and macaw_base, the new
+      # macaw_layers, macaw_data, macaw_units and macaw_format (macaw#479, #480, #483, #486,
+      # #489, at 8f4e57c); Hex `~>` then.
       {:macaw,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "d017d5f93bc99bfac6362fba1e9b115a537f3b83"},
+       ref: "8f4e57ca4ab935c3c99d8b575def926f9626be2e"},
+      # The family below is pinned by commit, each at the commit macaw pins, until the
+      # family's coordinated release (dco-tek/macaw/macaw#478 step 9); Hex `~>` then. CI
+      # fetches them with the job's token, which each one's job token allowlist names this
+      # project for. They all ask for the same sources, so none needs an override.
+      # Names, faults and their formatter, the canonical encoding and digest and the
+      # optional-callback check (#141, #140), at macaw_base#1's merge.
+      {:macaw_base,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_base.git",
+       ref: "3da126d35435f7a44625d5063780258964c8bec1"},
+      # The document kernel and themes, on macaw_base: it words its own fault reasons
+      # (`Macaw.Layers.Words`, macaw_layers#69), which this project's fault messages pass.
+      {:macaw_layers,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_layers.git",
+       ref: "4fe244fd89e825001786fc1ef31d84672c77156b"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
-      # and reducer/4 taking the context, spec/02).
-      # git until it releases what macaw reads from it (its many-row events and the
-      # context's selection); Hex `~>` then. At the commit macaw pins (macaw_component#104,
-      # macaw_data ~> 0.20.0). CI fetches it with the job's token, which its job token
-      # allowlist must name this project for.
+      # and reducer/4 taking the context, spec/02), at macaw_component#110's merge.
       {:macaw_component,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_component.git",
-       ref: "c5b5695e5877d7503670eac3337a000994ad80eb"},
+       ref: "4e557772ab52478b78c49d96caca91f922c9ba08"},
       # The source managers and the runtime clock, which run here: `Macaw.Data.Manager.*`
       # with its supervisor and `Macaw.Data.Clock` (dco-tek/macaw/macaw_data#450, #460,
       # #461, macaw#478 decision 6a, #137, #138), over the source manager's values
-      # (`Macaw.Data.Source.Manager`, macaw#108). Pinned by commit to its main at #461's
-      # merge until 0.21.0; Hex ~> then. The override: macaw and macaw_component ask for an
-      # earlier macaw_data. CI fetches it with the job's token, which macaw_data's job token
-      # allowlist names this project for.
+      # (`Macaw.Data.Source.Manager`, macaw#108), at macaw_data#469's merge, on macaw_base
+      # and macaw_units without macaw_layers (macaw_data#467, #469).
       {:macaw_data,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_data.git",
-       ref: "6d45fc36c474cd26c6bacb4aba616fe56a96c0a3",
-       override: true},
+       ref: "6cd29cbce985d450be41d2a20265a05425fc27af"},
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},
       {:stream_data, "~> 1.1", only: :test},

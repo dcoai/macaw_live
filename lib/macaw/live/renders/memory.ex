@@ -31,7 +31,7 @@ defmodule Macaw.Live.Renders.Memory do
   (268,435,456), positive integers. `{:ok, pid}`, or `{:error, faults}`: `{[:name],
   :required}`, `{[key], {:type, :pos_integer}}`.
   """
-  @spec start_link(keyword()) :: GenServer.on_start() | {:error, [Macaw.Layers.Fault.t(), ...]}
+  @spec start_link(keyword()) :: GenServer.on_start() | {:error, [Macaw.Base.Fault.t(), ...]}
   def start_link(opts) when is_list(opts) do
     entries = Keyword.get(opts, :entries, 10_000)
     bytes = Keyword.get(opts, :bytes, 268_435_456)

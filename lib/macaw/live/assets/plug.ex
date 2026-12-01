@@ -35,7 +35,7 @@ defmodule Macaw.Live.Assets.Plug do
 
   import Plug.Conn
 
-  alias Macaw.Layers.Fault
+  alias Macaw.Base.Fault
 
   @immutable "public, max-age=31536000, immutable"
 
@@ -78,7 +78,9 @@ defmodule Macaw.Live.Assets.Plug do
       {:error, faults} ->
         raise ArgumentError,
               "Macaw.Live.Assets.Plug: " <>
-                Enum.map_join(faults, "; ", &Fault.format(&1, root: "options"))
+                Enum.map_join(faults, "; ", fn fault ->
+                  Fault.format(fault, root: "options", words: &Macaw.Layers.Words.words/1)
+                end)
     end
   end
 

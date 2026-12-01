@@ -37,7 +37,7 @@ defmodule Macaw.Live.Client do
   {:type, :socket}}` for anything but a socket the runtime mounted.
   """
   @spec announce(Phoenix.LiveView.Socket.t(), String.t(), keyword() | map()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def announce(socket, instance, attrs) do
     with {:ok, page} <- page(socket),
          :ok <- string(instance, :instance),
@@ -63,7 +63,7 @@ defmodule Macaw.Live.Client do
   {:type, :socket}}` for anything but a socket the runtime mounted.
   """
   @spec focus(Phoenix.LiveView.Socket.t(), String.t()) ::
-          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def focus(socket, id) do
     with {:ok, _page} <- page(socket),
          :ok <- string(id, :id),

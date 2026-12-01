@@ -43,7 +43,7 @@ defmodule Macaw.Live.Page.Legal do
   # visitor's overlay a write changes (`{:overlay, source}`, macaw spec/13 §3.3) is no
   # state and has no legal values to read.
   @spec read(map(), [{atom(), String.t() | nil, String.t()}], DateTime.t()) ::
-          {:ok, %{String.t() => MapSet.t()}, map()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, %{String.t() => MapSet.t()}, map()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def read(%{plain: plain} = held, writes, now) do
     case for(
            {_scope, _instance, name} <- writes,

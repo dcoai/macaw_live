@@ -73,12 +73,12 @@ defmodule Macaw.Live.Owners do
   end
 
   @doc false
-  # A digest of a term for a key, as `Macaw.Layers.Document.digest/1` digests data; a term
+  # A digest of a term for a key, as `Macaw.Base.Encoding.digest/1` digests data; a term
   # that isn't data (a source holding a process) is digested by its external form, which
   # names it on this node.
   @spec digest(term()) :: String.t()
   def digest(term) do
-    case Macaw.Layers.Document.digest(term) do
+    case Macaw.Base.Encoding.digest(term) do
       {:ok, digest} ->
         digest
 

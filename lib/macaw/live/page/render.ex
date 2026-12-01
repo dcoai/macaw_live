@@ -21,7 +21,7 @@ defmodule Macaw.Live.Page.Render do
   # legal values (`Macaw.Live.Page.Legal.offer/4`), which a control cell offering a
   # `values_from` state is handed as `legal:` (spec/01 §5.3); no other cell is.
   @spec specs(map(), map(), [String.t()], DateTime.t(), boolean(), map()) ::
-          {:ok, [map()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, [map()]} | {:error, [Macaw.Base.Fault.t(), ...]}
   def specs(held, fetched, names, now, contained, legal) do
     renv = Page.render_env(held.env, held.state, now)
     validated = held.validated
@@ -80,7 +80,7 @@ defmodule Macaw.Live.Page.Render do
   # one proved is put there. `legal` is the turn's legal values for the named cells'
   # controls (`Macaw.Live.Page.Legal.offer/4`).
   @spec proved(map(), map(), [String.t()], DateTime.t(), map()) ::
-          {:ok, [Page.cell()]} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, [Page.cell()]} | {:error, [Macaw.Base.Fault.t(), ...]}
   def proved(_held, _fetched, [], _now, _legal), do: {:ok, []}
 
   def proved(held, fetched, names, now, legal) do

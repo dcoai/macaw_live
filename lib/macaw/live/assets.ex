@@ -16,7 +16,7 @@ defmodule Macaw.Live.Assets do
   use Phoenix.Component
 
   alias Macaw.Component.Stylesheet
-  alias Macaw.Layers.Fault
+  alias Macaw.Base.Fault
 
   @typedoc "One mounted surface's sheets, each a path: its layout's, its theme's, its cells'."
   @type sheets :: %{layout: String.t(), theme: String.t(), cells: [String.t()]}
@@ -353,7 +353,7 @@ defmodule Macaw.Live.Assets do
   end
 
   defp static(module) do
-    if Macaw.Layers.Callback.exported?(module, :stylesheet, 0),
+    if Macaw.Base.Callback.exported?(module, :stylesheet, 0),
       do: [module.stylesheet()],
       else: []
   end

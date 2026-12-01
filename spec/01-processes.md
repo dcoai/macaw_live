@@ -77,7 +77,7 @@ end
 
 ```elixir
 @spec mount(Phoenix.LiveView.Socket.t(), surface, keyword()) ::
-        {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t()]}
+        {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t()]}
       when surface: Macaw.Surface.t() | {:ok, Macaw.Surface.t()} | {:error, list()} | keyword() | map()
 ```
 
@@ -509,7 +509,7 @@ a page mounts each region's surfaces in its process, a persistent region in its 
 
 ```elixir
 @callback navigate(arg, Phoenix.LiveView.Socket.t(), target :: term(), params :: map()) ::
-            {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t()]}
+            {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t()]}
 ```
 
 - **The default, `Macaw.Live.Navigation.Message`,** sends the page `{:macaw_live, :navigate, target, params}`, which the runtime's `:handle_info` hook passes on to the host's own `handle_info/2`, so a host follows a navigation with `push_navigate/2` and its own routes. This is visualize's drill, made an action ([macaw 06 §5](https://github.com/dcoai/macaw/blob/main/spec/06-pages.md#pages-actions)).

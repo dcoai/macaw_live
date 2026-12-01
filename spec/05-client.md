@@ -43,7 +43,7 @@ the live module is at its path, served at its url, imports only the client modul
 **A LiveView hook runs only once the host's `LiveSocket` registers it,** so the host imports the enabled packages' hooks through one module the runtime generates from its registry ([macaw 12 §1](https://github.com/dcoai/macaw/blob/main/spec/12-registry.md#registry-model), [macaw_component 03](https://github.com/dcoai/macaw_component/blob/main/spec/03-packages.md#components-packages)).
 
 ```elixir
-@spec module(Macaw.Registry.t()) :: {:ok, String.t()} | {:error, [Macaw.Layers.Fault.t()]}
+@spec module(Macaw.Registry.t()) :: {:ok, String.t()} | {:error, [Macaw.Base.Fault.t()]}
 ```
 
 - **`Macaw.Live.Hooks.module(registry)`** answers the module's text: one `import` per hook from its static URL ([06 §3](06-assets.md#live-assets-static)), its default export being the hook object (an amendment to macaw_component 01 §1.8, [00 §5](00-overview.md#live-overview-amendments)), the live module's `hooks` and `dom` imported from `/macaw_live/live.js`, and `export const hooks = {MacawSurface, Cards, …}` and `export { dom }`. Hooks are listed in name order, so the same registry gives the same text, byte for byte.

@@ -41,7 +41,7 @@ defmodule Macaw.Live.Stream.Frame do
       <<6, "s-grid", 1, "7", 2, "c0", 0, 0, 0, 1, 0, 0, 0, 3, 1, 2, 3>>
   """
   @spec encode(String.t(), String.t(), String.t(), non_neg_integer(), iodata()) ::
-          {:ok, iodata()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, iodata()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def encode(instance, token, key, seq, bytes) do
     faults =
       name(instance, :instance) ++
@@ -71,7 +71,7 @@ defmodule Macaw.Live.Stream.Frame do
       iex> Macaw.Live.Stream.Frame.decode(<<1, "i", 1, "t", 1, "k", 0, 0, 0, 2, 0, 0, 0, 1, 9>>)
       {:ok, %{instance: "i", token: "t", key: "k", seq: 2, bytes: <<9>>}}
   """
-  @spec decode(term()) :: {:ok, t()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+  @spec decode(term()) :: {:ok, t()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def decode(frame) when is_binary(frame) do
     with <<ilen, instance::binary-size(ilen), tlen, token::binary-size(tlen), klen,
            key::binary-size(klen), seq::32, length::32, rest::binary>> <- frame,
@@ -88,7 +88,7 @@ defmodule Macaw.Live.Stream.Frame do
 
   @doc false
   # Whether `value` names an instance, a token or a key in a header: `[]`, or its fault.
-  @spec name(term(), atom()) :: [Macaw.Layers.Fault.t()]
+  @spec name(term(), atom()) :: [Macaw.Base.Fault.t()]
   def name(value, field) when is_binary(value) and value != "" do
     if byte_size(value) <= @max_name, do: [], else: [{[field], {:too_long, @max_name}}]
   end

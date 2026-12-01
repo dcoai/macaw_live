@@ -43,7 +43,7 @@ defmodule Macaw.Live.Navigation do
               target :: term(),
               params :: map()
             ) ::
-              {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Layers.Fault.t()]}
+              {:ok, Phoenix.LiveView.Socket.t()} | {:error, [Macaw.Base.Fault.t()]}
 
   @doc """
   How a host follows a step from the page `Macaw.Live.mount_page/3` mounted: `{:ok,
@@ -61,7 +61,7 @@ defmodule Macaw.Live.Navigation do
   `Macaw.Page.href/2`'s, at `[:params | path]`.
   """
   @spec follow(Phoenix.LiveView.Socket.t(), term(), map()) ::
-          {:ok, %{href: String.t(), live: boolean()}} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, %{href: String.t(), live: boolean()}} | {:error, [Macaw.Base.Fault.t(), ...]}
   def follow(%Phoenix.LiveView.Socket{} = socket, target, params) do
     case Page.get(socket) do
       %Page{place: %{holder: :page, validated: %Macaw.Page.Validated{} = validated, pages: pages}} ->

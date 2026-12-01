@@ -24,7 +24,7 @@ defmodule Macaw.Live.Page.Mount do
   # mount waits up to `first_wait:` for their answers: what answered is built with its
   # data, what didn't is drawn `loading` and rendered when it answers.
   @spec build(Page.t(), Macaw.Surface.Validated.t(), Macaw.State.t(), keyword(), DateTime.t()) ::
-          {:ok, Page.t(), map(), Macaw.Surface.chrome()} | {:error, [Macaw.Layers.Fault.t(), ...]}
+          {:ok, Page.t(), map(), Macaw.Surface.chrome()} | {:error, [Macaw.Base.Fault.t(), ...]}
   def build(page, validated, state, env, now) do
     {page, env} = derived(page, validated, env, now)
     fetch_env = Page.fetch_env(env, state, now)

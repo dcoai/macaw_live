@@ -5,7 +5,7 @@ defmodule Macaw.Live.Env do
   # every default filled in. `now:` and `mode:` are the runtime's to decide, the clock's and
   # the socket's (§7, §3.1), so a value given for either is dropped.
 
-  alias Macaw.Layers.{Callback, Fault}
+  alias Macaw.Base.{Callback, Fault}
 
   @defaults [
     host: %{},

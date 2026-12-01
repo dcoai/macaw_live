@@ -157,7 +157,7 @@ defmodule Macaw.Live.Edge.Mirror do
           key: term(),
           seq: integer() | nil,
           values: map(),
-          dropped: [Macaw.Layers.Fault.t()]
+          dropped: [Macaw.Base.Fault.t()]
         }
 
   @doc """

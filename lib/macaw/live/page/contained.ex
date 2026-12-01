@@ -132,8 +132,8 @@ defmodule Macaw.Live.Page.Contained do
   end
 
   defp ticks?(module) do
-    Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :tick_interval, 1) and
-      Macaw.Layers.Callback.exported?(module, :tick, 2)
+    Code.ensure_loaded?(module) and Macaw.Base.Callback.exported?(module, :tick_interval, 1) and
+      Macaw.Base.Callback.exported?(module, :tick, 2)
   end
 
   @doc false

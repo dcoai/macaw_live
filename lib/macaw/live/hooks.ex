@@ -15,7 +15,7 @@ defmodule Macaw.Live.Hooks do
   spec/06 §3); each hook file's URL is `Macaw.Live.Assets.url/2`'s.
   """
 
-  alias Macaw.Layers.Fault
+  alias Macaw.Base.Fault
 
   @reserved "MacawSurface"
 
@@ -71,7 +71,9 @@ defmodule Macaw.Live.Hooks do
       {:error, faults} ->
         raise ArgumentError,
               "Macaw.Live.Hooks.module!/1: " <>
-                Enum.map_join(faults, "; ", &Fault.format(&1, root: "registry"))
+                Enum.map_join(faults, "; ", fn fault ->
+                  Fault.format(fault, root: "registry", words: &Macaw.Layers.Words.words/1)
+                end)
     end
   end
 

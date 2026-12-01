@@ -167,7 +167,7 @@ defmodule Macaw.Live.Renders do
   def held(live, scope, viewer) do
     {module, arg} = memo(live)
 
-    if Macaw.Layers.Callback.exported?(module, :rows, 3),
+    if Macaw.Base.Callback.exported?(module, :rows, 3),
       do:
         Map.new(module.rows(arg, scope, viewer), fn {version, html} ->
           {{scope, version}, html}
