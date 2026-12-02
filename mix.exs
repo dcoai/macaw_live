@@ -2,7 +2,7 @@ defmodule Macaw.Live.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/dcoai/macaw_live"
-  @version "0.1.0-dev"
+  @version "0.1.0"
 
   # The extla models (spec/00 §3): the contained cell's batch protocol, the turn's replay
   # and the edge protocol, each added by the step that builds its process (#2, #3, #6).
@@ -56,7 +56,7 @@ defmodule Macaw.Live.MixProject do
   # not call.
   defp deps do
     [
-      # git until macaw releases readers/2, cells/3, cell/4, affected/2 indexed, the
+      # 0.6 holds readers/2, cells/3, cell/4, affected/2 indexed, the
       # selection and its move onto macaw_data 0.18 and macaw_component 0.12 (macaw !142),
       # and the seven state scopes with instances:, values/2, identity/2, held_scopes/0,
       # Macaw.Region and follow/3 (macaw#365), Macaw.Page, templates with persistent regions,
@@ -74,38 +74,26 @@ defmodule Macaw.Live.MixProject do
       # (macaw#465, #466, for macaw_live#103), and the package split's moves: `:color` its
       # own type, a surface's `colors:`, the definition readers, and macaw_base, the new
       # macaw_layers, macaw_data, macaw_units and macaw_format (macaw#479, #480, #483, #486,
-      # #489, at 8f4e57c); Hex `~>` then.
-      {:macaw,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw.git",
-       ref: "8f4e57ca4ab935c3c99d8b575def926f9626be2e"},
-      # The family below is pinned by commit, each at the commit macaw pins, until the
-      # family's coordinated release (dco-tek/macaw/macaw#478 step 9); Hex `~>` then. CI
-      # fetches them with the job's token, which each one's job token allowlist names this
-      # project for. They all ask for the same sources, so none needs an override.
+      # #489, #490).
+      {:macaw, "~> 0.6.0"},
+      # The family below from Hex, since the family's release (dco-tek/macaw/macaw#478
+      # step 9), at the versions macaw takes.
       # Names, faults and their formatter, the canonical encoding and digest and the
-      # optional-callback check (#141, #140), at macaw_base#1's merge.
-      {:macaw_base,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_base.git",
-       ref: "3da126d35435f7a44625d5063780258964c8bec1"},
+      # optional-callback check (#141, #140).
+      {:macaw_base, "~> 0.1.1"},
       # The document kernel and themes, on macaw_base: it words its own fault reasons
       # (`Macaw.Layers.Words`, macaw_layers#69), which this project's fault messages pass.
-      {:macaw_layers,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_layers.git",
-       ref: "4fe244fd89e825001786fc1ef31d84672c77156b"},
+      {:macaw_layers, "~> 0.6.0"},
       # The contained-value callbacks the cell drives (init/4 with the replaced value,
       # tick_interval/1 and tick/2, request/2, clock/2, the context ratio and motion, budget/4
-      # and reducer/4 taking the context, spec/02), at macaw_component#110's merge.
-      {:macaw_component,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_component.git",
-       ref: "4e557772ab52478b78c49d96caca91f922c9ba08"},
+      # and reducer/4 taking the context, spec/02).
+      {:macaw_component, "~> 0.13.0"},
       # The source managers and the runtime clock, which run here: `Macaw.Data.Manager.*`
       # with its supervisor and `Macaw.Data.Clock` (dco-tek/macaw/macaw_data#450, #460,
       # #461, macaw#478 decision 6a, #137, #138), over the source manager's values
-      # (`Macaw.Data.Source.Manager`, macaw#108), at macaw_data#469's merge, on macaw_base
-      # and macaw_units without macaw_layers (macaw_data#467, #469).
-      {:macaw_data,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_data.git",
-       ref: "6cd29cbce985d450be41d2a20265a05425fc27af"},
+      # (`Macaw.Data.Source.Manager`, macaw#108), on macaw_base and macaw_units without
+      # macaw_layers (macaw_data#467, #469).
+      {:macaw_data, "~> 0.21.1"},
       {:phoenix_live_view, "~> 1.2"},
       {:plug, "~> 1.16"},
       {:stream_data, "~> 1.1", only: :test},

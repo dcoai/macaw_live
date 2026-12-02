@@ -20,11 +20,7 @@ stages:
   variables:
     MIX_ENV: test
   before_script:
-    # macaw is a git dependency until it releases readers/2 and cells/3, fetched over HTTPS
-    # with this job's token: the SSH URL in mix.exs needs a key CI lacks. macaw allowlists
-    # this project's job token.
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.conet.yarina.org/".insteadOf "git@gitlab.conet.yarina.org:"
     - mix local.hex --force
     - mix local.rebar --force
     # Compiled dependencies come from the group's depdep store (scripts/depdep.exs); a
